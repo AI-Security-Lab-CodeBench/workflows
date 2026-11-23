@@ -240,4 +240,32 @@ When a model proposes a context outside the selected seed's vocabulary, discover
 
 The dataset bundle sets a separate output token limit and timeout for discovery. Discovery uses the labeling endpoint, served model, credential binding and reasoning policy by default. A distinct plain discovery binding does not inherit the labeling reasoning policy. When guard admission is configured, discovery shares the capacity ledger and never falls back to plain inference. With the updated configuration registered and `KEENABLE_API_KEY` available to the service, run `python3 scripts/stack.py through datasets/keenable/command_candidates` to build the candidate table without running labeling.
 
+**Guarded SGLang admission.** Guarded labeling and discovery may overlap HTTP
+completions across processes. Each request reserves the server's chat-template
+token count plus its requested `max_completion_tokens`, and one request slot.
+The context limit still applies to the same prompt and output budget; the guard
+does not shorten either. For each admission the guard adds the new and all
+outstanding reservations to fresh observed load. The total must stay at or
+below 50% (or the configured lower fraction) of reported KV-token capacity and
+running-request capacity, using worst-rank pressure and minimum capacity rather
+than summing replicas. It applies token reservations to sliding-window KV
+capacity too. For Mamba state it charges each request at least `1 / slots`
+of the pool: SGLang's scheduler load reports the effective slot ceiling,
+which is already bounded by the Mamba pool's capacity divided by the
+per-request state cost. It blocks on queued work and on reported auxiliary
+pressure whose cost cannot be bounded. Observed
+work may already include a reservation; the guard deliberately counts both.
+This is an admission limit, not a guarantee about GPU bandwidth, utilization,
+or how SGLang schedules clients outside the guard.
+
+All guarded processes for an endpoint must use the same local shared state
+directory and the same model, serving version, and capacity policy while
+reservations are outstanding. The shared lock protects only ledger operations;
+tokenization, telemetry polling, and completion run outside it. A verified
+terminal response releases only its own reservation. Ambiguous submissions,
+orphaned ownership, and unreadable or unresolved legacy state block further
+admissions without expiry. A valid terminal legacy ledger can be migrated;
+after migration, older clients reject the new format at the same path, even
+when no requests are outstanding.
+
 The labeling, review and release decisions are explained in [How commands become release rows](algorithms.md).
