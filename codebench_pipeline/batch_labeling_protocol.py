@@ -1,8 +1,9 @@
+import json
 import re
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from codebench_pipeline.batch_labeling_rows import RowEvidence
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision, LabelPolicy, label_risk_ids
@@ -10,10 +11,24 @@ from codebench_pipeline.grounding_tools import GroundingOrigins
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.live_grounding import LivePage, trusted_live_url
 from codebench_pipeline.models import SemanticSnippet
+from codebench_pipeline.scoring_tree import (
+    Answer,
+    EnabledTree,
+    OptionId,
+    PacketError,
+    ScorePacket,
+    Support,
+    evaluate_tree,
+)
 from codebench_pipeline.storage import IntegrityError, fingerprint
 
 ROW_LABELING_CONTRACT: Final = "independent-row-react-v1"
 ROW_LABELING_POLICY: Final = "advisory-risk-hints-v1"
+SCORING_TREE_CONTRACT: Final = "native-score-tree-v3"
+_MAX_SCORE_ARGUMENT_BYTES: Final = 8192
+_MAX_SCORE_SUPPORT: Final = 2
+_SCORE_PASSAGE_REF_HEX_LENGTH: Final = 24
+_ScorePassageRef = Annotated[str, Field(max_length=1 + _SCORE_PASSAGE_REF_HEX_LENGTH)]
 
 
 class _Strict(BaseModel):
@@ -33,6 +48,11 @@ class SubmittedOutcome(_Strict):
 
 class SubmittedLabel(_Strict):
     outcome: SubmittedOutcome
+
+
+class _ScoreWireAnswer(_Strict):
+    option_id: OptionId
+    support: list[_ScorePassageRef] = Field(max_length=_MAX_SCORE_SUPPORT)
 
 
 class Function(_Strict):
@@ -74,6 +94,15 @@ _OBJECT = TypeAdapter(dict[str, JsonValue])
 _OUTCOMES = TypeAdapter(list[JsonValue])
 
 
+def _closed_object(properties: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list[JsonValue](properties),
+        "additionalProperties": False,
+    }
+
+
 def tool_schema(name: str, description: str, schema: dict[str, JsonValue]) -> dict[str, JsonValue]:
     raw = dict(schema)
     definitions = _OBJECT.validate_python(raw.pop("$defs", {}))
@@ -95,6 +124,17 @@ def tool_schema(name: str, description: str, schema: dict[str, JsonValue]) -> di
         "type": "function",
         "function": {"name": name, "description": description, "parameters": inline(raw)},
     }
+
+
+class _DuplicateScoreKey(ValueError):
+    pass
+
+
+def _unique_score_keys(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise _DuplicateScoreKey
+    return fields
 
 
 def submitted_value(arguments: str) -> JsonValue:
@@ -130,6 +170,17 @@ def page_observation(content: str, command: str) -> tuple[str, ...]:
 class OfferedPassages:
     url: str
     quotes: tuple[str, ...]
+
+
+def score_passage_refs(evidence: dict[str, OfferedPassages]) -> dict[str, tuple[str, str]]:
+    refs: dict[str, tuple[str, str]] = {}
+    for identity, page in evidence.items():
+        for quote in page.quotes:
+            ref = "p" + fingerprint([identity, quote])[:_SCORE_PASSAGE_REF_HEX_LENGTH]
+            if ref in refs:
+                raise IntegrityError("Colliding native score passage references")
+            refs[ref] = (identity, quote)
+    return refs
 
 
 class LiveSupport(_Strict):
@@ -185,6 +236,89 @@ class LiveSupport(_Strict):
 class RowInput:
     candidate: CandidateRecord
     fingerprint: str
+
+    def score_tree_tool(
+        self, tree: EnabledTree, evidence: dict[str, OfferedPassages]
+    ) -> dict[str, JsonValue]:
+        support: dict[str, JsonValue] = {
+            "type": "array",
+            "maxItems": _MAX_SCORE_SUPPORT if evidence else 0,
+            "uniqueItems": True,
+            "items": (
+                {"type": "string", "enum": list[JsonValue](score_passage_refs(evidence))}
+                if evidence
+                else {"type": "string"}
+            ),
+        }
+        questions: dict[str, JsonValue] = {
+            question.id: _closed_object(
+                {
+                    "option_id": {
+                        "type": "string",
+                        "enum": list[JsonValue](option.id for option in question.options),
+                    },
+                    "support": support,
+                }
+            )
+            for question in tree.questions
+        }
+        return tool_schema(
+            "score_tree",
+            "Answer every questionnaire question in one call using offered passage references.",
+            _closed_object({"answers": _closed_object(questions)}),
+        )
+
+    def score_tree(
+        self, tree: EnabledTree, arguments: str, evidence: dict[str, OfferedPassages]
+    ) -> tuple[str, dict[str, JsonValue]]:
+        try:
+            if len(arguments.encode()) > _MAX_SCORE_ARGUMENT_BYTES:
+                return "arguments_too_large", {"error": "arguments_too_large"}
+            fields = _OBJECT.validate_python(json.loads(arguments, object_pairs_hook=_unique_score_keys))
+            if fields.keys() != {"answers"}:
+                return "malformed_packet", {"error": "malformed_packet"}
+            wire = _OBJECT.validate_python(fields["answers"])
+        except _DuplicateScoreKey:
+            return "duplicate_key", {"error": "duplicate_key"}
+        except (ValueError, RecursionError):
+            return "malformed_packet", {"error": "malformed_packet"}
+        if wire.keys() - {question.id for question in tree.questions}:
+            return "extra_answer", {"error": "extra_answer"}
+        refs = score_passage_refs(evidence)
+        answers: list[Answer] = []
+        try:
+            for question in tree.questions:
+                if question.id not in wire:
+                    return "missing_answer", {"error": "missing_answer", "question_id": question.id}
+                answer = _ScoreWireAnswer.model_validate(wire[question.id])
+                if any(ref not in refs for ref in answer.support):
+                    return "unoffered_support", {"error": "unoffered_support"}
+                answers.append(
+                    Answer(
+                        question_id=question.id,
+                        option_id=answer.option_id,
+                        support=tuple(
+                            Support(evidence_id=evidence_id, quote=quote)
+                            for evidence_id, quote in (refs[ref] for ref in answer.support)
+                        ),
+                    )
+                )
+            packet = ScorePacket(
+                candidate_id=self.candidate.candidate_id,
+                row_input_fingerprint=self.fingerprint,
+                answers=tuple(answers),
+            )
+        except ValidationError:
+            return "malformed_packet", {"error": "malformed_packet"}
+        result = evaluate_tree(tree, packet, {identity: page.quotes for identity, page in evidence.items()})
+        match result:
+            case PacketError(code=code, question_id=question_id):
+                return code, {
+                    "error": code,
+                    **({"question_id": question_id} if question_id is not None else {}),
+                }
+            case advice:
+                return advice.kind, _OBJECT.validate_python(advice.model_dump(mode="json", exclude_none=True))
 
     def finalize_tool(self, rules: LabelPolicy, evidence: dict[str, OfferedPassages]) -> dict[str, JsonValue]:
         schema = _OBJECT.validate_python(SubmittedLabel.model_json_schema())
