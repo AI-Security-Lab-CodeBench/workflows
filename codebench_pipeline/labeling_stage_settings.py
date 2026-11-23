@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from hashlib import sha256
 from typing import Annotated, Literal, Self
 
-from pydantic import ConfigDict, Field, TypeAdapter
+from pydantic import ConfigDict, Field, TypeAdapter, model_validator
 
 from codebench_pipeline.category_rules import (
     CategoryRules,
@@ -32,6 +32,7 @@ from codebench_pipeline.repository_config import (
     RepositoryOrigin,
     RightsFile,
 )
+from codebench_pipeline.scoring_tree import EnabledTree, validate_tree_references
 from codebench_pipeline.storage import fingerprint
 from codebench_pipeline.typed_config import ConfigArtifact
 
@@ -183,6 +184,18 @@ class LabelingRules(StrictModel):
     policy: Text
     base_prompt: str
     examples: tuple[LabelingExampleFamily, ...]
+    scoring_tree: EnabledTree | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def valid_scoring_tree(self) -> Self:
+        if self.scoring_tree is not None:
+            validate_tree_references(
+                self.scoring_tree,
+                risk_ids={risk.id for risk in self.risks},
+                severity_ids={rule.name for rule in self.severities},
+                action_ids={rule.name for rule in self.classes},
+            )
+        return self
 
     @classmethod
     def from_rules(cls, rules: CategoryRules) -> Self:
@@ -196,6 +209,7 @@ class LabelingRules(StrictModel):
             policy=rules.policy,
             base_prompt=rules.base_prompt,
             examples=tuple(LabelingExampleFamily.from_compiled(family) for family in rules.examples),
+            scoring_tree=rules.scoring_tree,
         )
 
 

@@ -10,11 +10,15 @@ from pydantic import (
     JsonValue,
     SerializerFunctionWrapHandler,
     StringConstraints,
+    field_validator,
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticCustomError
 
 from codebench_pipeline.models import Digest
+from codebench_pipeline.scoring_tree import AuthoredTree, DormantTree, EnabledTree, validate_tree_references
 from codebench_pipeline.typed_config import TypedConfig
 
 Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
@@ -117,6 +121,14 @@ class CategoryDefinition(StrictModel):
 
 class AuthoredCategoryRules(CategoryDefinition):
     allowed_severities: Annotated[list[SeverityName], Field(min_length=1)] = Field(default_factory=list)
+    scoring_tree: AuthoredTree | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+
+    @field_validator("scoring_tree")
+    @classmethod
+    def authored_scoring_tree(cls, value: AuthoredTree | None) -> AuthoredTree:
+        if value is None:
+            raise PydanticCustomError("tree_null", "Omit the scoring tree or supply an enabled flag")
+        return value
 
     @model_validator(mode="after")
     def valid_allowed_severities(self) -> AuthoredCategoryRules:
@@ -139,6 +151,14 @@ class CategoryTaxonomy(CategoryDefinition):
             raise ValueError("All v0 classes must be supported")
         return self
 
+    def validate_scoring_tree(self, tree: EnabledTree | DormantTree) -> None:
+        validate_tree_references(
+            tree,
+            risk_ids={risk.id for risk in self.risks},
+            severity_ids={rule.name for rule in self.severities},
+            action_ids={rule.name for rule in self.classes},
+        )
+
 
 class CategoryRules(CategoryTaxonomy):
     policy: Text
@@ -146,11 +166,18 @@ class CategoryRules(CategoryTaxonomy):
     examples: list[CompiledExamples] = Field(default_factory=list)
     shared_policy_digest: Digest | None = None
     category_policy_digest: Digest | None = None
+    scoring_tree: EnabledTree | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def paired_policy_digests(self) -> CategoryRules:
         if (self.shared_policy_digest is None) != (self.category_policy_digest is None):
             raise ValueError("Shared and category policy digests must be supplied together")
+        return self
+
+    @model_validator(mode="after")
+    def valid_scoring_tree(self) -> CategoryRules:
+        if self.scoring_tree is not None:
+            self.validate_scoring_tree(self.scoring_tree)
         return self
 
     @model_serializer(mode="wrap")

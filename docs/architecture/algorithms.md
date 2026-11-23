@@ -76,6 +76,37 @@ attempt chain has at most eight lookups; private decisions retain provider
 receipts, fetched documents and incident records. Excerpts are untrusted
 reference material and do not expand the registered rule citation set.
 
+**Category scoring checklist.** A category can define a decision tree under
+`rules.scoring_tree` in its `category.json`. The category author owns the
+questions, answer options, abstention rules and score contributions. Changing
+them does not require changing the labeler. CAT-3 ships its scorer disabled.
+To compare a revision, enable it in an isolated category configuration and
+keep the same rows, documentation and model settings in both evaluation arms.
+
+When enabled, `score_tree` takes a single `answers` object with one required
+field per category question. Qwen selects an option for every question and
+cites offered passages where required. It does not choose a branch, predict
+a score, or submit a row ID. The host binds the call to the current row and
+resolves each passage reference. It checks abstention rules first, then adds
+the points from matching criteria separately for risk family, severity and
+action class. Each point-bearing premise must be an evidence-required factual
+answer: citing a passage for “unknown” does not turn it into a fact. The host
+verifies the passage was offered for this row, not that it entails the choice;
+interpreting the passage is Qwen's job. Missing axes and tied winners yield
+no recommendation. The points are authored policy weights, **not** probabilities
+that Qwen's answers are correct. For CAT-3, a no-fit requires evidence that
+rules out membership for the full invocation. If a passage accounts for only
+one effect and an unresolved effect could change membership, the answer is
+ambiguous; if no passage applies, the answer is missing evidence. The tool
+cannot approve an operation, supply missing evidence or set label confidence.
+Qwen submits the actual label separately through `finalize`. Even after an
+abstention or when disagreeing with the hint, it must independently ground
+that label. If newly fetched passages change the evidence available after
+scoring, the next request marks the old advice stale. The receipt preserves
+the original result and records whether the final decision agreed with
+current advice, disagreed, or had no applicable score. An abstention is never
+a rejection. Native eligibility and review checks still apply.
+
 **Collection and filtering.** The dataset branch extracts examples from pinned corpora. The documentation branch captures material within a pinned scope to extract candidate commands. Both check origin and usage rights. The Keenable branch extracts examples from returned search snippets, records their provenance and makes no claims about origin rights. At the merge, records keep their branch identities, so the same source identifier in two branches cannot conflate their evidence. The filter examines shell structure and command positions to select candidates for labeling; a match alone does not establish risk.
 
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.
