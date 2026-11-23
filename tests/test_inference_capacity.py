@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tempfile
@@ -11,8 +12,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.message import Message
 from pathlib import Path
-from queue import Queue
-from threading import Event, Thread
 from types import TracebackType
 from typing import Self
 from unittest.mock import patch
@@ -20,7 +19,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
-from dagster import Config, DagsterInvalidInvocationError
+from dagster import Config, DagsterInvalidInvocationError, RunConfig
 from pydantic import JsonValue, ValidationError
 
 from codebench_pipeline.agent_events import parse_json
@@ -35,6 +34,8 @@ from codebench_pipeline.inference_capacity import (
 from codebench_pipeline.openai_transport import HTTPResponse
 from codebench_pipeline.trace_payloads import PAYLOAD_DIR
 from codebench_pipeline.typed_config import TypedConfig
+
+__all__ = ["CONTEXT", "MODEL", "WEIGHTS", "_Backend", "_Clock", "_Observation", "_json", "_object"]
 
 BASE = "http://capacity.example:8080/v1"
 MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
@@ -72,6 +73,9 @@ class _Clock:
 
     def monotonic_ns(self) -> int:
         return int(self.now * 1_000_000_000)
+
+    def time(self) -> float:
+        return CLOCK
 
     def sleep(self, seconds: float) -> None:
         if self.on_sleep is not None:
@@ -219,10 +223,9 @@ class _Backend:
     completion_error: OSError | HTTPError | None = None
     crash: bool = False
     abort_response: bool = False
+    response_id: str | None = None
     echoed_secret: str = ""
     network_seconds: float = 0.0
-    entered: Event | None = None
-    release: Event | None = None
 
     def complete(self, url: str, body: bytes, key: str | None, timeout: float) -> HTTPResponse:
         response = self.open(Request(url, data=body, method="POST"), timeout)
@@ -246,13 +249,19 @@ class _Backend:
             if path == "/metrics":
                 return _Response(self.active.metrics())
             raise AssertionError(f"Unexpected telemetry path: {path}")
-        if request.data is None:
-            raise AssertionError("Missing POST body")
-        payload = _object(request.data)
+        data = request.data
+        if not isinstance(data, bytes):
+            raise AssertionError("Missing POST bytes")
+        payload = _object(data)
         if path == "/v1/tokenize":
             self.tokenizations.append(payload)
             count = self.token_count
-            for name, weight in (("tools", 7), ("tool_choice", 3), ("chat_template_kwargs", 5)):
+            for name, weight in (
+                ("tools", 7),
+                ("tool_choice", 3),
+                ("chat_template_kwargs", 5),
+                ("reasoning_effort", 2),
+            ):
                 if name in payload:
                     count += weight
             return _Response(
@@ -267,10 +276,6 @@ class _Backend:
         if path != "/v1/chat/completions":
             raise AssertionError(f"Unexpected generation path: {path}")
         self.generations.append(payload)
-        if self.entered is not None:
-            self.entered.set()
-        if self.release is not None and not self.release.wait(timeout=5):
-            raise AssertionError("Generation fixture was not released")
         if self.crash:
             raise SystemExit("fixture worker died after send")
         if self.completion_error is not None:
@@ -280,7 +285,7 @@ class _Backend:
         return _Response(
             _json(
                 {
-                    "id": "chat-fixture",
+                    "id": self.response_id or payload["rid"],
                     "model": MODEL,
                     "choices": [
                         {
@@ -337,10 +342,13 @@ class InferenceCapacityTests(unittest.TestCase):
     def test_config_is_strict_frozen_and_serializes_as_nested_dagster_config(self) -> None:
         nested = _NestedConfig(capacity=self.config)
         self.assertIsInstance(nested.capacity, Config)
-        serialized = nested._convert_to_config_dictionary()
-        capacity = serialized["capacity"]
-        self.assertEqual(capacity["state_directory"], str(self.root / "state"))
-        self.assertEqual(capacity["max_fraction"], 0.5)
+        serialized = RunConfig(ops={"test": nested}).to_config_dict()
+        expected = {
+            **self.config.model_dump(),
+            "state_directory": str(self.root / "state"),
+            "max_fraction": 0.5,
+        }
+        self.assertEqual(serialized["ops"], {"test": {"config": {"capacity": expected}}})
         with self.assertRaises(ValidationError):
             self.config.model_validate({**self.config.model_dump(), "max_fraction": 0.500001})
         with self.assertRaises(ValidationError):
@@ -360,14 +368,13 @@ class InferenceCapacityTests(unittest.TestCase):
             response = trace.wrap("complete", lambda _: self.call())(None)
             trace.wrap("complete", lambda _: self.call(out="next-turn"))(None)
         self.assertEqual(_object(response.body)["model"], MODEL)
-        ledger = self.ledger()
-        self.assertEqual(
-            (ledger["state"], ledger["reservation"], ledger["reason"]), ("terminal", 0, "length")
-        )
+        self.assertEqual(self.ledger()["outstanding"], [])
+        terminal = next(event for event in self.events() if event["event"] == "response")
+        self.assertEqual((terminal["state"], terminal["finish_reason"]), ("terminal", "length"))
         admissions = [event for event in self.events() if event["event"] == "admission"]
         self.assertEqual(admissions[0]["observed_tokens"], 66944)
         self.assertEqual(admissions[0]["observed_running"], 2)
-        self.assertEqual(admissions[0]["reservation"], CONTEXT)
+        self.assertEqual(admissions[0]["reservation"], 124)
         self.assertEqual(len(self.backend.generations), 2)
         (log,) = logs
         recorded = json.loads(log.removeprefix("CODEBENCH_GRAPH_V1 "))["nodes"][0]["calls"][0]
@@ -385,9 +392,9 @@ class InferenceCapacityTests(unittest.TestCase):
 
     def test_exact_half_token_and_slot_boundaries_admit_but_one_more_blocks(self) -> None:
         for used, running, allowed in (
-            (173504, 15, True),
-            (173505, 15, False),
-            (173504, 16, False),
+            (435524, 15, True),
+            (435525, 15, False),
+            (435524, 16, False),
         ):
             with self.subTest(used=used, running=running), tempfile.TemporaryDirectory() as temporary:
                 config = self.config.model_copy(update={"state_directory": str(Path(temporary) / "state")})
@@ -449,9 +456,9 @@ class InferenceCapacityTests(unittest.TestCase):
 
     def test_worst_rank_pressure_minimum_capacity_and_queues_block(self) -> None:
         for observation in (
-            _Observation(rank_used=(0, 0, 0, 0, 0, 0, 0, 173505)),
+            _Observation(rank_used=(0, 0, 0, 0, 0, 0, 0, 435525)),
             _Observation(rank_running=(0, 0, 0, 0, 0, 0, 0, 16)),
-            _Observation(rank_capacity=(CAPACITY,) * 7 + (524288,)),
+            _Observation(rank_capacity=(CAPACITY,) * 7 + (100000,)),
             _Observation(queued=1),
         ):
             with self.subTest(observation=observation):
@@ -462,8 +469,8 @@ class InferenceCapacityTests(unittest.TestCase):
 
     def test_high_load_waits_then_resumes_with_fresh_safe_metrics(self) -> None:
         self.backend.observations = [
-            _Observation(used=250000),
-            _Observation(used=250000),
+            _Observation(used=450000),
+            _Observation(used=450000),
             _Observation(),
         ]
         with _wire(self.backend):
@@ -509,6 +516,7 @@ class InferenceCapacityTests(unittest.TestCase):
             _Observation(missing_rank=7),
             _Observation(metric_model="another-model"),
             _Observation(metric_age=11),
+            _Observation(server_time=CLOCK - 11),
             _Observation(inconsistent_usage=True),
         ):
             with self.subTest(observation=observation):
@@ -522,10 +530,12 @@ class InferenceCapacityTests(unittest.TestCase):
             (("num_grammar_queue_reqs", 1.0),),
             (("num_prefill_inflight_queue_reqs", 1.0),),
             (("pending_prealloc_token_usage", 0.01),),
-            (("full_token_usage", 0.3),),
-            (("mamba_usage", 0.51),),
-            (("swa_token_usage", 0.1), ("max_total_num_tokens_swa", 300000.0)),
+            (("full_token_usage", 0.5),),
+            (("mamba_usage", 0.49),),
+            (("swa_token_usage", 0.5), ("max_total_num_tokens_swa", 300000.0)),
             (("swa_token_usage", 0.1),),
+            (("future_token_usage", 0.01),),
+            (("max_total_num_tokens_future", 1000.0),),
         ):
             with self.subTest(extra=extra):
                 backend = _Backend(_Clock(), observations=[_Observation(extra=extra)])
@@ -551,21 +561,23 @@ class InferenceCapacityTests(unittest.TestCase):
                 ],
                 "tool_choice": {"type": "function", "function": {"name": "submit"}},
                 "chat_template_kwargs": {"enable_thinking": True},
-                "max_completion_tokens": CONTEXT - 39,
+                "reasoning_effort": "low",
+                "max_completion_tokens": CONTEXT - 41,
             }
         )
         with _wire(self.backend):
             self.call()
-            self.body["max_completion_tokens"] = CONTEXT - 38
+            self.body["max_completion_tokens"] = CONTEXT - 40
             with self.assertRaises(ContextBudgetExceeded) as raised:
                 self.call(out="too-large")
         self.assertEqual(str(raised.exception), "context_budget_exceeded")
         self.assertNotIsInstance(raised.exception, CapacityUnavailable)
         self.assertEqual(len(self.backend.generations), 1)
-        for name in ("messages", "tools", "tool_choice", "chat_template_kwargs"):
-            self.assertEqual(self.backend.tokenizations[0][name], self.body[name])
+        self.assertEqual(self.backend.tokenizations[0], {**self.body, "max_completion_tokens": CONTEXT - 41})
+        self.assertEqual(self.backend.tokenizations[1], self.body)
         admission = next(event for event in self.events() if event["event"] == "admission")
-        self.assertEqual(admission["prompt_tokens"], 39)
+        self.assertEqual(admission["prompt_tokens"], 41)
+        self.assertEqual(admission["reservation"], CONTEXT)
         self.assertEqual(admission["tokenizer_max_model_len"], 1048576)
 
     def test_missing_output_budget_or_inconsistent_tokenization_never_generates(self) -> None:
@@ -591,7 +603,7 @@ class InferenceCapacityTests(unittest.TestCase):
         self.assertEqual(str(raised.exception), "context_budget_exceeded")
         self.assertEqual(self.backend.generations, [])
 
-    def test_timeout_followed_by_idle_keeps_full_quarantined_reservation(self) -> None:
+    def test_timeout_followed_by_idle_keeps_quarantined_request_reservation(self) -> None:
         self.backend.completion_error = TimeoutError("fixture credential must not be persisted")
         with _wire(self.backend):
             with self.assertRaises(CapacityQuarantined):
@@ -604,19 +616,35 @@ class InferenceCapacityTests(unittest.TestCase):
                 self.call(base=BASE + "/", out="idle")
         self.assertEqual(len(self.backend.paths), before)
         self.assertEqual(len(self.backend.generations), 1)
-        self.assertEqual((self.ledger()["state"], self.ledger()["reservation"]), ("quarantined", CONTEXT))
+        self.assertEqual(
+            self.ledger()["outstanding"],
+            [{"rid": self.backend.generations[0]["rid"], "state": "quarantined", "reservation": 124}],
+        )
+
+    def test_terminal_shape_with_another_rid_does_not_release_the_reservation(self) -> None:
+        self.backend.response_id = str(uuid.uuid4())
+        with _wire(self.backend), self.assertRaises(CapacityQuarantined) as caught:
+            self.call()
+        self.assertEqual(caught.exception.reason, "response_identity_mismatch")
+        self.assertEqual(
+            self.ledger()["outstanding"],
+            [{"rid": self.backend.generations[0]["rid"], "state": "quarantined", "reservation": 124}],
+        )
 
     def test_crashed_submitted_ledger_survives_worker_death(self) -> None:
         self.backend.crash = True
         with _wire(self.backend):
             with self.assertRaises(SystemExit):
                 self.call()
-            self.assertEqual(self.ledger()["state"], "submitted")
             self.backend.crash = False
-            with self.assertRaises(CapacityQuarantined):
+            with self.assertRaises(CapacityQuarantined) as raised:
                 self.call(out="after-crash")
+            self.assertEqual(raised.exception.reason, "orphaned_reservation")
         self.assertEqual(len(self.backend.generations), 1)
-        self.assertEqual(self.ledger()["reservation"], CONTEXT)
+        self.assertEqual(
+            self.ledger()["outstanding"],
+            [{"rid": self.backend.generations[0]["rid"], "state": "submitted", "reservation": 124}],
+        )
 
     def test_http_errors_and_generic_abort_success_do_not_release_reservation(self) -> None:
         for status in (400, 401, 429, 500, 503, None):
@@ -637,7 +665,10 @@ class InferenceCapacityTests(unittest.TestCase):
                     guarded_complete(BASE, _json(self.body), None, 30, config, Path(temporary) / "out")
                 ledger_path = next((Path(temporary) / "state").glob("*.json"))
                 ledger = _object(ledger_path.read_bytes())
-                self.assertEqual((ledger["state"], ledger["reservation"]), ("quarantined", CONTEXT))
+                self.assertEqual(
+                    ledger["outstanding"],
+                    [{"rid": backend.generations[0]["rid"], "state": "quarantined", "reservation": 124}],
+                )
                 for receipt in (Path(temporary) / "out").rglob("*.json"):
                     self.assertNotIn("provider-secret", receipt.read_text())
 
@@ -649,45 +680,43 @@ class InferenceCapacityTests(unittest.TestCase):
             self.call(key=secret)
         for path in self.root.rglob("*.json"):
             self.assertNotIn(secret, path.read_text())
-        self.assertEqual(self.ledger()["identity"], self.backend.info)
+        admission = next(event for event in self.events() if event["event"] == "admission")
+        self.assertEqual(admission["identity"], self.backend.info)
 
-    def test_simultaneous_callers_cannot_overlap_owned_generation(self) -> None:
-        entered, release = Event(), Event()
-        self.backend.entered, self.backend.release = entered, release
-        results: Queue[HTTPResponse | BaseException] = Queue()
-
-        def first() -> None:
-            try:
-                results.put(self.call())
-            except BaseException as error:
-                results.put(error)
-
-        def blocked_wait(seconds: float) -> None:
-            raise CapacityUnavailable("fixture_observed_lock_contention")
-
-        thread = Thread(target=first, name="capacity-owner-fixture")
+    def test_legacy_terminal_migrates_but_unresolved_and_invalid_ledgers_remain(self) -> None:
+        state = Path(self.config.state_directory)
+        state.mkdir()
+        path = state / (hashlib.sha256(BASE.encode()).hexdigest() + ".json")
+        legacy: dict[str, JsonValue] = {
+            "endpoint": BASE,
+            "rid": str(uuid.uuid4()),
+            "state": "terminal",
+            "reservation": 0,
+            "identity": self.backend.info,
+            "reason": "stop",
+        }
+        for raw in (_json({**legacy, "state": "submitted", "reservation": CONTEXT}), b'{"version":3}'):
+            with self.subTest(raw=raw):
+                path.write_bytes(raw)
+                with _wire(self.backend), self.assertRaises(CapacityQuarantined):
+                    self.call()
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(self.backend.paths, [])
+        path.write_bytes(_json(legacy))
         with _wire(self.backend):
-            thread.start()
-            try:
-                self.assertTrue(entered.wait(timeout=5), "Owner never submitted")
-                self.assertEqual(self.ledger()["state"], "submitted")
-                self.clock.on_sleep = blocked_wait
-                try:
-                    with self.assertRaises(CapacityUnavailable) as raised:
-                        self.call(base="http://CAPACITY.EXAMPLE:8080/v1/", out="contender")
-                finally:
-                    self.clock.on_sleep = None
-                self.assertEqual(raised.exception.reason, "fixture_observed_lock_contention")
-                self.assertEqual(len(self.backend.generations), 1)
-                self.assertEqual(self.ledger()["reservation"], CONTEXT)
-            finally:
-                release.set()
-                thread.join(timeout=5)
-            self.assertFalse(thread.is_alive(), "Owner did not terminate")
-            result = results.get(timeout=5)
-            if isinstance(result, BaseException):
-                raise result
-        self.assertEqual(self.ledger()["state"], "terminal")
+            self.call()
+        self.assertEqual(len(self.backend.generations), 1)
+        self.assertEqual(self.ledger()["outstanding"], [])
+
+    def test_dangling_ledger_link_is_not_treated_as_missing(self) -> None:
+        state = Path(self.config.state_directory)
+        state.mkdir()
+        ledger = state / (hashlib.sha256(BASE.encode()).hexdigest() + ".json")
+        ledger.symlink_to(state / "missing")
+        with _wire(self.backend), self.assertRaises(CapacityQuarantined):
+            self.call()
+        self.assertTrue(ledger.is_symlink())
+        self.assertEqual(self.backend.paths, [])
 
 
 if __name__ == "__main__":

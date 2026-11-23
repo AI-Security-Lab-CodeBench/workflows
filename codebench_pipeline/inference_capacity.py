@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import logging
 import math
-import os
 import re
 import time
 import uuid
@@ -18,9 +16,22 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from .agent_events import InferenceError, parse_json
+from .inference_capacity_state import (
+    CapacityQuarantined as CapacityQuarantined,
+)
+from .inference_capacity_state import (
+    CapacityState,
+    Ledger,
+    Reservation,
+    ServerIdentity,
+    write_durable,
+)
+from .inference_capacity_state import (
+    CapacityUnavailable as CapacityUnavailable,
+)
 from .models import Digest
 from .openai_transport import HTTPResponse, NoRedirect, complete
 from .producer_trace import capture_completion, completion_span
@@ -42,18 +53,6 @@ _SAMPLE: Final = re.compile(
     r"\s+(?P<value>\S+)(?:\s+(?P<timestamp>\S+))?"
 )
 _LABEL: Final = re.compile(r'([a-zA-Z_][a-zA-Z_0-9]*)="((?:[^"\\]|\\["\\n])*)"(?:,|$)')
-
-
-class CapacityUnavailable(InferenceError):
-    """Admission failed before generation; no submission is authorized."""
-
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-        super().__init__(reason)
-
-
-class CapacityQuarantined(CapacityUnavailable):
-    """A durable reservation may still own server work and cannot be reused."""
 
 
 class ContextBudgetExceeded(InferenceError):
@@ -116,31 +115,6 @@ class ScopedCapacityConfig(BaseModel):
         )
 
 
-class _MemoryPools(BaseModel):
-    model_config = ConfigDict(strict=True, frozen=True)
-    token_capacity_swa: int | None = Field(ge=0)
-
-
-class _SchedulerState(BaseModel):
-    model_config = ConfigDict(strict=True, frozen=True)
-    memory_usage: _MemoryPools
-
-
-class _Server(BaseModel):
-    model_config = ConfigDict(strict=True, frozen=True)
-
-    model_path: str = Field(min_length=1)
-    tokenizer_path: str = Field(min_length=1)
-    served_model_name: str = Field(min_length=1)
-    context_length: int = Field(gt=0)
-    max_running_requests: int = Field(gt=0)
-    tp_size: int = Field(gt=0, validation_alias=AliasChoices("tp_size", "tp"))
-    dp_size: int = Field(gt=0, validation_alias=AliasChoices("dp_size", "dp"))
-    version: str = Field(min_length=1)
-    enable_metrics_for_all_schedulers: bool
-    internal_states: list[_SchedulerState] = Field(min_length=1)
-
-
 class _Load(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="allow")
 
@@ -198,17 +172,7 @@ class _Terminal(BaseModel):
     choices: list[_Choice] = Field(min_length=1, max_length=1)
     error: None = None
     status: Literal["completed"] | None = None
-
-
-class _Ledger(BaseModel):
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    endpoint: str
-    rid: str
-    state: Literal["reserved", "submitted", "terminal", "quarantined"]
-    reservation: int = Field(ge=0)
-    identity: _Server
-    reason: str | None = None
+    incomplete_details: None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,22 +185,27 @@ class _Metric:
 
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
-    identity: _Server
+    identity: ServerIdentity
     tokens: float
     capacity: float
     running: float
     slots: int
     queued: bool
     auxiliary_blocked: bool
+    swa_tokens: float
+    swa_capacity: float
+    mamba_usage: float
     age: float
     started: float
 
-    def admits(self, config: CapacityConfig) -> bool:
+    def admits(self, fraction: float, tokens: int, slots: int) -> bool:
         return (
             not self.queued
             and not self.auxiliary_blocked
-            and self.tokens + config.context_length <= config.max_fraction * self.capacity
-            and self.running + 1 <= math.floor(config.max_fraction * self.slots)
+            and self.tokens + tokens <= fraction * self.capacity
+            and self.running + slots <= math.floor(fraction * self.slots)
+            and (not self.swa_capacity or self.swa_tokens + tokens <= fraction * self.swa_capacity)
+            and self.mamba_usage * self.slots + slots <= fraction * self.slots
         )
 
 
@@ -259,28 +228,10 @@ def _redact(value: JsonValue, key: str | None) -> JsonValue:
             return value
 
 
-def _durable(path: Path, value: JsonValue, key: str | None) -> None:
-    temporary = path.with_name(path.name + "." + str(uuid.uuid4()) + ".tmp")
-    data = json.dumps(_redact(value, key), allow_nan=False, sort_keys=True).encode("utf-8")
-    try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def _receipt(directory: Path, event: str, values: dict[str, JsonValue], key: str | None) -> None:
-    _durable(
-        directory / f"{time.monotonic_ns()}-{uuid.uuid4()}-{event}.json", {"event": event, **values}, key
+    write_durable(
+        directory / f"{time.monotonic_ns()}-{uuid.uuid4()}-{event}.json",
+        _redact({"event": event, **values}, key),
     )
 
 
@@ -334,7 +285,7 @@ def _number(value: JsonValue) -> float:
     return float(value)
 
 
-def _metrics(raw: bytes, server: _Server) -> list[_Metric]:
+def _metrics(raw: bytes, server: ServerIdentity) -> list[_Metric]:
     result: list[_Metric] = []
     try:
         lines = raw.decode("utf-8").splitlines()
@@ -361,6 +312,7 @@ def _metrics(raw: bytes, server: _Server) -> list[_Metric]:
         relevant = (
             name in _CORE
             or "queue" in name
+            or "waiting" in name
             or "pending" in name
             or name.endswith("_usage")
             or name.startswith("max_total_num_tokens")
@@ -409,30 +361,26 @@ def _metrics(raw: bytes, server: _Server) -> list[_Metric]:
     return result
 
 
-def _pressure(values: dict[str, JsonValue], config: CapacityConfig, capacity: float) -> tuple[bool, bool]:
+def _pressure(values: dict[str, JsonValue]) -> tuple[bool, bool]:
     queued = False
     blocked = False
     for name, value in values.items():
         if "queue" in name or "waiting" in name or "pending" in name:
             queued |= _number(value) != 0
-        elif name.endswith("_usage") and name != "token_usage":
+        elif name.endswith("_usage"):
             usage = _number(value)
             if usage > 1:
                 raise CapacityUnavailable("invalid_pool_ratio")
-            pool_capacity = capacity
-            if "swa" in name:
-                reported_capacity = values.get("max_total_num_tokens_swa")
-                pool_capacity = _number(reported_capacity)
-                if pool_capacity == 0:
-                    blocked |= usage != 0
-                    continue
-            elif "mamba" in name:
-                blocked |= usage >= config.max_fraction
-                continue
-            elif name not in {"full_token_usage", "prealloc_full_token_usage"}:
+            if name not in {
+                "token_usage",
+                "full_token_usage",
+                "prealloc_full_token_usage",
+                "swa_token_usage",
+                "mamba_usage",
+            }:
                 blocked |= usage != 0
-                continue
-            blocked |= usage + config.context_length / pool_capacity > config.max_fraction
+        elif name not in {"max_total_num_tokens", "max_total_num_tokens_swa"}:
+            blocked |= _number(value) != 0
     return queued, blocked
 
 
@@ -448,7 +396,7 @@ def _snapshot(
         return _get(root + path, key, min(timeout, remaining))
 
     try:
-        server = _Server.model_validate(_decode(get("/get_server_info")))
+        server = ServerIdentity.model_validate(_decode(get("/get_server_info")))
         if (
             server.model_path != config.expected_model_path
             or server.tokenizer_path != config.expected_model_path
@@ -473,6 +421,9 @@ def _snapshot(
     ages = [clock - load.timestamp for load in loads.loads]
     ages.extend(clock - metric.timestamp for metric in metrics if metric.timestamp is not None)
     elapsed = time.monotonic() - started
+    clock_offset = time.time() - clock
+    if not math.isfinite(clock_offset) or abs(clock_offset) > config.max_snapshot_age_seconds:
+        raise CapacityUnavailable("stale_snapshot")
     if any(age < 0 or age + elapsed > config.max_snapshot_age_seconds for age in ages):
         raise CapacityUnavailable("stale_snapshot")
     capacities = [float(load.max_total_num_tokens) for load in loads.loads]
@@ -501,8 +452,11 @@ def _snapshot(
         rank_values = {metric.name: metric.value for metric in metrics if metric.rank == rank}
         if not {"token_usage", "num_used_tokens"} <= rank_values.keys():
             continue
+        rank_capacity = rank_values["max_total_num_tokens"]
+        if rank_capacity <= 0:
+            raise CapacityUnavailable("invalid_capacity")
         expected_usage = max(
-            rank_values["num_used_tokens"] / rank_values["max_total_num_tokens"],
+            rank_values["num_used_tokens"] / rank_capacity,
             rank_values.get("full_token_usage", 0),
             rank_values.get("swa_token_usage", 0),
             rank_values.get("mamba_usage", 0),
@@ -531,12 +485,19 @@ def _snapshot(
                     else max(_number(previous), pressure)
                 )
             values[name] = pressure
-    declared_swa = min(state.memory_usage.token_capacity_swa or 0 for state in server.internal_states)
-    reported_swa = values.get("max_total_num_tokens_swa")
-    values["max_total_num_tokens_swa"] = (
-        min(declared_swa, _number(reported_swa)) if reported_swa is not None else declared_swa
-    )
-    queued, auxiliary = _pressure(values, config, capacity)
+    declared_swa = [state.memory_usage.token_capacity_swa or 0 for state in server.internal_states]
+    swa_capacity = _number(values.get("max_total_num_tokens_swa", min(declared_swa)))
+    if any(declared_swa):
+        swa_capacity = min(swa_capacity, min(declared_swa))
+        if not swa_capacity:
+            raise CapacityUnavailable("inconsistent_swa_capacity")
+    if swa_capacity and not any(metric.name == "swa_token_usage" for metric in metrics):
+        raise CapacityUnavailable("missing_swa_usage")
+    swa_usage = _number(values.get("swa_token_usage", 0))
+    if server.max_mamba_cache_size and not any(metric.name == "mamba_usage" for metric in metrics):
+        raise CapacityUnavailable("missing_mamba_usage")
+    queued, auxiliary = _pressure(values)
+    full_usage = max(usage, _number(values.get("prealloc_full_token_usage", 0)))
     running = max(
         [float(load.num_running_reqs) for load in loads.loads]
         + [metric.value for metric in metrics if metric.name == "num_running_reqs"]
@@ -544,13 +505,16 @@ def _snapshot(
     slots = min([server.max_running_requests] + [load.max_running_requests for load in loads.loads])
     return _Snapshot(
         server,
-        max(tokens, math.ceil(math.nextafter(usage * capacity, -math.inf))),
+        max(tokens, math.ceil(math.nextafter(full_usage * capacity, -math.inf))),
         capacity,
         running,
         slots,
         queued,
-        auxiliary,
-        max(ages),
+        auxiliary or (swa_usage > 0 and not swa_capacity),
+        math.ceil(math.nextafter(swa_usage * swa_capacity, -math.inf)),
+        swa_capacity,
+        _number(values.get("mamba_usage", 0)),
+        max(ages) + max(0.0, clock_offset - elapsed),
         started,
     )
 
@@ -559,7 +523,7 @@ def _tokenize(
     base: str,
     payload: dict[str, JsonValue],
     chat: _Chat,
-    server: _Server,
+    server: ServerIdentity,
     key: str | None,
     timeout: float,
 ) -> _Tokenization:
@@ -574,20 +538,22 @@ def _tokenize(
             "documents",
             "continue_final_message",
             "add_generation_prompt",
+            "add_special_tokens",
+            "input_embeds",
+            "lora_path",
+            "session_id",
+            "session_params",
+            "task",
         )
     ):
         raise CapacityUnavailable("unsupported_template_override")
-    token_body = {
-        name: payload[name]
-        for name in (
-            "model",
-            "messages",
-            "tools",
-            "tool_choice",
-            "chat_template_kwargs",
-        )
-        if name in payload
-    }
+    for message in chat.messages:
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            not isinstance(part, dict) or part.get("type") != "text" for part in content
+        ):
+            raise CapacityUnavailable("unsupported_multimodal_prompt")
+    token_body = {name: value for name, value in payload.items() if name != "rid"}
     try:
         response = complete(base + "/tokenize", json.dumps(token_body).encode(), key, timeout)
         result = _Tokenization.model_validate(_decode(response.body))
@@ -613,15 +579,217 @@ def _wait(directory: Path, reason: str, deadline: float, config: CapacityConfig,
     time.sleep(min(config.poll_seconds, remaining))
 
 
+@dataclass(frozen=True, slots=True)
+class _Admission:
+    snapshot: _Snapshot
+    tokenization: _Tokenization
+    reservation: Reservation
+    outstanding_tokens: int
+    outstanding_slots: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Guard:
+    state: CapacityState
+    root: str
+    key: str | None
+    timeout: float
+    config: CapacityConfig
+    directory: Path
+    deadline: float
+
+    def wait(self, reason: str) -> None:
+        _wait(self.directory, reason, self.deadline, self.config, self.key)
+
+    def check_fresh(self, snapshot: _Snapshot) -> None:
+        now = time.monotonic()
+        if now >= self.deadline:
+            raise CapacityUnavailable("maximum_wait_exceeded")
+        if snapshot.age + now - snapshot.started > self.config.max_snapshot_age_seconds:
+            raise CapacityUnavailable("stale_snapshot")
+
+    def admit(self, chat: _Chat, payload: dict[str, JsonValue], rid: str) -> _Admission:
+        while True:
+            with self.state.locked() as locked:
+                if locked:
+                    self.state.check_owners(self.state.read())
+                    break
+            self.wait("coordination_busy")
+
+        tokenization: _Tokenization | None = None
+        tokenized_identity: ServerIdentity | None = None
+        while True:
+            try:
+                snapshot = _snapshot(self.root, self.key, self.timeout, self.config, self.deadline)
+            except CapacityUnavailable as error:
+                if error.reason != "inconsistent_token_metrics":
+                    raise
+                self.wait(error.reason)
+                continue
+            if tokenization is None:
+                self.check_fresh(snapshot)
+                tokenized_identity = snapshot.identity
+                tokenization = _tokenize(
+                    self.state.endpoint,
+                    payload,
+                    chat,
+                    snapshot.identity,
+                    self.key,
+                    min(self.timeout, self.deadline - time.monotonic()),
+                )
+                continue
+            if snapshot.identity != tokenized_identity:
+                raise CapacityUnavailable("identity_changed")
+            identity = fingerprint(snapshot.identity.model_dump(mode="json"))
+            reservation = Reservation(
+                rid=rid, reservation=tokenization.count + chat.max_completion_tokens, state="submitted"
+            )
+            reason = "coordination_busy"
+            with self.state.locked() as locked:
+                if locked:
+                    ledger = self.state.read()
+                    self.state.check_owners(ledger)
+                    outstanding = ledger.outstanding if ledger is not None else ()
+                    if (
+                        ledger is not None
+                        and outstanding
+                        and (ledger.identity != identity or ledger.max_fraction != self.config.max_fraction)
+                    ):
+                        raise CapacityUnavailable("ledger_binding_mismatch")
+                    outstanding_tokens = sum(item.tokens for item in outstanding)
+                    self.check_fresh(snapshot)
+                    if snapshot.admits(
+                        self.config.max_fraction,
+                        outstanding_tokens + reservation.tokens,
+                        len(outstanding) + 1,
+                    ):
+                        self.state.write(
+                            Ledger(
+                                version="reservations-v2",
+                                endpoint=self.state.binding,
+                                identity=identity,
+                                max_fraction=self.config.max_fraction,
+                                outstanding=(*outstanding, reservation),
+                            )
+                        )
+                        return _Admission(
+                            snapshot, tokenization, reservation, outstanding_tokens, len(outstanding)
+                        )
+                    reason = (
+                        "reserved_pressure"
+                        if outstanding and snapshot.admits(self.config.max_fraction, reservation.tokens, 1)
+                        else "observed_pressure"
+                    )
+            self.wait(reason)
+
+    def submit(self, admission: _Admission, chat: _Chat, payload: dict[str, JsonValue]) -> HTTPResponse:
+        snapshot, tokenization, reservation = (
+            admission.snapshot,
+            admission.tokenization,
+            admission.reservation,
+        )
+        rid = reservation.rid
+        _receipt(
+            self.directory,
+            "admission",
+            {
+                "state": "reserved",
+                "rid": rid,
+                "identity": snapshot.identity.model_dump(mode="json", exclude_unset=True),
+                "observed_tokens": snapshot.tokens,
+                "capacity": snapshot.capacity,
+                "observed_running": snapshot.running,
+                "slots": snapshot.slots,
+                "observed_swa_tokens": snapshot.swa_tokens,
+                "swa_capacity": snapshot.swa_capacity,
+                "observed_mamba_fraction": snapshot.mamba_usage,
+                "outstanding_tokens": admission.outstanding_tokens,
+                "outstanding_slots": admission.outstanding_slots,
+                "reservation": reservation.tokens,
+                "max_fraction": self.config.max_fraction,
+                "prompt_tokens": tokenization.count,
+                "output_tokens": chat.max_completion_tokens,
+                "tokenizer_max_model_len": tokenization.max_model_len,
+            },
+            self.key,
+        )
+        reason = "nonterminal_response"
+        status: int | None = None
+        response: HTTPResponse | None = None
+        try:
+            _receipt(
+                self.directory,
+                "submitted",
+                {"state": "submitted", "rid": rid, "reservation": reservation.tokens},
+                self.key,
+            )
+            self.check_fresh(snapshot)
+            body = json.dumps(payload).encode("utf-8")
+            with completion_span(body, self.key) as measured:
+                measured.context_window(
+                    prompt_tokens=tokenization.count,
+                    context_limit=min(self.config.context_length, tokenization.max_model_len),
+                    output_budget=chat.max_completion_tokens,
+                )
+                response = complete(
+                    self.state.endpoint + "/chat/completions", body, self.key, self.timeout
+                )
+                capture_completion(measured, response, self.key)
+                terminal = _Terminal.model_validate(_decode(response.body))
+                if (
+                    terminal.id != rid
+                    or terminal.model != chat.model
+                    or terminal.choices[0].message.get("role") != "assistant"
+                ):
+                    raise CapacityUnavailable("response_identity_mismatch")
+        except HTTPError as error:
+            status = error.code
+            reason = "http_error_ambiguous"
+            error.close()
+        except (OSError, URLError, HTTPException):
+            reason = "transport_error_ambiguous"
+        except CapacityUnavailable as error:
+            reason = error.reason
+        except ValidationError:
+            reason = "nonterminal_response"
+        else:
+            _receipt(
+                self.directory,
+                "response",
+                {
+                    "rid": rid,
+                    "state": "terminal",
+                    "finish_reason": terminal.choices[0].finish_reason,
+                    "response_sha256": hashlib.sha256(response.body).hexdigest(),
+                },
+                self.key,
+            )
+            self.state.finish(reservation, terminal=True)
+            return response
+        self.state.finish(reservation, terminal=False)
+        _receipt(
+            self.directory,
+            "response",
+            {
+                "rid": rid,
+                "state": "quarantined",
+                "reason": reason,
+                "http_status": status,
+                "response_sha256": hashlib.sha256(response.body).hexdigest() if response else None,
+            },
+            self.key,
+        )
+        raise CapacityQuarantined(reason)
+
+
 def guarded_complete(
     base_url: str, body: bytes, key: str | None, timeout: float, config: CapacityConfig, out: Path
 ) -> HTTPResponse:
-    """Admit one nonstreaming chat turn against half-capacity and durable ownership.
+    """Admit a nonstreaming chat turn using observed load plus shared outstanding reservations.
 
     Every caller of an endpoint must share state_directory. Ambiguous submissions
-    remain quarantined permanently; this API intentionally provides no reset.
-    This bounds admission against observed tokens and slots, not GPU compute share.
-    ContextBudgetExceeded signals an oversized conversation, not capacity waiting.
+    remain quarantined; this API intentionally provides no reset. This bounds
+    admission against reported capacity, not hardware or external scheduling.
     """
     if not math.isfinite(timeout) or timeout <= 0:
         raise CapacityUnavailable("invalid_timeout")
@@ -636,154 +804,23 @@ def guarded_complete(
     rid = str(uuid.uuid4())
     payload = {**payload, "rid": rid}
     directory = out / ("capacity-" + rid)
-    directory.mkdir(parents=True, mode=0o700)
-    state_directory = Path(config.state_directory)
-    state_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    name = hashlib.sha256(base.encode()).hexdigest()
-    ledger_path = state_directory / (name + ".json")
-    lock_path = state_directory / (name + ".lock")
-    deadline = time.monotonic() + config.maximum_wait_seconds
-    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-    with os.fdopen(descriptor, "a+b") as lock:
-        while True:
+    state = CapacityState(Path(config.state_directory), base)
+    guard = _Guard(
+        state, root, key, timeout, config, directory, time.monotonic() + config.maximum_wait_seconds
+    )
+    claimed = False
+    try:
+        directory.mkdir(parents=True, mode=0o700)
+        state.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with state.own(rid):
             try:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                _wait(directory, "owned_request", deadline, config, key)
-        submitted = False
-        try:
-            if ledger_path.exists():
-                try:
-                    previous = _Ledger.model_validate(_decode(ledger_path.read_bytes()))
-                except (OSError, ValidationError, CapacityUnavailable) as error:
-                    raise CapacityQuarantined("invalid_ledger") from error
-                if previous.endpoint != base or previous.state != "terminal" or previous.reservation != 0:
-                    _receipt(directory, "quarantined", {"reason": "unresolved_ledger"}, key)
-                    raise CapacityQuarantined("unresolved_ledger")
-            tokenization: _Tokenization | None = None
-            identity: _Server | None = None
-            while True:
-                try:
-                    snapshot = _snapshot(root, key, timeout, config, deadline)
-                except CapacityUnavailable as error:
-                    if error.reason != "inconsistent_token_metrics":
-                        raise
-                    _wait(directory, error.reason, deadline, config, key)
-                    continue
-                if identity is not None and snapshot.identity != identity:
-                    raise CapacityUnavailable("identity_changed")
-                if snapshot.identity.served_model_name != chat.model:
-                    raise CapacityUnavailable("request_alias_mismatch")
-                identity = snapshot.identity
-                if tokenization is None:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise CapacityUnavailable("maximum_wait_exceeded")
-                    tokenization = _tokenize(base, payload, chat, identity, key, min(timeout, remaining))
-                    continue
-                if snapshot.age + time.monotonic() - snapshot.started > config.max_snapshot_age_seconds:
-                    raise CapacityUnavailable("stale_snapshot")
-                if snapshot.admits(config):
-                    break
-                _wait(directory, "observed_pressure", deadline, config, key)
-            ledger = _Ledger(
-                endpoint=base, rid=rid, state="reserved", reservation=config.context_length, identity=identity
-            )
-            _durable(ledger_path, ledger.model_dump(mode="json"), key)
-            _receipt(
-                directory,
-                "admission",
-                {
-                    "state": "reserved",
-                    "rid": rid,
-                    "identity": identity.model_dump(mode="json"),
-                    "observed_tokens": snapshot.tokens,
-                    "capacity": snapshot.capacity,
-                    "observed_running": snapshot.running,
-                    "slots": snapshot.slots,
-                    "reservation": config.context_length,
-                    "max_fraction": config.max_fraction,
-                    "prompt_tokens": tokenization.count,
-                    "output_tokens": chat.max_completion_tokens,
-                    "tokenizer_max_model_len": tokenization.max_model_len,
-                },
-                key,
-            )
-            ledger = ledger.model_copy(update={"state": "submitted"})
-            _durable(ledger_path, ledger.model_dump(mode="json"), key)
-            submitted = True
-            _receipt(
-                directory,
-                "submitted",
-                {"state": "submitted", "rid": rid, "reservation": config.context_length},
-                key,
-            )
-            reason = "nonterminal_response"
-            status: int | None = None
-            response: HTTPResponse | None = None
-            try:
-                if snapshot.age + time.monotonic() - snapshot.started > config.max_snapshot_age_seconds:
-                    raise CapacityQuarantined("stale_before_submission")
-                if time.monotonic() >= deadline:
-                    raise CapacityQuarantined("maximum_wait_exceeded")
-                body = json.dumps(payload).encode("utf-8")
-                with completion_span(body, key) as measured:
-                    measured.context_window(
-                        prompt_tokens=tokenization.count,
-                        context_limit=min(config.context_length, tokenization.max_model_len),
-                        output_budget=chat.max_completion_tokens,
-                    )
-                    response = complete(base + "/chat/completions", body, key, timeout)
-                    capture_completion(measured, response, key)
-                    terminal = _Terminal.model_validate(_decode(response.body))
-                    if terminal.model != chat.model or terminal.choices[0].message.get("role") != "assistant":
-                        raise CapacityQuarantined("response_identity_mismatch")
-            except HTTPError as error:
-                status = error.code
-                reason = "http_error_ambiguous"
-                error.close()
-            except (OSError, URLError, HTTPException):
-                reason = "transport_error_ambiguous"
-            except (ValidationError, CapacityUnavailable):
-                reason = "nonterminal_response"
-            else:
-                ledger = ledger.model_copy(
-                    update={
-                        "state": "terminal",
-                        "reservation": 0,
-                        "reason": terminal.choices[0].finish_reason,
-                    }
-                )
-                _receipt(
-                    directory,
-                    "response",
-                    {
-                        "state": "terminal",
-                        "finish_reason": terminal.choices[0].finish_reason,
-                        "response_sha256": hashlib.sha256(response.body).hexdigest(),
-                    },
-                    key,
-                )
-                _durable(ledger_path, ledger.model_dump(mode="json"), key)
-                return response
-            ledger = ledger.model_copy(update={"state": "quarantined", "reason": reason})
-            _durable(ledger_path, ledger.model_dump(mode="json"), key)
-            _receipt(
-                directory,
-                "response",
-                {
-                    "state": "quarantined",
-                    "reason": reason,
-                    "http_status": status,
-                    "response_sha256": hashlib.sha256(response.body).hexdigest() if response else None,
-                },
-                key,
-            )
-            raise CapacityQuarantined(reason) from None
-        except OSError as error:
-            if submitted:
-                raise CapacityQuarantined("coordination_io_error") from error
-            raise CapacityUnavailable("coordination_io_error") from error
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                admission = guard.admit(chat, payload, rid)
+            except CapacityQuarantined as error:
+                _receipt(directory, "quarantined", {"reason": error.reason}, key)
+                raise
+            claimed = True
+            return guard.submit(admission, chat, payload)
+    except OSError as error:
+        if claimed:
+            raise CapacityQuarantined("coordination_io_error") from error
+        raise CapacityUnavailable("coordination_io_error") from error
