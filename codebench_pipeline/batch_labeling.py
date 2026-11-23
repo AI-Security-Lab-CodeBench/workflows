@@ -25,6 +25,7 @@ from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.batch_labeling_protocol import (
     ROW_LABELING_CONTRACT,
     ROW_LABELING_POLICY,
+    SCORING_TREE_CONTRACT,
     Completion,
     LiveSupport,
     OfferedPassages,
@@ -34,10 +35,11 @@ from codebench_pipeline.batch_labeling_protocol import (
     page_evidence_id,
     page_observation,
     row_evidence,
+    score_passage_refs,
     submitted_value,
     tool_schema,
 )
-from codebench_pipeline.batch_labeling_rows import BatchRow
+from codebench_pipeline.batch_labeling_rows import BatchRow, ScoreReceipt
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.dataset_annotation import request
 from codebench_pipeline.dataset_records import CandidateRecord, index_records, validate_label
@@ -67,12 +69,14 @@ from codebench_pipeline.producer_trace import (
     trace_payload_secrets,
     trace_value,
 )
+from codebench_pipeline.scoring_tree import EnabledTree, scoring_tree_digest, scoring_tree_menu
 from codebench_pipeline.storage import IntegrityError, digest, fingerprint
 from scripts.dataset_schema import SECRET_PATTERNS
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 _ARRAY = TypeAdapter(list[JsonValue])
 _TOOLS_PER_TURN: Final = 5
+_MAX_SCORE_CHECKPOINT_BYTES: Final = 16 * 1024 * 1024
 type BatchRules = CategoryRules | LabelingRules
 type RetrievalTool = Literal["query", "page_fetch"]
 
@@ -118,17 +122,55 @@ def _row_path(identity: str) -> Path:
 
 
 @dataclass(slots=True)
+class _ScoreCapture:
+    artifacts: dict[str, bytes] = field(default_factory=dict)
+    remaining: int = _MAX_SCORE_CHECKPOINT_BYTES
+
+    def record(self, name: str, body: bytes) -> None:
+        self.remaining -= len(name) + len(body)
+        if self.remaining >= 0:
+            self.artifacts[name] = body
+        else:
+            self.artifacts.clear()
+
+    def receipt(self, conversation_id: str) -> ScoreReceipt | None:
+        if self.remaining < 0:
+            return None
+        return ScoreReceipt(conversation_id=conversation_id, artifacts=self.artifacts)
+
+
+@dataclass(frozen=True, slots=True)
+class _ScoreGroundingFiles(GroundingFiles):
+    capture: _ScoreCapture
+
+    def write(self, key: str, body: bytes) -> None:
+        super(_ScoreGroundingFiles, self).write(key, body)
+        self.capture.record(f"grounding/{key}", body)
+
+
+@dataclass(frozen=True, slots=True)
+class _ScoreAdvice:
+    result: dict[str, JsonValue]
+    offer_sha256: str
+    tool_message_index: int
+
+
+@dataclass(slots=True)
 class _Conversation:
     model: _RowModel
     row: RowInput
     out: Path
     broker: LiveGrounding
+    score_capture: _ScoreCapture | None
     messages: list[dict[str, JsonValue]] = field(default_factory=list)
     completions: list[JsonValue] = field(default_factory=list)
     request_sha256: list[str] = field(default_factory=list)
     started_monotonic_ns: int = field(default_factory=time.monotonic_ns)
     tool_wave_sizes: list[int] = field(default_factory=list)
     offered_passages: dict[str, OfferedPassages] = field(default_factory=dict)
+    scoring_attempts: int = 0
+    scoring_outcome: str | None = None
+    score_advice: _ScoreAdvice | None = None
     result: LabelingAttempt | None = None
     support: tuple[LiveSupport, list[SemanticSnippet]] | None = None
     failure_code: str = "protocol_exhausted"
@@ -142,6 +184,11 @@ class _Conversation:
     @property
     def reference(self) -> str:
         return (_row_path(self.identity) / "receipt.json").as_posix()
+
+    def write_turn(self, path: Path, name: str, body: bytes) -> None:
+        _write(path / name, body)
+        if self.score_capture is not None:
+            self.score_capture.record(f"{path.name}/{name}", body)
 
     def initialize(self) -> None:
         candidate = self.row.candidate
@@ -178,17 +225,70 @@ class _Conversation:
             trusted_domains=_ARRAY.validate_python(self.broker.config.allowed_domains),
             trusted_url_prefixes=_ARRAY.validate_python(self.broker.config.trusted_url_prefixes),
         )
+        if (tree := self.model.rules.scoring_tree) is not None:
+            payload["scoring_tree"] = scoring_tree_menu(tree)
+            system += (
+                "\nIf you use score_tree after observing fetched passages, answer ALL questions in ONE call, "
+                "by itself, even when documentation is partial or insufficient. Do not navigate a path or "
+                "predict a result. Submit only answers keyed by question ID; the host binds the row automatically. "
+                "In each answer's support, select the relevant page's "
+                "score_passage_refs: each reference corresponds to the verbatim_passages entry at the same "
+                "position on that page. Do not copy quotes into score_tree. "
+                "Cite support for each option marked required. If the evidence does not establish a fact, "
+                "choose the applicable unknown option rather than guessing. Use an empty support array when "
+                "support is optional and no passage applies. Wait for the tool result before sending standalone "
+                "finalize. Scores are advisory rubric values, not confidence or permission; score_tree never "
+                "submits or validates a label. A no_evidence result does not support a label; continue bounded "
+                "retrieval or submit an explicit failure if evidence is still missing. You can still finalize "
+                "without a score."
+            )
         self.messages.extend(
             [{"role": "system", "content": system}, {"role": "user", "content": _encoded(payload).decode()}]
         )
 
+    @property
+    def grounding_open(self) -> bool:
+        return len(self.tool_wave_sizes) < self.model.config.maximum_grounding_turns
+
+    @property
+    def available_tree(self) -> EnabledTree | None:
+        return (
+            self.model.rules.scoring_tree if self.offered_passages and self.scoring_outcome is None else None
+        )
+
+    def offer_sha256(self) -> str:
+        return fingerprint(
+            {
+                identity: {"url": page.url, "quotes": list[JsonValue](page.quotes)}
+                for identity, page in self.offered_passages.items()
+            }
+        )
+
+    def request_messages(self) -> list[dict[str, JsonValue]]:
+        advice = self.score_advice
+        if advice is None or advice.offer_sha256 == self.offer_sha256():
+            return self.messages
+        messages = self.messages.copy()
+        index = advice.tool_message_index
+        messages[index] = {
+            **messages[index],
+            "content": _encoded(
+                {
+                    "kind": "stale_evidence",
+                    "note": "The offered evidence changed. The previous score result is no longer available. "
+                    "Finalize independently from exact offered passages.",
+                }
+            ).decode(),
+        }
+        return messages
+
     def complete(self, state: _State) -> Command[str]:
         turn = state["turn"] + 1
         config, model = self.model.config, self.model.model
-        final_turn = turn > config.maximum_grounding_turns
-        next_turn = END if final_turn else "complete"
+        grounding_open, tree = self.grounding_open, self.available_tree
+        final_turn = not (grounding_open or tree is not None)
         tools = [self.row.finalize_tool(self.model.rules, self.offered_passages)]
-        if not final_turn:
+        if grounding_open:
             tools.extend(
                 [
                     tool_schema(
@@ -204,14 +304,16 @@ class _Conversation:
                     ),
                 ]
             )
+        if tree is not None:
+            tools.append(self.row.score_tree_tool(tree, self.offered_passages))
         body: dict[str, JsonValue] = {
             "model": model.model,
-            "messages": _ARRAY.validate_python(self.messages),
+            "messages": _ARRAY.validate_python(self.request_messages()),
             "tools": _ARRAY.validate_python(tools),
             "tool_choice": {"type": "function", "function": {"name": "finalize"}}
             if final_turn
             else "required",
-            "parallel_tool_calls": not final_turn,
+            "parallel_tool_calls": grounding_open,
             "max_completion_tokens": model.max_output_tokens,
             "stream": False,
         }
@@ -230,7 +332,7 @@ class _Conversation:
         raw = _encoded(body)
         if len(raw) > self.model.max_request_bytes:
             return self.stop("context_limit", "The conversation exceeds its serialized request bound.")
-        _write(turn_path / "request.json", raw)
+        self.write_turn(turn_path, "request.json", raw)
         self.request_sha256.append(hashlib.sha256(raw).hexdigest())
         if model.base_url is None:
             raise ValueError("Grounded labeling requires a configured remote base URL")
@@ -271,22 +373,22 @@ class _Conversation:
             and key in model_output
             or any(pattern.search(model_output) for pattern in SECRET_PATTERNS)
         ):
-            return self.correct(turn, next_turn, "The provider response contained sensitive data.")
+            return self.correct(turn, "The provider response contained sensitive data.")
         try:
             completion = Completion.model_validate_json(response.body)
         except ValidationError:
-            return self.correct(turn, next_turn, "The provider returned an invalid completion envelope.")
-        _write(turn_path / "raw_response.json", response.body)
+            return self.correct(turn, "The provider returned an invalid completion envelope.")
+        self.write_turn(turn_path, "raw_response.json", response.body)
         if config.inference_mode == "plain" and completion.model != model.model:
             return self.stop("endpoint_error", "Inference response does not match the configured model.")
         self.completions.append(completion.model_dump(mode="json"))
         choice = completion.choices[0]
         if choice.finish_reason == "length":
             self.output_exhausted = True
-            return self.correct(turn, next_turn, "The output limit interrupted this turn.")
+            return self.correct(turn, "The output limit interrupted this turn.")
         calls = choice.message.tool_calls
         if not calls or len(calls) > _TOOLS_PER_TURN or len(calls) != len({call.id for call in calls}):
-            return self.correct(turn, next_turn, "Expected one to five tool calls with distinct IDs.")
+            return self.correct(turn, "Expected one to five tool calls with distinct IDs.")
         self.messages.append(
             choice.message.model_dump(mode="json", exclude_none=True, exclude={"reasoning_content"})
         )
@@ -296,18 +398,26 @@ class _Conversation:
         self.failure_code, self.last_error = code, detail
         return Command(goto=END)
 
-    def correct(self, turn: int, destination: str, error: str) -> Command[str]:
-        if turn <= self.model.config.maximum_grounding_turns:
+    def correct(self, turn: int, error: str) -> Command[str]:
+        grounding_open, scoring_open = self.grounding_open, self.available_tree is not None
+        if grounding_open:
             self.tool_wave_sizes.append(0)
+        elif scoring_open:
+            self.scoring_outcome = "reservation_malformed"
         self.last_error = error
         self.messages.append({"role": "user", "content": error})
-        return Command(update={"turn": turn}, goto=destination)
+        return Command(update={"turn": turn}, goto="complete" if grounding_open or scoring_open else END)
 
     def tools(self, state: _State) -> Command[str]:
-        final_turn = state["turn"] > self.model.config.maximum_grounding_turns
+        grounding_open, tree = self.grounding_open, self.available_tree
         calls = state["calls"]
+        score_call = (
+            calls[0]
+            if tree is not None and len(calls) == 1 and calls[0].function.name == "score_tree"
+            else None
+        )
         retrievals: dict[str, tuple[RetrievalTool, str]] = {}
-        if not final_turn:
+        if grounding_open:
             for call in calls:
                 name = call.function.name
                 if name == "query" or name == "page_fetch":
@@ -330,6 +440,13 @@ class _Conversation:
             result: dict[str, JsonValue]
             if call.id in receipts:
                 result = self.observation(receipts[call.id])
+            elif call is score_call and tree is not None:
+                self.scoring_attempts += 1
+                self.scoring_outcome, result = self.row.score_tree(
+                    tree, call.function.arguments, self.offered_passages
+                )
+                if "kind" in result:
+                    self.score_advice = _ScoreAdvice(result, self.offer_sha256(), len(self.messages))
             elif call.function.name == "finalize" and len(calls) == 1:
                 with tool_call(
                     "finalize",
@@ -343,6 +460,8 @@ class _Conversation:
                         measured.record({"status": "produced", "count": 1})
                     else:
                         measured.record({"status": "abstained", "count": 0})
+            elif call.function.name == "score_tree" and tree is not None:
+                result = {"error": "Score_tree must be the only tool call; wait for retrieval observations."}
             else:
                 error = (
                     "Finalize must be the only tool call; wait for retrieval observations."
@@ -355,9 +474,13 @@ class _Conversation:
             self.messages.append(
                 {"role": "tool", "tool_call_id": call.id, "content": _encoded(result).decode()}
             )
-        if not final_turn and self.result is None:
+        if grounding_open and score_call is None and self.result is None:
             self.tool_wave_sizes.append(len(self.broker.history) - admitted_before)
-        return Command(goto=END if final_turn or self.result is not None else "complete")
+        if not grounding_open and tree is not None and score_call is None and self.result is None:
+            self.scoring_outcome = "reservation_invalid_call"
+        return Command(
+            goto=END if self.result is not None or not (grounding_open or tree is not None) else "complete"
+        )
 
     def observation(self, receipt: LiveReceipt) -> dict[str, JsonValue]:
         result = receipt.model_dump(mode="json", include={"tool", "error", "discovery"}, exclude_none=True)
@@ -367,11 +490,18 @@ class _Conversation:
             passages = page_observation(page.content, self.row.candidate.command)
             if passages:
                 self.offered_passages[identity] = OfferedPassages(page.url, passages)
-            result["page"] = {
+            page_result: dict[str, JsonValue] = {
                 "url": page.url,
                 "verbatim_passages": list[JsonValue](passages),
                 "evidence_ids": {self.identity: identity} if passages else {},
             }
+            if passages and self.model.rules.scoring_tree is not None:
+                page_result["score_passage_refs"] = [
+                    ref
+                    for ref, (evidence_id, _) in score_passage_refs(self.offered_passages).items()
+                    if evidence_id == identity
+                ]
+            result["page"] = page_result
         if result.get("discovery"):
             result["note"] = "Search hits are discovery only. Fetch actual page text before citing."
         result["remaining_grounding_calls"] = self.broker.limit - len(self.broker.history)
@@ -410,6 +540,47 @@ class _Conversation:
         except (ValueError, IntegrityError) as error:
             return {"error": str(error)[:600]}
         return {"recorded": self.identity}
+
+    def scoring_audit(self) -> dict[str, JsonValue]:
+        if self.model.rules.scoring_tree is None:
+            return {}
+        audit: dict[str, JsonValue] = {
+            "scoring_attempts": self.scoring_attempts,
+            "scoring_outcome": self.scoring_outcome or "not_attempted",
+            "scoring_disposition": "no_score" if self.result is not None else None,
+        }
+        if (advice := self.score_advice) is None:
+            return audit
+        final_offer = self.offer_sha256()
+        audit["scoring_advice"] = {
+            "offer_sha256": advice.offer_sha256,
+            "final_offer_sha256": final_offer,
+            "tool_message_index": advice.tool_message_index,
+        }
+        if self.result is None:
+            return audit
+        if advice.offer_sha256 != final_offer:
+            audit["scoring_disposition"] = "stale"
+            return audit
+        match advice.result:
+            case {
+                "kind": "scored",
+                "risk": {"id": risk},
+                "severity": {"id": severity},
+                "action": {"id": action},
+            }:
+                label = self.result.label
+                if label is None:
+                    audit["scoring_disposition"] = "no_label"
+                else:
+                    audit["scoring_disposition"] = (
+                        "agreement"
+                        if (label.risk_id, label.severity, label.class_) == (risk, severity, action)
+                        else "disagreement"
+                    )
+            case _:
+                audit["scoring_disposition"] = "abstention"
+        return audit
 
     def receipt(self) -> BatchRow:
         attempt = self.result
@@ -457,6 +628,7 @@ class _Conversation:
                 "grounding_call_budget": self.broker.limit,
                 "grounding_iterations": len(self.tool_wave_sizes),
                 "tool_wave_sizes": _ARRAY.validate_python(self.tool_wave_sizes),
+                **self.scoring_audit(),
                 "started_monotonic_ns": self.started_monotonic_ns,
                 "finished_monotonic_ns": time.monotonic_ns(),
                 "model_request_sha256": _ARRAY.validate_python(self.request_sha256),
@@ -497,19 +669,22 @@ class _Conversation:
             return BatchRow(attempt, [], self.broker.queries, files)
         support, docs = self.support
         files["verified.json"] = support.model_dump_json().encode()
-        return BatchRow(attempt, row_evidence(support, docs), self.broker.queries, files)
+        score_receipt = self.score_capture.receipt(self.out.name) if self.score_capture is not None else None
+        return BatchRow(attempt, row_evidence(support, docs), self.broker.queries, files, score_receipt)
 
 
-def _run_row(row: RowInput, model: _RowModel, out: Path) -> BatchRow:
+def _run_row(row: RowInput, model: _RowModel, out: Path, *, checkpoint_scoring: bool = False) -> BatchRow:
     grounding_turns = model.config.maximum_grounding_turns
+    capture = _ScoreCapture() if checkpoint_scoring else None
+    grounding = out / "grounding"
     broker = LiveGrounding(
         model.config.grounding,
         model.execution.grounding,
-        GroundingFiles(out / "grounding"),
+        _ScoreGroundingFiles(grounding, capture) if capture is not None else GroundingFiles(grounding),
         grounding_turns * _TOOLS_PER_TURN,
         trace_calls=True,
     )
-    conversation = _Conversation(model, row, out, broker)
+    conversation = _Conversation(model, row, out, broker, capture)
     conversation.initialize()
     graph = StateGraph[_State, None, _State, _State](_State, input_schema=_State, output_schema=_State)
     key = model.execution.model_api_key
@@ -524,7 +699,8 @@ def _run_row(row: RowInput, model: _RowModel, out: Path) -> BatchRow:
         graph.add_node("tools", trace.wrap("tools", conversation.tools), destinations=("complete", END))
         graph.add_edge(START, "complete")
         graph.compile().invoke(
-            {"turn": 0, "calls": []}, config={"recursion_limit": 2 * (grounding_turns + 1) + 1}
+            {"turn": 0, "calls": []},
+            config={"recursion_limit": 2 * (grounding_turns + 1 + int(model.rules.scoring_tree is not None)) + 1},
         )
     return conversation.receipt()
 
@@ -537,6 +713,16 @@ def prepare_batch_rows(
     *,
     implementation: str,
 ) -> dict[str, RowInput]:
+    scoring_identity: dict[str, JsonValue] = (
+        {
+            "scoring_tree": {
+                "tree_sha256": scoring_tree_digest(tree),
+                "contract": SCORING_TREE_CONTRACT,
+            }
+        }
+        if (tree := rules.scoring_tree) is not None
+        else {}
+    )
     return {
         identity: RowInput(
             candidate,
@@ -552,6 +738,7 @@ def prepare_batch_rows(
                     "implementation": implementation,
                     "contract": ROW_LABELING_CONTRACT,
                     "labeling_policy": ROW_LABELING_POLICY,
+                    **scoring_identity,
                 }
             ),
         )
@@ -572,12 +759,14 @@ def _checkpointed_row(
             "max_request_bytes": model.max_request_bytes,
         }
     )
+    scoring_enabled = model.rules.scoring_tree is not None
     with generation.cache.claim(generation.identity, address):
         resumed = generation.cache.resume(generation.identity, address)
         if resumed is None:
-            result = _run_row(row, model, path)
+            result = _run_row(row, model, path, checkpoint_scoring=scoring_enabled)
             validate_attempts([row.candidate], [result.attempt], model.rules)
-            generation.cache.complete(generation.identity, address, [result], {})
+            if not scoring_enabled or result.score_receipt is not None:
+                generation.cache.complete(generation.identity, address, [result], {})
             return result
         if len(resumed) != 1 or resumed[0].attempt.row_input_fingerprint != row.fingerprint:
             raise IntegrityError("Checkpoint does not match its row fingerprint")
@@ -586,6 +775,14 @@ def _checkpointed_row(
         LiveSupport.model_validate_json(result.files["verified.json"]).verify(
             row.candidate, result.attempt, model.config.grounding
         )
+        if scoring_enabled:
+            if (receipt := result.score_receipt) is None:
+                raise IntegrityError("Scoring checkpoint has no original score receipt")
+            conversation = out / "batches" / receipt.conversation_id
+            conversation.mkdir(parents=True)
+            _write(conversation / "transcript.json", result.files["transcript.json"])
+            for name, body in receipt.artifacts.items():
+                _write(conversation / name, body)
         return BatchRow(
             result.attempt,
             result.evidence,
@@ -637,12 +834,10 @@ def annotate_batches_bound(
     execution: BatchExecution,
     maximum_context_characters: int = 1_048_576,
 ) -> list[LabelingAttempt]:
-    implementation = fingerprint(
-        {
-            name: digest(Path(__file__).with_name(name))
-            for name in ("batch_labeling.py", "batch_labeling_protocol.py", "live_grounding.py")
-        }
-    )
+    sources = ("batch_labeling.py", "batch_labeling_protocol.py", "live_grounding.py")
+    if rules.scoring_tree is not None:
+        sources += ("scoring_tree.py",)
+    implementation = fingerprint({name: digest(Path(__file__).with_name(name)) for name in sources})
     prepared = prepare_batch_rows(candidates, rules, model, config, implementation=implementation)
     return run_prepared_batches(
         candidates, prepared, rules, model, config, out, execution, maximum_context_characters

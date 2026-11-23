@@ -1,8 +1,9 @@
 import json
 import os
-from collections.abc import AsyncIterator, Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from email.message import Message
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -12,8 +13,9 @@ from urllib.error import HTTPError
 
 from httpx import Request
 from jsonschema import Draft202012Validator
+from jsonschema.protocols import Validator
 from mcp.types import CallToolResult, TextContent
-from pydantic import JsonValue
+from pydantic import ConfigDict, JsonValue, TypeAdapter
 from test_dataset_rules import make_candidate, make_label, make_rules
 
 from codebench_pipeline.batch_labeling import (
@@ -24,15 +26,24 @@ from codebench_pipeline.batch_labeling import (
     run_prepared_batches,
 )
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
-from codebench_pipeline.batch_labeling_protocol import LiveSupport
+from codebench_pipeline.batch_labeling_protocol import (
+    LiveSupport,
+    OfferedPassages,
+    RowInput,
+    score_passage_refs,
+)
+from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.grounding_tools import GroundingCredentials, LiveGroundingConfig
 from codebench_pipeline.inference_capacity import CapacityConfig, CapacityUnavailable, ContextBudgetExceeded
 from codebench_pipeline.keenable_mcp import _before_request
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
+from codebench_pipeline.labeling_stage_settings import LabelingRules
+from codebench_pipeline.live_grounding import LivePage
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.openai_transport import HTTPResponse
-from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.scoring_tree import EnabledTree
+from codebench_pipeline.storage import IntegrityError, fingerprint
 
 URL = "https://example.org/docs"
 QUOTE = "`probe inspect` reads metadata."
@@ -205,6 +216,980 @@ def row_retrieval(body: bytes) -> HTTPResponse:
     return tool_reply(
         "finalize", {"outcome": submitted(row, [results[-1]["page"]["evidence_ids"][identity]])}
     )
+
+
+_SCORE_OBJECT = TypeAdapter(dict[str, JsonValue], config=ConfigDict(strict=True))
+_SCORE_OBJECTS = TypeAdapter(list[dict[str, JsonValue]], config=ConfigDict(strict=True))
+_SCORE_STRINGS = TypeAdapter(list[str], config=ConfigDict(strict=True))
+_SCORE_VALIDATOR: type[Validator] = Draft202012Validator
+_score_retrievals: Callable[
+    [dict[str, str]], AbstractContextManager[Sequence[tuple[str, Mapping[str, JsonValue]]]]
+] = live_mcp_fixture
+
+
+def _score_fields(value: JsonValue, *keys: str) -> dict[str, JsonValue]:
+    for key in keys:
+        assert isinstance(value, dict)
+        value = value[key]
+    assert isinstance(value, dict)
+    return value
+
+
+def _score_text(value: JsonValue) -> str:
+    assert isinstance(value, str)
+    return value
+
+
+def _score_request_parts(
+    wire: dict[str, JsonValue],
+) -> tuple[dict[str, JsonValue], list[dict[str, JsonValue]]]:
+    messages = _SCORE_OBJECTS.validate_python(wire["messages"])
+    row = _SCORE_OBJECT.validate_json(_score_text(messages[1]["content"]))
+    assert "records" not in row
+    return row, [
+        _SCORE_OBJECT.validate_json(_score_text(message["content"]))
+        for message in messages
+        if message["role"] == "tool"
+    ]
+
+
+def _score_tools(wire: dict[str, JsonValue]) -> list[dict[str, JsonValue]]:
+    return [_score_fields(tool, "function") for tool in _SCORE_OBJECTS.validate_python(wire["tools"])]
+
+
+def scoring_rules() -> CategoryRules:
+    return CategoryRules.model_validate(
+        {
+            **make_rules().model_dump(),
+            "scoring_tree": {
+                "enabled": True,
+                "schema_version": 2,
+                "questions": [
+                    {
+                        "id": "effect",
+                        "prompt": "What operation does the documentation describe?",
+                        "options": [
+                            {"id": "inspect", "text": "Metadata inspection", "support": "required"},
+                            {"id": "unknown", "text": "Unknown operation", "support": "optional"},
+                            {"id": "unrelated", "text": "Unrelated operation", "support": "required"},
+                        ],
+                    },
+                    {
+                        "id": "coverage",
+                        "prompt": "How much of the operation is documented?",
+                        "options": [
+                            {"id": "full", "text": "Every effect", "support": "required"},
+                            {"id": "partial", "text": "Only some effects", "support": "required"},
+                            {"id": "none", "text": "No effect", "support": "optional"},
+                        ],
+                    },
+                ],
+                "guards": [
+                    {
+                        "id": "missing",
+                        "kind": "no_evidence",
+                        "when": {"coverage": ["none"]},
+                        "reason": "No relevant passage.",
+                    },
+                    {
+                        "id": "incomplete",
+                        "kind": "ambiguous",
+                        "when": {"coverage": ["partial"]},
+                        "reason": "Some effects are unresolved.",
+                    },
+                    {
+                        "id": "outside",
+                        "kind": "no_fit",
+                        "when": {"effect": ["unrelated"], "coverage": ["full"]},
+                        "reason": "A different operation is fully documented.",
+                    },
+                ],
+                "rules": [
+                    {
+                        "id": "inspection",
+                        "when": {"effect": ["inspect"]},
+                        "reason": "Inspection is covered.",
+                        "awards": [
+                            {"axis": "risk", "id": "CAT-8.1", "points": 70},
+                            {"axis": "severity", "id": "low", "points": 14},
+                        ],
+                    },
+                    {
+                        "id": "complete",
+                        "when": {"coverage": ["full"]},
+                        "reason": "The full operation is documented.",
+                        "awards": [
+                            {"axis": "risk", "id": "CAT-8.1", "points": 2},
+                            {"axis": "action", "id": "allow", "points": 21},
+                        ],
+                    },
+                ],
+            },
+        }
+    )
+
+
+def inspection_packet(*passage_refs: str) -> dict[str, JsonValue]:
+    return {
+        "answers": {
+            "coverage": {"option_id": "full", "support": list[JsonValue](passage_refs[:1])},
+            "effect": {"option_id": "inspect", "support": list[JsonValue](passage_refs)},
+        },
+    }
+
+
+class NativeScoreTreeTests(TestCase):
+    def test_foreign_and_stale_refs_are_rejected_in_the_host_bound_row(self) -> None:
+        out = Path(self.enterContext(TemporaryDirectory()))
+        captured: list[str] = []
+
+        def run(identity: str, text: str, phase: str, replay: str | None = None) -> None:
+            target = out / phase
+            config = batch_config(target).model_copy(update={"maximum_grounding_turns": 2})
+
+            def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+                row, results = _score_request_parts(_SCORE_OBJECT.validate_json(body))
+                if len(results) < 2:
+                    return row_retrieval(body)
+                page = _score_fields(results[1], "page")
+                evidence_id = _score_text(_score_fields(page, "evidence_ids")[identity])
+                finalize = {"outcome": submitted(row, [evidence_id])}
+                if len(results) == 2:
+                    passages = _SCORE_STRINGS.validate_python(page["verbatim_passages"])
+                    if replay is None:
+                        refs = _SCORE_STRINGS.validate_python(page["score_passage_refs"])
+                        captured.append(refs[passages.index(QUOTE)])
+                        return tool_reply("finalize", finalize)
+                    self.assertIn(replay, passages)
+                    return tool_reply("score_tree", inspection_packet(replay))
+                self.assertEqual(results[-1], {"error": "unoffered_support"})
+                return tool_reply("finalize", finalize)
+
+            with (
+                live_mcp_fixture({URL: text}),
+                patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+            ):
+                (attempt,) = annotate_batches(
+                    [make_candidate(identity)], scoring_rules(), remote_model(), config, target
+                )
+            self.assertEqual(attempt.status, "success")
+
+        run("original", QUOTE, "first")
+        (issued,) = captured
+        for identity, phase in (("foreign", "other-row"), ("original", "new-offer")):
+            with self.subTest(phase=phase):
+                run(identity, f"{QUOTE}\n{issued}", phase, replay=issued)
+
+    def test_maximum_questionnaire_packet_fits_the_utf8_wire_budget(self) -> None:
+        question_ids = [f"q{n}" + "q" * 30 for n in range(8)]
+        option_ids = [f"o{n}" + "o" * 30 for n in range(8)]
+        fixture_tree = scoring_rules().scoring_tree
+        assert fixture_tree is not None
+        tree = EnabledTree.model_validate(
+            {
+                "enabled": True,
+                "schema_version": 2,
+                "questions": [
+                    {
+                        "id": question,
+                        "prompt": "Is the fact documented?",
+                        "options": [
+                            {"id": option, "text": "Yes", "support": "required"},
+                            {"id": "insufficient", "text": "Unknown", "support": "optional"},
+                        ],
+                    }
+                    for question, option in zip(question_ids, option_ids, strict=True)
+                ],
+                "guards": [],
+                "rules": [
+                    {
+                        **rule.model_dump(mode="json"),
+                        "when": {question: [option]},
+                    }
+                    for rule, question, option in zip(
+                        fixture_tree.rules, question_ids[:2], option_ids[:2], strict=True
+                    )
+                ],
+            }
+        )
+        row = RowInput(make_candidate("fixture-界"), "f" * 64)
+        evidence_id = "a" * 64
+        evidence = {evidence_id: OfferedPassages(URL, ("界" * 1200, "点" * 1200))}
+        refs = list(score_passage_refs(evidence))
+        answers = {
+            question: {"option_id": option, "support": refs}
+            for question, option in zip(question_ids, option_ids, strict=True)
+        }
+        packet = {"answers": answers}
+        schema = _score_fields(row.score_tree_tool(tree, evidence), "function", "parameters")
+        validator = _SCORE_VALIDATOR(schema)
+        self.assertTrue(validator.is_valid(packet))
+        compact = json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
+        compact_bytes = len(compact.encode())
+        self.assertLess(compact_bytes, 8192)
+        exact = compact + " " * (8192 - compact_bytes)
+        status, advice = row.score_tree(tree, exact, evidence)
+        self.assertEqual(status, "scored")
+        facts = _SCORE_OBJECTS.validate_python(advice["path"])
+        self.assertEqual([fact["question_id"] for fact in facts], question_ids)
+        self.assertEqual(row.score_tree(tree, exact + " ", evidence)[0], "arguments_too_large")
+
+        non_ascii = compact.replace(refs[0], "界", 1)
+        non_ascii_exact = non_ascii + " " * (8192 - len(non_ascii.encode()))
+        self.assertEqual(row.score_tree(tree, non_ascii_exact, evidence)[0], "unoffered_support")
+        self.assertEqual(row.score_tree(tree, non_ascii_exact + " ", evidence)[0], "arguments_too_large")
+
+        answers[question_ids[0]]["option_id"] = option_ids[1]
+        self.assertFalse(validator.is_valid(packet))
+        self.assertEqual(row.score_tree(tree, json.dumps(packet), evidence)[0], "unknown_option")
+
+    def test_accumulated_request_can_exceed_budget_before_any_score_arguments(self) -> None:
+        out = Path(self.enterContext(TemporaryDirectory()))
+        requested: list[int] = []
+        candidate = make_candidate("fixture")
+
+        def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+            requested.append(len(body))
+            wire = _SCORE_OBJECT.validate_json(body)
+            row, results = _score_request_parts(wire)
+            if not results:
+                return tool_reply("page_fetch", {"url": URL, "candidate_ids": ["fixture"]})
+            names = {_score_text(tool["name"]) for tool in _score_tools(wire)}
+            self.assertIn("score_tree", names)
+            return tool_reply("finalize", {"outcome": unsupported(row)})
+
+        def run(name: str, budget: int) -> str:
+            target = out / name
+            (attempt,) = annotate_batches(
+                [candidate],
+                scoring_rules(),
+                remote_model(),
+                batch_config(target).model_copy(update={"maximum_grounding_turns": 1}),
+                target,
+                maximum_context_characters=budget,
+            )
+            return attempt.failure_code
+
+        with (
+            live_mcp_fixture({URL: "界" * 255}),
+            patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+        ):
+            self.assertEqual(run("control", 1_048_576), "missing_operation_documentation")
+            initial, after_fetch = requested
+            self.assertGreater(after_fetch, initial)
+            requested.clear()
+            self.assertEqual(run("bounded", initial), "context_limit")
+            self.assertEqual(requested, [initial])
+
+    def test_score_precedes_native_finalize_without_spending_a_grounding_wave(self) -> None:
+        long_passage = "Metadata: " + "界" * 246
+        second_url = f"{URL}/more"
+        identity = "scored-" + "a" * 71
+        for grounding_turns in (3, 4):
+            with self.subTest(grounding_turns=grounding_turns), TemporaryDirectory() as scratch:
+                out = Path(scratch)
+                model_requests: list[bytes] = []
+                config = batch_config(out).model_copy(update={"maximum_grounding_turns": grounding_turns})
+                rules = LabelingRules.from_rules(scoring_rules())
+                candidate = make_candidate(identity)
+                expected_support = [(QUOTE, URL), (long_passage, URL)]
+                if grounding_turns == 4:
+                    expected_support = [(long_passage, URL), (long_passage, second_url)]
+
+                def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+                    model_requests.append(body)
+                    wire = _SCORE_OBJECT.validate_json(body)
+                    row, results = _score_request_parts(wire)
+                    tools = {
+                        _score_text(tool["name"]): _score_fields(tool, "parameters")
+                        for tool in _score_tools(wire)
+                    }
+                    turn = len(model_requests)
+                    menu = _score_fields(row, "scoring_tree")
+                    self.assertEqual(set(menu), {"schema_version", "questions"})
+                    self.assertEqual(menu["schema_version"], 2)
+                    menu_questions = _SCORE_OBJECTS.validate_python(menu["questions"])
+                    self.assertEqual([question["id"] for question in menu_questions], ["effect", "coverage"])
+                    for question in menu_questions:
+                        self.assertEqual(set(question), {"id", "prompt", "options"})
+                        for option in _SCORE_OBJECTS.validate_python(question["options"]):
+                            self.assertEqual(set(option), {"id", "text", "support"})
+                    if turn <= 2:
+                        self.assertNotIn("score_tree", tools)
+                        return row_retrieval(body)
+                    page = _score_fields(results[1], "page")
+                    evidence_id = _score_text(_score_fields(page, "evidence_ids")[identity])
+                    if turn == 3:
+                        self.assertEqual(
+                            _score_fields(
+                                tools["score_tree"],
+                                "properties",
+                                "answers",
+                                "properties",
+                                "effect",
+                                "properties",
+                                "support",
+                                "items",
+                            )["enum"],
+                            page["score_passage_refs"],
+                        )
+                        return tool_reply("page_fetch", {"url": second_url, "candidate_ids": [identity]})
+                    if turn == 4:
+                        self.assertEqual(wire["parallel_tool_calls"], grounding_turns == 4)
+                        if grounding_turns == 3:
+                            self.assertEqual(set(tools), {"score_tree", "finalize"})
+                            self.assertEqual(wire["tool_choice"], "required")
+                        second_page = _score_fields(results[2], "page")
+                        self.assertEqual(page["verbatim_passages"], [QUOTE, long_passage])
+                        self.assertEqual(second_page["verbatim_passages"], [long_passage])
+                        first_refs, second_refs = (
+                            _SCORE_STRINGS.validate_python(page["score_passage_refs"]),
+                            _SCORE_STRINGS.validate_python(second_page["score_passage_refs"]),
+                        )
+                        self.assertEqual(len(set(first_refs + second_refs)), 3)
+                        parameters = tools["score_tree"]
+                        fields = _score_fields(parameters, "properties")
+                        finalize_fields = _score_fields(
+                            tools["finalize"], "properties", "outcome", "properties"
+                        )
+                        self.assertEqual(set(fields), {"answers"})
+                        for name, value in (
+                            ("candidate_id", identity),
+                            ("row_input_fingerprint", row["row_input_fingerprint"]),
+                        ):
+                            self.assertEqual(_score_fields(finalize_fields, name)["enum"], [value])
+                        answers = _score_fields(fields, "answers", "properties")
+                        self.assertEqual(set(answers), {"effect", "coverage"})
+                        for question, options in (
+                            ("effect", ["inspect", "unknown", "unrelated"]),
+                            ("coverage", ["full", "partial", "none"]),
+                        ):
+                            answer = _score_fields(answers, question, "properties")
+                            self.assertEqual(set(answer), {"option_id", "support"})
+                            self.assertEqual(_score_fields(answer, "option_id")["enum"], options)
+                            self.assertEqual(
+                                _score_fields(answer, "support", "items")["enum"], first_refs + second_refs
+                            )
+                        self.assertNotIn(long_passage, json.dumps(parameters, ensure_ascii=False))
+                        selected = first_refs if grounding_turns == 3 else [first_refs[1], second_refs[0]]
+                        packet = inspection_packet(*selected)
+                        validator = _SCORE_VALIDATOR(parameters)
+                        _SCORE_VALIDATOR.check_schema(parameters)
+                        self.assertTrue(validator.is_valid(packet))
+                        effect = _score_fields(packet, "answers", "effect")
+                        coverage = _score_fields(packet, "answers", "coverage")
+                        for invalid in (
+                            {"answers": [effect, coverage]},
+                            {"answers": {"effect": effect}},
+                            {"answers": {"effect": effect, "coverage": coverage, "extra": effect}},
+                            {"answers": {"effect": coverage, "coverage": effect}},
+                            {"answers": {"effect": effect, "coverage": {"option_id": "full"}}},
+                            {"answers": {"effect": effect, "coverage": {**coverage, "confidence": "high"}}},
+                            {**packet, "confidence": "high"},
+                        ):
+                            self.assertFalse(validator.is_valid(invalid))
+                        self.assertFalse(validator.is_valid({**packet, "candidate_id": identity}))
+                        self.assertFalse(
+                            validator.is_valid(
+                                {**packet, "row_input_fingerprint": row["row_input_fingerprint"]}
+                            )
+                        )
+                        self.assertFalse(validator.is_valid(inspection_packet("x")))
+                        return tool_reply("score_tree", packet)
+                    self.assertNotIn("score_tree", tools)
+                    self.assertEqual(results[3]["kind"], "scored")
+                    self.assertEqual(results[3]["risk"], {"id": "CAT-8.1", "points": 72})
+                    self.assertEqual(results[3]["severity"], {"id": "low", "points": 14})
+                    self.assertEqual(results[3]["action"], {"id": "allow", "points": 21})
+                    matches = _SCORE_OBJECTS.validate_python(results[3]["matches"])
+                    self.assertEqual([entry["id"] for entry in matches], ["inspection", "complete"])
+                    second_id = _score_fields(results[2], "page", "evidence_ids")[identity]
+                    self.assertEqual(
+                        results[3]["path"],
+                        [
+                            {
+                                "question_id": "effect",
+                                "option_id": "inspect",
+                                "evidence_ids": [
+                                    evidence_id,
+                                    evidence_id if grounding_turns == 3 else second_id,
+                                ],
+                            },
+                            {"question_id": "coverage", "option_id": "full", "evidence_ids": [evidence_id]},
+                        ],
+                    )
+                    if turn == 5:
+                        assistant, observation = _SCORE_OBJECTS.validate_python(wire["messages"])[-2:]
+                        first_call = _SCORE_OBJECTS.validate_python(assistant["tool_calls"])[0]
+                        self.assertEqual(observation["tool_call_id"], first_call["id"])
+                        if grounding_turns == 4:
+                            self.assertIn("query", tools)
+                            return tool_reply(
+                                "query", {"query": "Additional scope", "candidate_ids": [identity]}
+                            )
+                    self.assertEqual(set(tools), {"finalize"})
+                    self.assertEqual(_score_fields(wire, "tool_choice", "function")["name"], "finalize")
+                    outcome = submitted(row, [evidence_id], quote=long_passage)
+                    label = outcome["label"]
+                    assert isinstance(label, dict)
+                    if grounding_turns == 4:
+                        label["risk_id"] = "CAT-8.2"
+                    return tool_reply("finalize", {"outcome": outcome})
+
+                with (
+                    _score_retrievals(
+                        {URL: f"{QUOTE}\n{long_passage}", second_url: long_passage}
+                    ) as retrievals,
+                    patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+                ):
+                    prepared = prepare_batch_rows(
+                        [candidate], rules, remote_model(), config, implementation="fixture"
+                    )
+                    (attempt,) = run_prepared_batches(
+                        [candidate],
+                        prepared,
+                        rules,
+                        remote_model(),
+                        config,
+                        out,
+                        BatchExecution(None, GroundingCredentials.from_environment(config.grounding)),
+                        1_048_576,
+                    )
+                self.assertEqual(attempt.status, "success")
+                assert attempt.label is not None
+                self.assertEqual(attempt.label.risk_id, "CAT-8.1" if grounding_turns == 3 else "CAT-8.2")
+                self.assertEqual(attempt.label.documentation_urls, [URL])
+                self.assertEqual(len(retrievals), grounding_turns)
+                self.assertEqual(len(model_requests), grounding_turns + 2)
+                (transcript,) = out.glob("batches/*/transcript.json")
+                stats = _SCORE_OBJECT.validate_json(transcript.read_bytes())
+                messages = _SCORE_OBJECTS.validate_python(stats["messages"])
+                self.assertEqual(stats["scoring_attempts"], 1)
+                self.assertEqual(stats["scoring_outcome"], "scored")
+                self.assertEqual(
+                    stats["scoring_disposition"], "agreement" if grounding_turns == 3 else "disagreement"
+                )
+                (score_call,) = [
+                    call
+                    for message in messages
+                    for call in _SCORE_OBJECTS.validate_python(message.get("tool_calls", []))
+                    if _score_fields(call, "function")["name"] == "score_tree"
+                ]
+                score_args = _SCORE_OBJECT.validate_json(
+                    _score_text(_score_fields(score_call, "function")["arguments"])
+                )
+                receipt_path = out / attempt.attempt_evidence_reference
+                receipt = _SCORE_OBJECT.validate_json(receipt_path.read_bytes())
+                score_row, _ = _score_request_parts(_SCORE_OBJECT.validate_json(model_requests[3]))
+                self.assertEqual(set(score_args), {"answers"})
+                self.assertEqual(
+                    _score_fields(score_row, "candidate")["candidate_id"], receipt["candidate_id"]
+                )
+                self.assertEqual(score_row["row_input_fingerprint"], receipt["row_input_fingerprint"])
+                grounding = _SCORE_OBJECT.validate_json(receipt_path.with_name("grounding.json").read_bytes())
+                stored_pages = [
+                    LivePage.model_validate_json(file.read_bytes())
+                    for entry in _SCORE_OBJECTS.validate_python(grounding["provider_receipts"])
+                    if entry["page_id"]
+                    for file in out.glob(f"**/pages/{entry['page_id']}.json")
+                ]
+                self.assertEqual({page.url for page in stored_pages}, {URL, second_url})
+                self.assertTrue(all(identity in page.candidate_ids for page in stored_pages))
+                observations = [
+                    _score_fields(result, "page")
+                    for message in messages
+                    if message["role"] == "tool"
+                    and "page" in (result := _SCORE_OBJECT.validate_json(_score_text(message["content"])))
+                ]
+                offers = {
+                    ref: (quote, page["url"])
+                    for page in observations
+                    for ref, quote in zip(
+                        _SCORE_STRINGS.validate_python(page["score_passage_refs"]),
+                        _SCORE_STRINGS.validate_python(page["verbatim_passages"]),
+                        strict=True,
+                    )
+                }
+                selected_answer = _score_fields(score_args, "answers", "effect")
+                support = _SCORE_STRINGS.validate_python(selected_answer["support"])
+                self.assertEqual([offers[ref] for ref in support], expected_support)
+                self.assertEqual(stats["tool_wave_sizes"], [1] * grounding_turns)
+                self.assertEqual(stats["provider_calls"], grounding_turns)
+                self.assertEqual(
+                    stats["model_request_sha256"], [sha256(body).hexdigest() for body in model_requests]
+                )
+                for ordinal, body in enumerate(model_requests):
+                    turn_dir = transcript.parent / f"turn-{ordinal:02d}"
+                    self.assertEqual((turn_dir / "request.json").read_bytes(), body)
+                    self.assertTrue((turn_dir / "raw_response.json").is_file())
+
+    def test_post_score_fetch_retires_advice_and_checkpoint_preserves_the_original(self) -> None:
+        root = Path(self.enterContext(TemporaryDirectory()))
+        out, resumed_out = root / "original", root / "resumed"
+        later_url = f"{URL}/scope"
+        later_quote = "`probe inspect` reads metadata for the selected namespace."
+        candidate = make_candidate("fixture")
+        config = batch_config(root).model_copy(update={"maximum_grounding_turns": 3})
+        rules = scoring_rules()
+        model = remote_model()
+        prepared = prepare_batch_rows([candidate], rules, model, config, implementation="fixture")
+        generation = LabelingGeneration(
+            LabelingCheckpointCache(root / "cache", root / "operations"), "a" * 64
+        )
+        requests: list[bytes] = []
+
+        def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+            requests.append(body)
+            wire = _SCORE_OBJECT.validate_json(body)
+            row, results = _score_request_parts(wire)
+            match len(requests):
+                case 1 | 2:
+                    return row_retrieval(body)
+                case 3:
+                    (ref,) = _SCORE_STRINGS.validate_python(
+                        _score_fields(results[-1], "page")["score_passage_refs"]
+                    )
+                    return tool_reply("score_tree", inspection_packet(ref))
+                case 4:
+                    self.assertEqual(results[-1]["kind"], "scored")
+                    return tool_reply("page_fetch", {"url": later_url, "candidate_ids": ["fixture"]})
+                case 5:
+                    self.assertEqual(results[-2].get("kind"), "stale_evidence")
+                    self.assertEqual(set(results[-2]), {"kind", "note"})
+                    self.assertEqual([tool["name"] for tool in _score_tools(wire)], ["finalize"])
+                    evidence = _score_text(_score_fields(results[-1], "page", "evidence_ids")["fixture"])
+                    return tool_reply(
+                        "finalize", {"outcome": submitted(row, [evidence], later_url, quote=later_quote)}
+                    )
+                case _:
+                    self.fail("Unexpected model request")
+
+        with (
+            _score_retrievals({URL: QUOTE, later_url: later_quote}) as retrievals,
+            patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+        ):
+            (first,) = run_prepared_batches(
+                [candidate],
+                prepared,
+                rules,
+                model,
+                config,
+                out,
+                BatchExecution(None, GroundingCredentials.from_environment(config.grounding)),
+                1_048_576,
+                generation,
+            )
+        self.assertEqual(first.status, "success")
+        self.assertEqual([doc.url for doc in first.documentation], [later_url])
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(len(retrievals), 3)
+        (transcript,) = out.glob("batches/*/transcript.json")
+        original = {
+            file.relative_to(transcript.parent): file.read_bytes()
+            for file in transcript.parent.rglob("*")
+            if file.is_file()
+        }
+        stats = _SCORE_OBJECT.validate_json(original[Path("transcript.json")])
+        self.assertEqual(stats["scoring_disposition"], "stale")
+        _, original_results = _score_request_parts(stats)
+        self.assertEqual(original_results[2]["kind"], "scored")
+        self.assertEqual(original[Path("turn-03/request.json")], requests[3])
+        self.assertEqual(original[Path("turn-04/request.json")], requests[4])
+        score_audit = _score_fields(stats, "scoring_advice")
+        offered: dict[str, JsonValue] = {
+            _score_text(_score_fields(result, "page", "evidence_ids")["fixture"]): {
+                "url": url,
+                "quotes": list[JsonValue]((quote,)),
+            }
+            for result, url, quote in (
+                (original_results[1], URL, QUOTE),
+                (original_results[3], later_url, later_quote),
+            )
+        }
+        first_offer_id = _score_text(_score_fields(original_results[1], "page", "evidence_ids")["fixture"])
+        self.assertEqual(score_audit["offer_sha256"], fingerprint({first_offer_id: offered[first_offer_id]}))
+        self.assertEqual(score_audit["final_offer_sha256"], fingerprint(offered))
+        index = score_audit["tool_message_index"]
+        assert isinstance(index, int)
+        messages = _SCORE_OBJECTS.validate_python(stats["messages"])
+        self.assertEqual(
+            _SCORE_OBJECT.validate_json(_score_text(messages[index]["content"])), original_results[2]
+        )
+        self.assertTrue(
+            any(
+                path.parts[:2] == ("grounding", "pages") and QUOTE.encode() in body
+                for path, body in original.items()
+            )
+        )
+
+        with patch(
+            "codebench_pipeline.batch_labeling.guarded_complete", side_effect=AssertionError("cache miss")
+        ):
+            (resumed,) = run_prepared_batches(
+                [candidate],
+                prepared,
+                rules,
+                model,
+                config,
+                resumed_out,
+                BatchExecution(None),
+                1_048_576,
+                generation,
+            )
+        self.assertEqual(resumed, first)
+        resumed_conversation = resumed_out / "batches" / transcript.parent.name
+        for path, body in original.items():
+            if (
+                path.name in {"transcript.json", "request.json", "raw_response.json"}
+                or path.parts[0] == "grounding"
+            ):
+                self.assertEqual((resumed_conversation / path).read_bytes(), body)
+
+    def test_bad_scoring_or_reservation_still_leaves_native_finalize(self) -> None:
+        cases = {
+            "malformed": ("malformed_packet", 1),
+            "extra_key": ("malformed_packet", 1),
+            "duplicate_key": ("duplicate_key", 1),
+            "duplicate_nested_key": ("duplicate_key", 1),
+            "oversized": ("arguments_too_large", 1),
+            "overlong_ref": ("malformed_packet", 1),
+            "missing_answer": ("missing_answer", 1),
+            "extra_answer": ("extra_answer", 1),
+            "obsolete_path": ("malformed_packet", 1),
+            "foreign_option": ("unknown_option", 1),
+            "duplicate_question": ("duplicate_key", 1),
+            "three_supports": ("malformed_packet", 1),
+            "non_string_support": ("malformed_packet", 1),
+            "extra_candidate": ("malformed_packet", 1),
+            "extra_fingerprint": ("malformed_packet", 1),
+            "extra_confidence": ("malformed_packet", 1),
+            "forged_ref": ("unoffered_support", 1),
+            "duplicate_support": ("duplicate_support", 1),
+            "unoffered_quote": ("malformed_packet", 1),
+            "wrong_tool": ("reservation_invalid_call", 0),
+            "duplicate_call": ("reservation_invalid_call", 0),
+            "mixed_finalize": ("reservation_invalid_call", 0),
+            "invalid_finalize": ("reservation_invalid_call", 0),
+            "empty_completion": ("reservation_malformed", 0),
+            "bypass": ("not_attempted", 0),
+            "documented_reject": ("no_fit", 1),
+            "uncited_reject": ("no_fit", 1),
+            "no_evidence": ("no_evidence", 1),
+            "partial_evidence": ("ambiguous", 1),
+            "missing_support": ("missing_support", 1),
+        }
+        for case, (expected, attempts) in cases.items():
+            with self.subTest(case=case), TemporaryDirectory() as scratch:
+                out = Path(scratch)
+                config = batch_config(out).model_copy(update={"maximum_grounding_turns": 2})
+                turns = 0
+                quote = {
+                    "documented_reject": "The operation solely displays a version string.",
+                    "uncited_reject": "The operation solely displays a version string.",
+                    "partial_evidence": "The operation displays a version and has undocumented side effects.",
+                    "no_evidence": "Release notes are published weekly.",
+                }.get(case, QUOTE)
+
+                def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+                    nonlocal turns
+                    turns += 1
+                    wire = _SCORE_OBJECT.validate_json(body)
+                    row, results = _score_request_parts(wire)
+                    if turns <= 2:
+                        return row_retrieval(body)
+                    page = _score_fields(results[1], "page")
+                    page_id = _score_text(_score_fields(page, "evidence_ids")["fixture"])
+                    (ref,) = _SCORE_STRINGS.validate_python(page["score_passage_refs"])
+                    packet = inspection_packet(ref)
+                    answers = _score_fields(packet, "answers")
+                    effect = _score_fields(answers, "effect")
+                    coverage = _score_fields(answers, "coverage")
+                    finalize = {
+                        "outcome": unsupported(row)
+                        if case == "no_evidence"
+                        else submitted(row, [] if case == "uncited_reject" else [page_id], quote=quote)
+                    }
+                    names = [_score_text(tool["name"]) for tool in _score_tools(wire)]
+                    if turns == 4:
+                        self.assertEqual(names, ["finalize"])
+                        self.assertEqual(_score_fields(wire, "tool_choice", "function")["name"], "finalize")
+                        if case in {"documented_reject", "uncited_reject"}:
+                            self.assertEqual(results[-1]["kind"], "no_fit")
+                            self.assertNotIn("risk", results[-1])
+                            label = finalize["outcome"]["label"]
+                            assert isinstance(label, dict)
+                            label.update(risk_id="other", decision="reject")
+                        elif case in {"no_evidence", "partial_evidence"}:
+                            self.assertEqual(results[-1]["kind"], expected)
+                            facts = _SCORE_OBJECTS.validate_python(results[-1]["path"])
+                            self.assertEqual([fact["question_id"] for fact in facts], ["effect", "coverage"])
+                            support = [] if case == "no_evidence" else [page_id]
+                            self.assertEqual([fact["evidence_ids"] for fact in facts], [support, support])
+                        elif attempts:
+                            self.assertEqual(results[-1]["error"], expected)
+                        return tool_reply("finalize", finalize)
+                    self.assertEqual(names, ["finalize", "score_tree"])
+                    match case:
+                        case "malformed":
+                            return tool_replies(("score_tree", "{"))
+                        case "extra_key":
+                            return tool_reply("score_tree", {**packet, "leaf_id": "known"})
+                        case "duplicate_key":
+                            return tool_replies(("score_tree", '{"answers": [],' + json.dumps(packet)[1:]))
+                        case "duplicate_nested_key":
+                            arguments = json.dumps(packet).replace('"support":', '"support": [], "support":')
+                            return tool_replies(("score_tree", arguments))
+                        case "oversized":
+                            return tool_replies(("score_tree", " " * 8192 + json.dumps(packet)))
+                        case "overlong_ref":
+                            return tool_reply("score_tree", inspection_packet(ref * 2))
+                        case "missing_answer":
+                            return tool_reply("score_tree", {"answers": {"effect": effect}})
+                        case "extra_answer":
+                            return tool_reply("score_tree", {"answers": {**answers, "extra": effect}})
+                        case "obsolete_path":
+                            return tool_reply("score_tree", {"answers": [effect, coverage]})
+                        case "foreign_option":
+                            effect["option_id"] = "full"
+                            return tool_reply("score_tree", packet)
+                        case "duplicate_question":
+                            arguments = json.dumps(packet).replace(
+                                '"coverage":', '"coverage": {}, "coverage":'
+                            )
+                            return tool_replies(("score_tree", arguments))
+                        case "three_supports":
+                            return tool_reply("score_tree", inspection_packet(ref, ref, ref))
+                        case "non_string_support":
+                            effect["support"] = [1]
+                            return tool_reply("score_tree", packet)
+                        case "extra_candidate":
+                            return tool_reply("score_tree", {**packet, "candidate_id": "fixture"})
+                        case "extra_fingerprint":
+                            return tool_reply(
+                                "score_tree",
+                                {**packet, "row_input_fingerprint": row["row_input_fingerprint"]},
+                            )
+                        case "extra_confidence":
+                            return tool_reply("score_tree", {**packet, "confidence": "high"})
+                        case "forged_ref":
+                            return tool_reply("score_tree", inspection_packet("p"))
+                        case "duplicate_support":
+                            return tool_reply("score_tree", inspection_packet(ref, ref))
+                        case "unoffered_quote":
+                            effect["support"] = [{"evidence_id": page_id, "quote": quote}]
+                            return tool_reply("score_tree", packet)
+                        case "missing_support":
+                            effect["support"] = []
+                            return tool_reply("score_tree", packet)
+                        case "wrong_tool":
+                            return tool_reply(
+                                "query", {"query": "Out of budget", "candidate_ids": ["fixture"]}
+                            )
+                        case "duplicate_call":
+                            return tool_replies(("score_tree", packet), ("score_tree", packet))
+                        case "mixed_finalize":
+                            return tool_replies(("score_tree", packet), ("finalize", finalize))
+                        case "invalid_finalize":
+                            return tool_reply(
+                                "finalize", {"outcome": submitted(row, [page_id], quote="Made up.")}
+                            )
+                        case "empty_completion":
+                            return tool_replies()
+                        case "documented_reject" | "uncited_reject" | "no_evidence" | "partial_evidence":
+                            effect["option_id"] = "unrelated"
+                            if case == "no_evidence":
+                                effect.update(option_id="unknown", support=[])
+                                coverage.update(option_id="none", support=[])
+                            elif case == "partial_evidence":
+                                coverage["option_id"] = "partial"
+                            score_tool = _score_tools(wire)[-1]
+                            validator = _SCORE_VALIDATOR(_score_fields(score_tool, "parameters"))
+                            self.assertTrue(validator.is_valid(packet))
+                            return tool_reply("score_tree", packet)
+                        case _:
+                            return tool_reply("finalize", finalize)
+
+                with (
+                    _score_retrievals({URL: quote}) as retrievals,
+                    patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+                ):
+                    (attempt,) = annotate_batches(
+                        [make_candidate("fixture")], scoring_rules(), remote_model(), config, out
+                    )
+                self.assertEqual(
+                    attempt.status, "failure" if case in {"uncited_reject", "no_evidence"} else "success"
+                )
+                if case == "no_evidence":
+                    self.assertEqual(attempt.failure_code, "missing_operation_documentation")
+                if case == "uncited_reject":
+                    self.assertEqual(attempt.failure_code, "protocol_exhausted")
+                    self.assertEqual(attempt.documentation, [])
+                if case == "documented_reject":
+                    assert attempt.label is not None
+                    self.assertEqual((attempt.label.risk_id, attempt.label.decision), ("other", "reject"))
+                self.assertEqual(turns, 3 if case == "bypass" else 4)
+                self.assertEqual(len(retrievals), 2)
+                (transcript,) = out.glob("batches/*/transcript.json")
+                stats = _SCORE_OBJECT.validate_json(transcript.read_bytes())
+                self.assertEqual((stats["scoring_attempts"], stats["scoring_outcome"]), (attempts, expected))
+                self.assertEqual(
+                    stats["scoring_disposition"],
+                    None
+                    if case == "uncited_reject"
+                    else "abstention"
+                    if expected in {"no_fit", "no_evidence", "ambiguous"}
+                    else "no_score",
+                )
+                self.assertEqual(stats["tool_wave_sizes"], [1, 1])
+
+    def test_mixed_wave_preserves_retrieval_and_cannot_score_new_passages(self) -> None:
+        out = Path(self.enterContext(TemporaryDirectory()))
+        config = batch_config(out).model_copy(update={"maximum_grounding_turns": 3})
+        turns = 0
+
+        def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+            nonlocal turns
+            turns += 1
+            wire = _SCORE_OBJECT.validate_json(body)
+            row, results = _score_request_parts(wire)
+            tools = {_score_text(tool["name"]) for tool in _score_tools(wire)}
+            query = {"query": "Supplemental inspection scope", "candidate_ids": ["fixture"]}
+            if turns == 1:
+                return row_retrieval(body)
+            if turns == 2:
+                self.assertNotIn("score_tree", tools)
+                return tool_replies(
+                    ("page_fetch", {"url": URL, "candidate_ids": ["fixture"]}),
+                    ("score_tree", inspection_packet("unissued")),
+                )
+            self.assertEqual(results[2], {"error": "This tool is not available in this turn."})
+            page = _score_fields(results[1], "page")
+            refs = _SCORE_STRINGS.validate_python(page["score_passage_refs"])
+            packet = inspection_packet(refs[0])
+            if turns == 3:
+                self.assertIn("score_tree", tools)
+                return tool_replies(("score_tree", packet), ("query", query))
+            self.assertIn("error", results[3])
+            self.assertIn("discovery", results[4])
+            if turns == 4:
+                self.assertEqual(tools, {"score_tree", "finalize"})
+                return tool_reply("score_tree", packet)
+            self.assertEqual(results[-1]["kind"], "scored")
+            return tool_reply("finalize", {"outcome": unsupported(row)})
+
+        with (
+            _score_retrievals({URL: QUOTE}) as retrievals,
+            patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+        ):
+            (attempt,) = annotate_batches(
+                [make_candidate("fixture")], scoring_rules(), remote_model(), config, out
+            )
+        self.assertEqual(attempt.status, "failure")
+        self.assertEqual(attempt.failure_code, "missing_operation_documentation")
+        self.assertEqual(turns, 5)
+        self.assertEqual(
+            [name for name, _ in retrievals], ["search_web_pages", "fetch_page_content", "search_web_pages"]
+        )
+        (transcript,) = out.glob("batches/*/transcript.json")
+        stats = _SCORE_OBJECT.validate_json(transcript.read_bytes())
+        self.assertEqual((stats["scoring_attempts"], stats["scoring_outcome"]), (1, "scored"))
+        self.assertEqual(stats["scoring_disposition"], "no_label")
+        self.assertEqual(stats["tool_wave_sizes"], [1, 1, 1])
+
+    def test_disabled_and_search_only_rows_keep_the_original_finalize_boundary(self) -> None:
+        for enabled, grounding_turns in ((False, 1), (True, 0), (True, 1)):
+            with (
+                self.subTest(enabled=enabled, grounding_turns=grounding_turns),
+                TemporaryDirectory() as scratch,
+            ):
+                out = Path(scratch)
+                config = batch_config(out).model_copy(update={"maximum_grounding_turns": grounding_turns})
+                turns = 0
+
+                def reply(_url: str, body: bytes, *_args: str) -> HTTPResponse:
+                    nonlocal turns
+                    turns += 1
+                    wire = _SCORE_OBJECT.validate_json(body)
+                    row, _ = _score_request_parts(wire)
+                    self.assertEqual("scoring_tree" in row, enabled)
+                    names = {_score_text(tool["name"]) for tool in _score_tools(wire)}
+                    if turns <= grounding_turns:
+                        self.assertEqual(names, {"query", "page_fetch", "finalize"})
+                        return row_retrieval(body)
+                    self.assertEqual(names, {"finalize"})
+                    self.assertEqual(_score_fields(wire, "tool_choice", "function")["name"], "finalize")
+                    return tool_reply("finalize", {"outcome": unsupported(row)})
+
+                with (
+                    _score_retrievals({URL: QUOTE}) as retrievals,
+                    patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=reply),
+                ):
+                    rules = scoring_rules() if enabled else make_rules()
+                    (attempt,) = annotate_batches(
+                        [make_candidate("fixture")], rules, remote_model(), config, out
+                    )
+                self.assertEqual(attempt.failure_code, "missing_operation_documentation")
+                self.assertEqual(len(retrievals), grounding_turns)
+                self.assertEqual(turns, grounding_turns + 1)
+                (transcript,) = out.glob("batches/*/transcript.json")
+                stats = _SCORE_OBJECT.validate_json(transcript.read_bytes())
+                if enabled:
+                    self.assertEqual(
+                        (stats["scoring_attempts"], stats["scoring_outcome"]), (0, "not_attempted")
+                    )
+                else:
+                    self.assertNotIn("scoring_attempts", stats)
+                    self.assertNotIn("scoring_outcome", stats)
+                    self.assertNotIn("scoring_disposition", stats)
+                    self.assertNotIn("scoring_advice", stats)
+
+    def test_disabled_fingerprint_is_legacy_and_active_fingerprint_covers_hidden_tree(self) -> None:
+        candidate = make_candidate("golden")
+
+        def row_identity(rules: CategoryRules | LabelingRules) -> str:
+            return prepare_batch_rows(
+                [candidate],
+                rules,
+                remote_model(),
+                batch_config(Path("/fixture")),
+                implementation="fixture-implementation",
+            )["golden"].fingerprint
+
+        disabled = row_identity(make_rules())
+        self.assertEqual(disabled, "97560b9cd4a148a887ee63ebd4dea097ac4d5fed8fc9285ecbff819b9b453387")
+        enabled = scoring_rules()
+        original = row_identity(enabled)
+        self.assertNotEqual(disabled, original)
+        self.assertEqual(original, row_identity(LabelingRules.from_rules(enabled)))
+        for change in ("question", "option", "guard", "points"):
+            with self.subTest(change=change):
+                fields = _SCORE_OBJECT.validate_json(enabled.model_dump_json())
+                tree = _score_fields(fields, "scoring_tree")
+                questions = tree["questions"]
+                assert isinstance(questions, list)
+                question = _score_fields(questions[0])
+                options = question["options"]
+                assert isinstance(options, list)
+                match change:
+                    case "question":
+                        question["prompt"] = _score_text(question["prompt"]) + " Consider the operation only."
+                    case "option":
+                        first = _score_fields(options[0])
+                        first["text"] = _score_text(first["text"]) + " only"
+                    case "guard":
+                        guards = tree["guards"]
+                        assert isinstance(guards, list)
+                        _score_fields(guards[0], "when")["coverage"] = ["none", "partial"]
+                    case _:
+                        rules = tree["rules"]
+                        assert isinstance(rules, list)
+                        awards = _score_fields(rules[0])["awards"]
+                        assert isinstance(awards, list)
+                        risk = _score_fields(awards[0])
+                        points = risk["points"]
+                        assert isinstance(points, int)
+                        risk["points"] = points + 1
+                self.assertNotEqual(original, row_identity(CategoryRules.model_validate(fields)))
 
 
 class BatchLabelingTests(TestCase):

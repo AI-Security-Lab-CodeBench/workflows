@@ -116,20 +116,23 @@ def _effective_rules(
     if not isinstance(rules, dict):
         raise CategoryConfigError("Missing category rules")
     if "policy" in rules or "base_prompt_file" in document:
-        return rules
+        return {key: value for key, value in rules.items() if key != "scoring_tree"}
     if set(document) != {"rules"} or set(rules) - {
         "category_id",
         "category_name",
         "version",
         "risks",
         "allowed_severities",
+        "scoring_tree",
     }:
         raise CategoryConfigError("Authored category declarations contain category rules only")
     policy_path = _business_paths(path, document)[1]
     policy: JsonValue = json.loads(read_bytes(policy_path))
     if not isinstance(policy, dict) or set(policy) != {"classes", "severities", "description_language"}:
         raise CategoryConfigError("Expected shared classes, severities and description language")
-    effective = {key: value for key, value in rules.items() if key != "allowed_severities"}
+    effective = {
+        key: value for key, value in rules.items() if key not in {"allowed_severities", "scoring_tree"}
+    }
     if "allowed_severities" in rules:
         allowed = rules["allowed_severities"]
         if (
