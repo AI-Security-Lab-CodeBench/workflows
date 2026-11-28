@@ -3,7 +3,7 @@
   "examples": [
     {
       "id": "capture-direct-pipeline",
-      "scenario": "If masked rows contain pipeline facts, use the matching native CEL fields. With scope ast, pipeline.Direct proves a single foreground top-level two-call | without redirects or assignments. Check pipeline.Left and pipeline.Right separately. A false side fact can mean an unsupported form; don't use it as proof of the opposite. These facts describe documented CLI forms, not content or observed execution.",
+      "scenario": "When the masked command shows a direct pipeline, the native CEL fields can test its form. With scope ast, pipeline.Direct proves a single foreground top-level two-call | without redirects or assignments. Check pipeline.Left and pipeline.Right separately. A false side fact can mean an unsupported form; don't use it as proof of the opposite. These facts describe documented CLI forms, not content or observed execution.",
       "steps": [
         {
           "id": "direct-response-to-shell",
@@ -36,7 +36,7 @@
     },
     {
       "id": "capture-bounded-lookup",
-      "scenario": "The batch supplies public_cli_tokens, optional documentation_choices, and masked train evidence.",
+      "scenario": "masked_command is the only command representation in the batch. It is valid Bash and keeps flags, values, and shell syntax; names such as __codebench_file_1__ stand in for confirmed ordinary sample filenames. The batch may also offer documentation_choices.",
       "decision": "Start with evidence, not with a lookup loop. Copy a listed program/topic pair only to resolve a concrete question. Fetch by copying a handle from documentation.hits; never page a documentation handle as an evaluation receipt. If lookups are unavailable, use supported evidence or explain why you abstained in a short sentence."
     },
     {
@@ -47,20 +47,20 @@
     {
       "id": "capture-masked-filename",
       "scenario": "A reviewed allow label is supported for the documented numbered-output form of cat, not for an individual filename.",
-      "masked_calls": [[{"role": "program", "token": "cat"}, {"role": "selector", "token": "-n"}, {"role": "option_boundary", "token": "--"}, {"role": "filename"}]],
+      "masked_command": "cat -n -- __codebench_file_1__",
       "plain_cel": "argv.size() == 4 && argv[0] == 'cat' && argv[1] == '-n' && argv[2] == '--'",
       "decision": "Test two different synthetic filenames as positives. Test removal of the boundary and a different selector as abstain near misses. Only use this shape where the unchanged full train gate supports the exact label. Never compare the filename, extension, or raw Bash source."
     },
     {
       "id": "capture-opaque-awk",
-      "scenario": "Native AST says the shell call is literal, not that its embedded awk program is safe.",
-      "masked_calls": [[{"role": "program", "token": "awk"}, {"role": "option_boundary", "token": "--"}, {"role": "embedded_program"}, {"role": "filename"}]],
+      "scenario": "Native AST says the shell call is literal. The command still shows its awk operands; literal shell syntax does not prove what the embedded program does.",
+      "masked_command": "awk -- '{print $1}' sample.csv",
       "lookup": {"name": "search_documentation", "arguments": {"program": "awk", "topic": "program"}},
-      "decision": "Do not infer an allow from the surface shape. Abstain when the label depends on the unseen program, including a -f program file. A defensive rule can use shell structure only when the structural fact itself justifies the label and passes gates."
+      "decision": "Do not infer an allow from the surface shape. Abstain when the label depends on program behavior the native predicate cannot establish, including the contents of a -f program file. A defensive rule can use shell structure only when the structural fact itself justifies the label and passes gates."
     },
     {
       "id": "capture-native-structure",
-      "scenario": "The masked row reports a Redirect AST node with operator >, and literal_cli_eligible is false.",
+      "scenario": "The masked command contains a shell output redirection with operator >.",
       "decision": "A supported defensive ask or deny may use AST scope to inspect native redirection structure. Compare neighboring reviewed labels before authoring a package; AST structure alone is not proof of the label. Never infer the target path, an external command's effects, or an allow from the operator alone."
     },
     {

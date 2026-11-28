@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 from pydantic import Field
 
 from codebench_pipeline.models import Digest
-from codebench_pipeline.rules_capture_facts import CaptureRow
+from codebench_pipeline.rules_capture_facts import CaptureFacts, CaptureRow
 from codebench_pipeline.rules_capture_grounding import CaptureDocumentationEvidence
 from codebench_pipeline.rules_contracts import (
     Category,
@@ -85,7 +85,6 @@ class EvidencePage(ConfigArtifact):
     total: int
     next_offset: int | None
     rows: tuple[EvaluatedRow, ...]
-    masked_facts: tuple[CaptureRow, ...] = ()
 
 
 def review_examples(receipts: tuple[EvaluationReceipt, ...]) -> tuple[EvaluatedRow, ...]:
@@ -150,29 +149,29 @@ class CaptureClosure(ConfigArtifact):
 
 
 def capture_batches(
-    train: Corpus, facts: tuple[CaptureRow, ...], category: Category | None = None,
+    train: Corpus, facts: tuple[CaptureFacts, ...], category: Category | None = None,
 ) -> tuple[CaptureBatch, ...]:
     """Sort masked CLI roles per category and take bounded, disjoint neighborhoods."""
     if train.split != "train" or not train.rows or len({row.id for row in train.rows}) != len(train.rows):
         raise EvaluationError(Diagnostic(code="train_only", message="Expected nonempty train with distinct row IDs"))
     batches: list[CaptureBatch] = []
-    categories = {row.gold.category for row in facts if category is None or row.gold.category == category}
+    categories = {fact.row.gold.category for fact in facts if category is None or fact.row.gold.category == category}
 
-    def neighborhood(row: CaptureRow) -> tuple[tuple[tuple[tuple[str, str], ...], ...], tuple[str, ...], str]:
+    def neighborhood(fact: CaptureFacts) -> tuple[tuple[tuple[tuple[str, str], ...], ...], tuple[str, ...], str]:
         return (
-            tuple(tuple((word.role, word.token or "") for word in call) for call in row.calls),
-            tuple(node.kind for node in row.ast_nodes), row.id,
+            tuple(tuple((word.role, word.token or "") for word in call) for call in fact.calls),
+            fact.node_kinds, fact.row.id,
         )
 
     for selected in sorted(categories):
-        rows = sorted((row for row in facts if row.gold.category == selected), key=neighborhood)
+        ordered = sorted((fact for fact in facts if fact.row.gold.category == selected), key=neighborhood)
         sources = tuple(source for source in train.sources if source.category == selected)
         if not sources:
             raise EvaluationError(Diagnostic(code="train_sources", message=f"No pinned manifest sources for {selected}"))
-        for number, start in enumerate(range(0, len(rows), _BATCH_SIZE), 1):
+        for number, start in enumerate(range(0, len(ordered), _BATCH_SIZE), 1):
             key = f"{selected.lower()}.capture-{number:04d}"
             batches.append(CaptureBatch(
-                id=key, category=selected, rows=tuple(rows[start:start + _BATCH_SIZE]),
+                id=key, category=selected, rows=tuple(fact.row for fact in ordered[start:start + _BATCH_SIZE]),
                 sources=sources, next_rule_id=f"{key}-01",
             ))
     return tuple(batches)

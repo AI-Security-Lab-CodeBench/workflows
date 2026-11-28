@@ -18,7 +18,7 @@ from codebench_pipeline.rules_agents import (
 )
 from codebench_pipeline.rules_capture_facts import (
     AnalysisRow,
-    CaptureRow,
+    CaptureFacts,
     allow_shape,
     project_row,
 )
@@ -73,6 +73,13 @@ from codebench_pipeline.typed_config import ConfigArtifact
 _CAPTURE_TURNS: Final = 8
 _JUDGE_TURNS: Final = 7
 _MAX_JUDGE_BATCHES: Final = 32
+_MASKED_COMMAND_GUIDE: Final = (
+    "Train commands are shown as valid Bash with incidental comments removed and confirmed ordinary filename "
+    "basenames replaced. Other syntax, flags and values remain literal. Names such as __codebench_file_1__ are "
+    "placeholders. Equal placeholders within a command stand for the same sample basename. Never match them "
+    "or infer a real path from them. An empty command conveys no evidence. Receipt pages show the same masked "
+    "train commands in input.command and fixtures as authored. "
+)
 
 
 class CaptureResult(ConfigArtifact):
@@ -144,9 +151,9 @@ class _Train:
             self.analyses.update((row.id, row) for row in self.client.analyze(rows))
         return self.analyses
 
-    def facts(self) -> dict[str, CaptureRow]:
+    def facts(self) -> dict[str, CaptureFacts]:
         analyses = self.analyze()
-        return {row.id: project_row(row.id, row.gold, analyses[row.id]) for row in self.corpus.rows}
+        return {row.id: project_row(row.id, row.command, row.gold, analyses[row.id]) for row in self.corpus.rows}
 
 
 def _capture_failure(receipt: EvaluationReceipt) -> str | None:
@@ -232,19 +239,18 @@ class _CaptureFinish(FinishInput):
 
 
 class _CapturePrompt(CaptureBatch):
-    public_cli_tokens: tuple[str, ...]
     documentation_choices: tuple[DocumentationSearch, ...]
 
 
 def _capture_batch(
-    agent: RuleAgent, train: _Train, work: _CaptureWork, facts: dict[str, CaptureRow],
+    agent: RuleAgent, train: _Train, work: _CaptureWork, facts: dict[str, CaptureFacts],
     analyses: dict[str, AnalysisRow], grounding: LiveGrounding | None,
 ) -> CaptureDecision:
     batch, previous = work.batch, work.previous
     if previous is not None and previous.run.status == "finished":
         return previous
     rows = batch.rows
-    evidence = TrainEvidence(capture_facts=facts)
+    evidence = TrainEvidence(masked_commands={row_id: fact.row.masked_command for row_id, fact in facts.items()})
     accepted = list(previous.rules) if previous is not None else []
     prior_runs = () if previous is None else (*previous.prior_runs, previous.run)
     prior_codes = tuple(failure.diagnostic.code for attempt in prior_runs for failure in attempt.failures)
@@ -272,7 +278,7 @@ def _capture_batch(
                     message="The rule must pass its fixtures and make at least one correct train match, with no "
                     "wrong matches or evaluator errors.",
                 ),
-                receipts=(view,), examples=evidence.model_rows(examples), masked_facts=evidence.model_facts(examples),
+                receipts=(view,), examples=evidence.model_rows(examples),
                 next_rule_id=expected_id,
             )
         try:
@@ -315,7 +321,7 @@ def _capture_batch(
 
     docs = None if grounding is None else BatchDocumentation(
         grounding, batch.id, frozenset(
-            word.token for row in rows for call in row.calls for word in call
+            word.token for row in rows for call in facts[row.id].calls for word in call
             if word.role == "program" and word.token is not None
         ), len(grounding.history),
     )
@@ -335,11 +341,10 @@ def _capture_batch(
             ),
         )
     run = Conversation(
-        prompt=SAFETY_PROMPT + " Capture narrowly supported rules for this category and masked role neighborhood. "
-        "AST facts describe shell syntax, not the semantics of embedded programs or external commands. "
-        "Keep opaque bodies and unknown values out of predicates; abstain when the matching label cannot be proved. "
-        "Use structural controls and documented selectors, not source text, paths, extensions, or sample operands. "
-        "Compare masked rows and their reviewed labels, including nearby forms with different labels. "
+        prompt=SAFETY_PROMPT + " " + _MASKED_COMMAND_GUIDE
+        + "Capture narrowly supported rules for this category using masked_command. "
+        "Use structural controls and documented selectors. Do not match raw source or incidental sample values. "
+        "Compare nearby forms and their reviewed labels; abstain when the matching label cannot be proved. "
         "Where the evidence supports an exact label tuple, author a narrow predicate and synthetic fixtures "
         "for positive cases and abstain near misses. Cite an exact pinned source and explain the behavior. "
         "Search is optional: copy a listed documentation_choices pair only to resolve a specific uncertainty. "
@@ -348,12 +353,10 @@ def _capture_batch(
         "After a lookup rejection, correct it once if useful, otherwise use supported evidence or abstain. "
         "Submit a complete package with add_rule and next_rule_id. No submission is required when none is supported. "
         "Finish with a sentence explaining what remains uncovered and why.",
-        payload=_CapturePrompt.model_validate({
-            **batch.model_dump(), "documentation_choices": documentation_choices,
-            "public_cli_tokens": tuple(sorted({
-                word.token for row in rows for call in row.calls for word in call if word.token is not None
-            })),
-        }), terminal="finish", turns=_CAPTURE_TURNS,
+        payload=_CapturePrompt(
+            id=batch.id, category=batch.category, rows=batch.rows, sources=batch.sources,
+            next_rule_id=batch.next_rule_id, documentation_choices=documentation_choices,
+        ), terminal="finish", turns=_CAPTURE_TURNS,
         closing_task="Acknowledge only the supplied batch outcome. Give one short, nonblank justification "
         f"(16–{FINISH_JUSTIFICATION_LIMIT} characters) stating whether any rows remain uncovered. "
         "It is valid to report that no rule was recorded and the batch is uncovered. "
@@ -419,7 +422,7 @@ class _JudgeBatch:
 
     def run(self, agent: RuleAgent, train: _Train) -> JudgeDecision:
         finalized: FinalizeReceipt | None = None
-        evidence = TrainEvidence(capture_facts=train.facts())
+        evidence = TrainEvidence(masked_commands={row_id: fact.row.masked_command for row_id, fact in train.facts().items()})
         ids = tuple(entry.package.rule.id for entry in self.nominees)
         categories = {entry.package.rule.labels.category for entry in self.nominees}
         prefixes = {category: f"{category.lower()}.{self.id}-" for category in sorted(categories)}
@@ -431,7 +434,6 @@ class _JudgeBatch:
             examples = review_examples((receipt,))
             return Feedback(
                 receipts=(evidence.record(receipt),), examples=evidence.model_rows(examples),
-                masked_facts=evidence.model_facts(examples),
             )
 
         def apply_diff(diff: DiffInput) -> Feedback:
@@ -464,7 +466,7 @@ class _JudgeBatch:
                 examples = review_examples(exc.evidence)
                 return Feedback(
                     diagnostic=exc.diagnostic, receipts=tuple(evidence.record(item) for item in exc.evidence),
-                    examples=evidence.model_rows(examples), masked_facts=evidence.model_facts(examples),
+                    examples=evidence.model_rows(examples),
                 )
             finalized = receipt
             return Feedback(
@@ -508,7 +510,8 @@ class _JudgeBatch:
             )
 
         run = Conversation(
-            prompt=SAFETY_PROMPT + " Judge nominated rules, treating similarity as a hint, not proof. Compare complete "
+            prompt=SAFETY_PROMPT + " " + _MASKED_COMMAND_GUIDE
+            + "Judge nominated rules, treating similarity as a hint, not proof. Compare complete "
             "label tuples and inspect shared and unique train hits; nominations only show up to three IDs per "
             "hit set, and singleton receipt pages (kind=matches) hold all matching rows. Read-only evaluate_rule cannot modify "
             "anything. Submit one atomic finalize with drop_ids, fresh add packages, and a justification. Explain "

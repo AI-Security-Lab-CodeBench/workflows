@@ -1,13 +1,21 @@
 # How commands become release rows
 
 **Masked Bashguard policy capture.** The pinned Bashguard service parses inert
-train commands. Capture groups rows by native shell node kinds and masked
-argument roles. Train prompts and receipt pages expose ordered roles, recognized
-public CLI selectors and AST node relationships, not raw command strings,
-filenames, unknown values or embedded programs. For a direct two-call pipeline,
-they also expose operand-free runtime facts about the documented CLI form on
-each side. AST syntax alone does not establish either side's behavior. The
-model compares masked rows and reviewed labels,
+train commands. Capture groups rows by native shell node kinds and argument
+roles internally. **The capture model gets exactly one command representation:
+the masked Bash source.** No original source, AST, argument-role outline or
+derived command facts accompany it. Receipt pages use the same masked source
+for train rows. The masked command must remain runnable Bash and preserve the
+operation and its meaningful distinctions. It keeps flags (including unknown
+ones), values, embedded programs, expansions, and shell syntax. Only
+parser-identified comments and confirmed ordinary filename basenames in
+understood, literal simple invocations are removed or replaced. Numbered
+placeholders preserve quoting, a leading `./`, and repeated filename identity.
+Absolute paths, dotfiles, other directory paths, AWK operands and compound
+commands are kept. If parsing fails, an empty command gives the model no
+evidence. The prompt explains the placeholders and directs the model to use the
+text as inert evidence, never to execute it or match the placeholders. The model
+compares these rows and reviewed labels,
 then submits its own predicate and synthetic fixtures as one `add_rule`
 package when the evidence supports it. Capture supplies no prewritten packages
 for the batch and can finish with uncovered rows. A learned allow must have a
@@ -20,9 +28,9 @@ gate even for purely structural rules. The pinned native runtime owns the
 public CLI and structural token vocabulary; no vocabulary is serialized per
 rule. The gate rejects raw source reads and literals outside that vocabulary.
 Legacy authored rules without the marker retain their existing CEL behavior.
-Native evaluation still checks original train rows and synthetic fixtures;
-matched file operands are also replaced with two benign names in a separate
-probe for filename-dependent predicates.
+Native evaluation still checks original train rows and synthetic fixtures.
+Matched rows also replay with two sets of benign names at the same confirmed
+filename positions, without changing other syntax or collapsing distinct names.
 
 When configured, capture can discover manuals for public operations present in
 its batch and fetch only a result from that batch. A bounded, dataset-independent
@@ -41,7 +49,7 @@ reference material and do not expand the registered rule citation set.
 
 Capture workers reuse HTTP connections. A pinned GET gets at most four attempts for transient network failures, interrupted transfers, or HTTP 408, 429, 500, 502, 503 and 504. Delays grow exponentially with jitter, with a ten-second maximum wait between attempts. Certificate failures, redirects and integrity mismatches are not reasons to retry. If attempts are exhausted, the stage fails rather than silently dropping the file.
 
-**Resuming Bashguard rule capture.** Use `rules-capture --category <category> --resume-run <uuid>` to resume one failed capture job on the same Dagster instance and private storage. The named run must have a successful in-run settings materialization matching the current registration and a readable final failed attempt. Recovery keeps finished batches and their evidence intact, carries forward accepted rules, and requires an actual finish decision for unfinished batches. The prior evidence remains private and unchanged; the new run writes its own evidence. Omitting `--resume-run` starts a fresh capture.
+**Resuming Bashguard rule capture.** Use `rules-capture --category <category> --resume-run <uuid>` to resume one failed capture job on the same Dagster instance and private storage. The named run must have a successful in-run settings materialization matching the current registration and a readable final failed attempt. Recovery keeps finished batches and their evidence intact, carries forward accepted rules, and requires an actual finish decision for unfinished batches. The prior evidence remains private and unchanged; the new run writes its own evidence. If the masking contract changes the pinned batch descriptor, omit `--resume-run` to start a fresh capture.
 
 **Scoring historical actions.** The test split can contain the historical action `modify`. Keep those rows in the denominator with their original labels. A native rule match on such a row is a wrong exact match, even if its category, risk and severity agree; no match is an abstention. `modify` is not an authorable action or a fixture prediction.
 

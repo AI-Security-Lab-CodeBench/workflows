@@ -136,10 +136,8 @@ def _complete(request: dict) -> dict:
         assert len(batch["rows"]) == 1
         row = batch["rows"][0]
         assert row["gold"] == _labels(category)
-        assert "command" not in row and "context" not in row
-        assert row["literal_cli_eligible"]
-        assert row["calls"][0][0]["role"] in {"program", "opaque"}
-        assert "echo train" not in json.dumps(messages)
+        assert set(row) == {"id", "gold", "masked_command"}
+        assert row["masked_command"] == next(command for command, owner in _TRAIN.items() if owner == category)
         assert "echo background" not in json.dumps(messages)
         if category in _PROPOSALS and (len(messages) == 2 or (category == "CAT-3" and len(messages) == 4)):
             command = _PROPOSALS[category]
