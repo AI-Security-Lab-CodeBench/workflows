@@ -1,8 +1,9 @@
 import re
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationInput, Gold
 from codebench_pipeline.typed_config import ConfigArtifact
@@ -109,9 +110,11 @@ PUBLIC_PROGRAMS: Final = {**dict.fromkeys(_POSIX_PROGRAMS, "POSIX utility"),
                           **dict.fromkeys(_LINUX_PROGRAMS, "Linux command"),
                           **{name: op.documentation.rsplit(" ", 1)[0] for name, op in OPERATIONS.items()}}
 _RENAME: Final = ("codebench-probe-notes.txt", "codebench-probe-record.csv")
+_ORDINARY_FILENAME = re.compile(r"(?P<prefix>\./)?(?P<name>\w[\w. -]*)")
 _CODECS: Final = frozenset({"base32", "base64"})
 _CODEC_SELECTORS: Final = frozenset({"-d", "--decode", "-i", "--ignore-garbage"})
 DECIMAL_ROLE: Final = "@decimal"
+_LITERAL_SHAPE_ROLES: Final = frozenset({"program", "selector", "option_boundary", "filename", "stdin", "numeric"})
 
 
 class ArgumentRole(ConfigArtifact):
@@ -122,22 +125,17 @@ class ArgumentRole(ConfigArtifact):
     token: str | None = None
 
 
-class StructuralNode(ConfigArtifact):
-    id: int
-    parent: int
-    kind: str
-    operator: str = ""
-
-
 class CaptureRow(ConfigArtifact):
     id: str
     gold: Gold
-    literal_cli_eligible: bool = False
-    reasons: tuple[str, ...] = ()
+    masked_command: str
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureFacts:
+    row: CaptureRow
     calls: tuple[tuple[ArgumentRole, ...], ...] = ()
-    ast_nodes: tuple[StructuralNode, ...] = ()
-    truncated: bool = False
-    pipeline: PipelineFacts | None = Field(default=None, exclude_if=lambda value: value is None)
+    node_kinds: tuple[str, ...] = ()
 
 
 def roles(call: NativeCall) -> tuple[ArgumentRole, ...]:
@@ -242,26 +240,91 @@ def allow_shape(analysis: AnalysisRow) -> tuple[str, ...] | None:
     if (not 1 <= len(arguments) <= 32 or arguments[0].token not in OPERATIONS.keys() | _CODECS
             or arguments[0].token == "awk"):
         return None
-    if any(item.role not in {"program", "selector", "option_boundary", "filename", "stdin", "numeric"}
-           for item in arguments):
+    if any(item.role not in _LITERAL_SHAPE_ROLES for item in arguments):
         return None
     return tuple(DECIMAL_ROLE if item.role == "numeric" else item.token or "" for item in arguments)
 
 
-def project_row(row_id: str, gold: Gold, analysis: AnalysisRow) -> CaptureRow:
+@dataclass(frozen=True, slots=True)
+class _Filename:
+    start: int
+    end: int
+    name: str
+
+
+def _filenames(source: bytes, document: NativeAnalysis) -> tuple[_Filename, ...]:
+    # Keep complex commands and AWK inputs intact: their paths may be part of
+    # the shell logic or inspected by the embedded program.
+    if not document.eligible or len(document.calls) != 1:
+        return ()
+    (call,) = document.calls
+    arguments = roles(call)
+    if not arguments or arguments[0].token == "awk" or any(item.role not in _LITERAL_SHAPE_ROLES for item in arguments):
+        return ()
+    files: list[_Filename] = []
+    for word, role in zip(call.words, arguments, strict=True):
+        if role.role != "filename" or source[word.start:word.end] != word.raw.encode():
+            continue
+        match = _ORDINARY_FILENAME.fullmatch(word.value)
+        if match is None:
+            continue
+        quote = "" if word.raw == word.value else word.raw[:1]
+        if quote not in {"", "'", '"'} or word.raw != f"{quote}{word.value}{quote}":
+            continue
+        prefix = match["prefix"] or ""
+        files.append(_Filename(word.start + len(quote + prefix), word.end - len(quote), match["name"]))
+    return tuple(files)
+
+
+def _filename_edits(
+    files: tuple[_Filename, ...], name_for: Callable[[int], str],
+) -> Iterator[tuple[int, int, bytes]]:
+    aliases: dict[str, bytes] = {}
+    for file in files:
+        if file.name not in aliases:
+            aliases[file.name] = name_for(len(aliases) + 1).encode()
+        yield file.start, file.end, aliases[file.name]
+
+
+def _rewrite(source: bytes, edits: Iterable[tuple[int, int, bytes]]) -> str:
+    parts: list[bytes] = []
+    start = 0
+    for left, right, replacement in sorted(edits):
+        if not start <= left < right <= len(source):
+            raise ValueError("Invalid or overlapping parser spans")
+        parts.extend((source[start:left], replacement))
+        start = right
+    parts.append(source[start:])
+    return b"".join(parts).decode()
+
+
+def _unused_prefix(source: bytes, prefix: str) -> str:
+    while prefix.encode() in source:
+        prefix = "_" + prefix
+    return prefix
+
+
+def _mask_command(command: str, document: NativeAnalysis) -> str:
+    source = command.encode()
+    prefix = _unused_prefix(source, "__codebench_file_")
+    edits = list(_filename_edits(_filenames(source, document), lambda number: f"{prefix}{number}__"))
+    # Only parser-identified comments are removed. Leave line breaks and
+    # literal '#' characters in command arguments alone.
+    edits.extend(
+        (node.start, node.end, b"") for node in document.nodes
+        if node.kind == "Comment" and source[node.start:node.end].startswith(b"#")
+    )
+    return _rewrite(source, edits)
+
+
+def project_row(row_id: str, command: str, gold: Gold, analysis: AnalysisRow) -> CaptureFacts:
     document = analysis.analysis
     if document is None:
-        return CaptureRow(id=row_id, gold=gold, reasons=("native_parse_error",))
-    return CaptureRow(
-        id=row_id, gold=gold, literal_cli_eligible=document.eligible, reasons=document.reasons,
+        return CaptureFacts(row=CaptureRow(id=row_id, gold=gold, masked_command=""))
+    return CaptureFacts(
+        row=CaptureRow(id=row_id, gold=gold, masked_command=_mask_command(command, document)),
         calls=tuple(roles(call)[:32] for call in document.calls[:12]),
-        ast_nodes=tuple(
-            StructuralNode(id=node.id, parent=node.parent, kind=node.kind, operator=node.operator)
-            for node in document.nodes[:96]
-        ),
-        truncated=len(document.nodes) > 96 or len(document.calls) > 12
-        or any(len(call.words) > 32 for call in document.calls[:12]),
-        pipeline=document.pipeline if document.pipeline and document.pipeline.direct else None,
+        node_kinds=tuple(node.kind for node in document.nodes[:96]),
     )
 
 
@@ -269,20 +332,13 @@ def filename_probes(row: EvaluationInput, analysis: AnalysisRow) -> tuple[Evalua
     document = analysis.analysis
     if document is None:
         return ()
-    words = sorted(
-        (word for call in document.calls for word, role in zip(call.words, roles(call), strict=True)
-         if role.role == "filename"),
-        key=lambda word: word.start,
-    )
-    if not words:
-        return ()
     original = row.command.encode()
+    files = _filenames(original, document)
+    if not files:
+        return ()
     probes: list[EvaluationInput] = []
     for index, name in enumerate(_RENAME):
-        if any(word.value == name for word in words):
-            continue
-        body = original
-        for word in reversed(words):
-            body = body[:word.start] + name.encode() + body[word.end:]
-        probes.append(row.model_copy(update={"id": f"probe:{index}:{row.id}", "command": body.decode()}))
+        prefix = _unused_prefix(original, name)
+        edits = _filename_edits(files, lambda number: prefix if number == 1 else f"{prefix}-{number}")
+        probes.append(row.model_copy(update={"id": f"probe:{index}:{row.id}", "command": _rewrite(original, edits)}))
     return tuple(probes)

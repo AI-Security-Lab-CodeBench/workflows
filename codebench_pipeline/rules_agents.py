@@ -17,7 +17,6 @@ from codebench_pipeline.batch_labeling_protocol import Completion, ToolCall, too
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.openai_transport import HTTPResponse, complete
-from codebench_pipeline.rules_capture_facts import CaptureRow
 from codebench_pipeline.rules_capture_grounding import (
     DocumentationDiscovery,
     DocumentationFeedback,
@@ -98,7 +97,6 @@ class Feedback(ConfigArtifact):
     recorded: tuple[str, ...] = ()
     next_rule_id: str | None = None
     documentation: DocumentationFeedback | None = None
-    masked_facts: tuple[CaptureRow, ...] = ()
     trace_status: Literal["produced", "abstained", "returned"] = Field(default="returned", exclude=True)
     dropped_ids: tuple[str, ...] = Field(default=(), exclude=True)
 
@@ -141,19 +139,16 @@ class Feedback(ConfigArtifact):
 @dataclass(frozen=True, slots=True)
 class TrainEvidence:
     receipts: list[EvaluationReceipt] = field(default_factory=list)
-    capture_facts: dict[str, CaptureRow] = field(default_factory=dict)
+    masked_commands: dict[str, str] = field(default_factory=dict)
 
     def model_rows(self, rows: tuple[EvaluatedRow, ...]) -> tuple[EvaluatedRow, ...]:
         return tuple(
             row.model_copy(update={
-                "input": row.input.model_copy(update={"command": "[masked train command]"}),
+                "input": row.input.model_copy(update={"command": self.masked_commands[row.id]}),
                 "error": None if row.error is None else row.error.model_copy(update={"message": "Native row error."}),
-            }) if row.id in self.capture_facts else row
+            }) if row.id in self.masked_commands else row
             for row in rows
         )
-
-    def model_facts(self, rows: tuple[EvaluatedRow, ...]) -> tuple[CaptureRow, ...]:
-        return tuple(self.capture_facts[row.id] for row in rows if row.id in self.capture_facts)
 
     def record(self, receipt: EvaluationReceipt) -> ReceiptView:
         if receipt.split != "train":
@@ -183,7 +178,7 @@ class TrainEvidence:
         return Feedback(page=EvidencePage(
             receipt=page.receipt, kind=page.kind, offset=page.offset, total=total,
             next_offset=page.offset + len(rows) if page.offset + len(rows) < total else None,
-            rows=self.model_rows(rows), masked_facts=self.model_facts(rows),
+            rows=self.model_rows(rows),
         ))
 
 
