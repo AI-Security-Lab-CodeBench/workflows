@@ -106,6 +106,15 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         id=_RULE, scope="", when=_PREDICATE, labels=labels,
         rationale=_PRIVATE + "_RATIONALE", sources=("https://example.invalid/" + _PRIVATE,),
     )
+    commented = rule.model_copy(update={
+        "id": "cat-3.capture-0001-02", "when": f"{_PREDICATE} // {_PRIVATE}_COMMENT",
+        "capture_guarded": True,
+    })
+    named = rule.model_copy(update={
+        "id": "cat-3.capture-0001-03", "scope": "ast",
+        "when": f"tree.Statements.exists({_PRIVATE}_identifier, {_PRIVATE}_identifier.Program == 'pwd')",
+        "capture_guarded": True,
+    })
     package = Package(rule=rule, tests=(Fixture(command=_PRIVATE + "_COMMAND", expected=labels),))
     receipt = EvaluationReceipt(
         runtime_version=runtime.version, bundle_sha256=_BUNDLE_SHA, split="train",
@@ -115,7 +124,8 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         model=agent.model.model, backend_revision=agent.backend_revision, guide_sha256=pins.guide_sha256,
         request_sha256=("e" * 64,), status="finished", failures=(),
     )
-    captured = CapturedRule(package=package, singleton=receipt)
+    captured = CapturedRule(package=package.model_copy(update={"rule": commented}), singleton=receipt)
+    variable = CapturedRule(package=package.model_copy(update={"rule": named}), singleton=receipt)
     captures = [
         _Example(("codebench", "rules_capture"), category, RulesCaptureArtifact(
             category=category, sources_digest=sources[category], guide_sha256=pins.guide_sha256,
@@ -124,7 +134,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
                 corpus_digest=pins.train.digest, runtime_version=runtime.version,
                 batches=(CaptureDecision(
                     batch_id=f"{category.lower()}.capture-0001", row_ids=(_PRIVATE + "_ROW",),
-                    justification=_PRIVATE + "_JUSTIFICATION", rules=(captured,) if category == "CAT-3" else (),
+                    justification=_PRIVATE + "_JUSTIFICATION", rules=(captured, variable) if category == "CAT-3" else (),
                     run=run,
                 ),),
             ),
@@ -165,7 +175,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
             ),
         )),
         _Example(("codebench", "rules_finalize"), "codebench", FinalizedRules(
-            pins=pins, bundle=Bundle(rules=(rule,)), bundle_sha256=_BUNDLE_SHA,
+            pins=pins, bundle=Bundle(rules=(rule, commented, named)), bundle_sha256=_BUNDLE_SHA,
             training=TrainFingerprint(digest=pins.train.digest, categories=("CAT-3",), command_hashes=()),
         )),
     )
@@ -269,7 +279,6 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 (("codebench", "rules_capture"), "CAT-3", "batch_id", "cat-3.capture-0001"),
                 (("codebench", "rules_dedup"), "codebench", "rule_id", _RULE),
                 (("codebench", "rules_finalize"), "codebench", "bundle_sha256", _BUNDLE_SHA),
-                (("codebench", "rules_finalize"), "codebench", "when", _PREDICATE),
                 (("codebench", "rules_finalize"), "codebench", "scope", "default"),
                 (("codebench", "rules_eval"), "codebench", "value", 5.0),
                 (("codebench", "rules_eval_report"), "codebench", "report_digest", _BUNDLE_SHA),
@@ -294,6 +303,10 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 assert result.page.rows[0].values[column] == expected
             capture = ("codebench", "rules_capture")
             assert _partitions(client, capture) == ("CAT-3", "CAT-4")
+            captured = _query(client, (capture, "CAT-3"))
+            finalized = _query(client, (("codebench", "rules_finalize"), "codebench"))
+            assert captured.page.total_rows == 2 and "when" not in captured.page.columns
+            assert finalized.page.total_rows == 3 and "when" not in finalized.page.columns
             empty = _query(client, (capture, "CAT-4"))
             assert empty.page.total_rows == 0 and not empty.page.rows
             assert "rule_id" in empty.page.columns

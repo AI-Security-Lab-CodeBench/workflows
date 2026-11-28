@@ -136,7 +136,6 @@ class PackagedRuleRow(RuleRow):
 
 class CapturedRuleRow(PackagedRuleRow):
     batch_id: str
-    when: str | None = None
     bundle_sha256: Digest
     train_digest: Digest
     runtime_version: str
@@ -147,7 +146,6 @@ class CapturedRuleRow(PackagedRuleRow):
 
 
 class FinalizedRuleRow(RuleRow):
-    when: str
     bundle_sha256: Digest
 
 
@@ -239,7 +237,6 @@ def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryMod
                 CapturedRuleRow(
                     **_rule_fields(entry.package.rule),
                     batch_id=batch.batch_id, fixture_count=len(entry.package.tests),
-                    when=entry.package.rule.when if entry.package.rule.capture_guarded else None,
                     bundle_sha256=entry.singleton.bundle_sha256, train_digest=entry.singleton.corpus_digest,
                     runtime_version=entry.singleton.runtime_version, train_rows=len(entry.singleton.rows),
                     train_matches=sum(bool(row.rule_ids) for row in entry.singleton.rows),
@@ -256,7 +253,7 @@ def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryMod
             )
         case FinalizedRules(bundle=bundle, bundle_sha256=digest):
             return FinalizedRuleRow, (
-                FinalizedRuleRow(**_rule_fields(rule), when=rule.when, bundle_sha256=digest) for rule in bundle.rules
+                FinalizedRuleRow(**_rule_fields(rule), bundle_sha256=digest) for rule in bundle.rules
             )
         case _:
             assert_never(value)

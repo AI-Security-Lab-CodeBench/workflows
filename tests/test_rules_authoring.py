@@ -3,6 +3,7 @@ import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 from dagster import AssetKey, DagsterInstance, asset, materialize
 from rules_learning_fixture import SOURCE, ModelRequest, Step, feedback, scripted_agent
 from starlette.testclient import TestClient
@@ -13,9 +14,18 @@ from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
 from codebench_pipeline.rules_artifacts import RulesCaptureArtifact
 from codebench_pipeline.rules_authoring import Inspection, PredicatePreview
-from codebench_pipeline.rules_contracts import EvaluationInput, Fixture, Labels, NativeRule, Other, Package
+from codebench_pipeline.rules_contracts import (
+    Bundle,
+    EvaluationError,
+    EvaluationInput,
+    Fixture,
+    Labels,
+    NativeRule,
+    Other,
+    Package,
+)
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow, CorpusSource
-from codebench_pipeline.rules_engine import BashguardClient
+from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
 from codebench_pipeline.rules_learning import capture_rules
 from codebench_pipeline.rules_settings import CAPTURE_PARTITIONS
 
@@ -120,9 +130,10 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
         assert argument is not None and argument.kind == "Word"
         assert _PRIVATE not in argument.model_dump_json()
 
-        yield "inspect", {"row": {"fixture": "cat |"}}
-        invalid = feedback(requests[-1]).diagnostic
-        assert invalid is not None and invalid.code == "fixture_syntax"
+        invalid_fixture = Fixture(command=f"{_INSIDE}; echo @(one|two)", expected=_LABEL)
+        yield "add_rule", package.model_copy(update={"tests": (invalid_fixture, package.tests[1])})
+        invalid_submission = feedback(requests[-1]).diagnostic
+        assert invalid_submission is not None and invalid_submission.code == "fixture_syntax"
 
         yield "add_rule", package
         assert feedback(requests[-1]).recorded == (package.rule.id,)
@@ -146,12 +157,24 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
     table = _read_capture_artifact(artifact, tmp_path)
     assert table.page.total_rows == 1
     values = table.page.rows[0].values
-    assert values["when"] == _WHEN
+    assert rule.package.rule.when == _WHEN and "when" not in values
     assert values["bundle_sha256"] == rule.singleton.bundle_sha256
     assert values["train_matches"] == 1
     assert leaf in str(values["matching_fixture"])
     assert ".Body[0].Redirects = 0" in str(values["near_miss_fixture"])
     assert _PRIVATE not in table.model_dump_json()
+
+    _check_holdout(client, result.packages, rule.singleton.bundle_sha256)
+    opaque = EvaluationInput(id="opaque", command="[[ -n x ]]")
+    absent = "tree.Statements[0].descendants(1).size() == 0"
+    preview = client.preview(absent, (opaque,)).results[0]
+    assert preview.result is not None and preview.result.status == "insufficient"
+    checked = Bundle(rules=(rule.package.rule.model_copy(update={"when": absent}),))
+    classified = client.evaluate(checked, (opaque,))[0]
+    assert classified.result.reasons[0] == "insufficient_tree_evidence"
+    with pytest.raises(EvaluationError, match="omit comments") as rejected:
+        client.preview(f"{_WHEN} // {_PRIVATE}", (opaque,))
+    assert _PRIVATE not in str(rejected.value)
 
     same_tree = client.preview(
         "tree.Statements[0].Program == 'cat'",
@@ -159,6 +182,24 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
     )
     assert same_tree.same_logical_tree
     assert all(row.result is not None and row.result.status == "match" for row in same_tree.results)
+
+
+def _check_holdout(client: BashguardClient, packages: tuple[Package, ...], bundle_digest: str) -> None:
+    holdout = Corpus(
+        split="test", digest="b" * 64,
+        rows=(
+            CorpusRow(id="novel", command="printf '%s' note | (wc -w < input)", gold=_LABEL),
+            CorpusRow(id="near-miss", command="printf '%s' note | (wc -w) < input", gold=_MISS_LABEL),
+            CorpusRow(id="unknown", command='cat notes | ("$reader" -l < sample)', gold=_LABEL),
+        ),
+        sources=(CorpusSource(category="CAT-3", url=SOURCE, sha256=_DIGEST),),
+    )
+    result = evaluate_corpus(client, freeze_learned_bundle(packages), holdout)
+    assert result.bundle_sha256 == bundle_digest and result.corpus_digest == holdout.digest
+    novel, miss, unknown = result.rows
+    assert novel.passed and novel.actual == _LABEL and novel.rule_ids == (packages[0].rule.id,)
+    assert miss.actual == Other() and miss.reasons[0] == "no_proven_rule" and miss.error is None
+    assert unknown.actual == Other() and unknown.reasons[0] == "insufficient_tree_evidence" and unknown.error is None
 
 
 def _read_capture_artifact(artifact: RulesCaptureArtifact, home: Path) -> ArtifactTable:

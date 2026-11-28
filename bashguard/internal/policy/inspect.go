@@ -65,7 +65,10 @@ func inspectTree(tree *analyze.LogicalTree, path string) (Inspection, error) {
 			return Inspection{}, fmt.Errorf("field has no observed children on %s", node.Kind)
 		}
 		next := value.FieldByIndex(field.Index)
-		if part[2] != "" && next.Type() == reflect.TypeFor[[]*analyze.LogicalNode]() {
+		if part[2] != "" {
+			if next.Type() != reflect.TypeFor[[]*analyze.LogicalNode]() {
+				return Inspection{}, fmt.Errorf("tree indices require a list field")
+			}
 			i, _ := strconv.Atoi(part[2])
 			if i >= next.Len() {
 				return Inspection{}, fmt.Errorf("tree index is outside the selected list")
