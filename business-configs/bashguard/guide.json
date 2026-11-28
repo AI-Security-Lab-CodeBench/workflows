@@ -167,6 +167,30 @@
       }
     },
     {
+      "id": "logical-redirect-owner",
+      "scenario": "Use inspect(row, path) to follow tree.TopLevelPipelines[0].LastStage, then its BodyCalls[0]. Redirects are attached to their owning statement. Use preview(when, rows) to compare the two owners before writing labels and tests. BodyCalls searches only the immediate body; named Parts and Body edges let you enter a specific word or substitution. Preview's status and field reads are evidence about the selected masked examples; add_rule still tests original pinned train rows. Label tokens and fixtures below are synthetic.",
+      "steps": [
+        {
+          "id": "logical-redirect-owner-rule",
+          "rule": {
+            "id": "guide.logical-redirect-owner",
+            "scope": "ast",
+            "capture_guarded": true,
+            "when": "tree.TopLevelPipelines.exists(pipe,\n  pipe.LastStage.BodyCalls.exists(call,\n    call.Program == 'wc' && call.Redirects.exists(r, r.DefaultStdinRead)))",
+            "labels": {"category":"CAT-3","risk":"CAT-3.1","severity":"low","action":"ask"},
+            "rationale": "Synthetic fixture distinguishing a redirect attached to wc from one attached to the enclosing subshell.",
+            "sources": ["https://www.gnu.org/software/bash/manual/html_node/Redirections.html"]
+          },
+          "tests": [
+            {"request":{"id":"logical-inner-redirect","command":"cat notes | (wc -l < sample)"},"expected":{"status":"matched","basis":"bash_ast","rule_ids":["guide.logical-redirect-owner"],"reasons":[],"labels":{"category":"CAT-3","risk":"CAT-3.1","severity":"low","action":"ask"}}},
+            {"request":{"id":"logical-wrapper-redirect","command":"cat notes | (wc -l) < sample"},"expected":{"status":"abstain","basis":"literal_cli_form","rule_ids":[],"reasons":["no_proven_rule","requires_ordinary_simple_command"]}},
+            {"request":{"id":"logical-dynamic-program","command":"cat notes | (\"$tool\" -l < sample)"},"expected":{"status":"abstain","basis":"literal_cli_form","rule_ids":[],"reasons":["insufficient_tree_evidence","requires_ordinary_simple_command"]}}
+          ],
+          "expected_tool_response": {"kind":"passed","exit_code":0,"stderr_contains":[],"mismatches":{}}
+        }
+      ]
+    },
+    {
       "id": "type-runtime-and-context",
       "scenario": "Separate compile-time output-type rejection, a runtime bounds failure, and deliberate abstention on missing facts.",
       "steps": [

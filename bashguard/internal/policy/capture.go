@@ -29,17 +29,26 @@ const publicCLITokens = `
 	-c -m -w --bytes --lines --decode -i --ignore-garbage
 `
 
+var publicNames = strings.Fields(publicCLITokens + " curl wget bash")
+
+func publicToken(word string) bool {
+	return slices.Contains(publicNames, word)
+}
+
 var captureTokens = func() map[string]struct{} {
 	tokens := make(map[string]struct{})
-	for _, token := range strings.Fields(publicCLITokens) {
+	for _, token := range publicNames {
 		tokens[token] = struct{}{}
 	}
 	for name := range syntaxTypes() {
 		tokens[strings.TrimPrefix(name, "syntax.")] = struct{}{}
 	}
 	for _, token := range []string{
-		"", "-", "--", "<", ">", ">>", "<<", "<<<", "<>", ">|", "<&", ">&", "|", "|&", "&>", "&>>",
-		"&&", "||", "$(", "`", "unknown", "production", "nonproduction", "granted", "not_granted",
+		"", "-", "--", "<", ">", ">>", "<<", "<<-", "<<<", "<>", ">|", "<&", ">&", "|", "|&", "&>", "&>>",
+		"&&", "||", "$(", "`", "<(", ">(", "unknown", "production", "nonproduction", "granted", "not_granted",
+		"Pipeline", "PipeLink", "Call", "RedirectOnly", "Conditional", "Group", "Function", "If", "While", "Until",
+		"For", "Time", "Coproc", "Word", "Literal", "SingleQuoted", "DoubleQuoted", "CommandSubstitution",
+		"ProcessSubstitution", "ParameterExpansion", "ArithmeticExpansion", "Opaque", "Assignment", "default", "dynamic", "explicit",
 	} {
 		tokens[token] = struct{}{}
 	}

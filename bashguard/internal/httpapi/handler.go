@@ -78,7 +78,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/healthz", "/v1/version":
 		method = http.MethodGet
-	case "/v1/evaluate", "/v1/analyze":
+	case "/v1/evaluate", "/v1/analyze", "/v1/inspect", "/v1/preview":
 		method = http.MethodPost
 	default:
 		h.fail(w, http.StatusNotFound, diagnostic{Code: "not_found", Message: "unknown endpoint"})
@@ -100,11 +100,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, http.StatusServiceUnavailable, diagnostic{Code: "busy", Message: "evaluation capacity reached"})
 		return
 	}
-	if r.URL.Path == "/v1/analyze" {
+	switch r.URL.Path {
+	case "/v1/analyze":
 		h.analyze(w, r)
-		return
+	case "/v1/inspect":
+		h.inspect(w, r)
+	case "/v1/preview":
+		h.preview(w, r)
+	default:
+		h.evaluate(w, r)
 	}
-	h.evaluate(w, r)
 }
 
 func (h *handler) analyze(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +236,7 @@ func (h *handler) fail(w http.ResponseWriter, status int, issue diagnostic) {
 	writeJSON(w, status, failure{identity: identity{RuntimeVersion: h.version}, Error: issue})
 }
 
-func writeJSON[T identity | failure | evaluation | analysisResponse](w http.ResponseWriter, status int, value T) {
+func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(value); err != nil {

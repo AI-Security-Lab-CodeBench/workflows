@@ -1,0 +1,70 @@
+package policy
+
+import (
+	"codebench/bashguard/internal/analyze"
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/common/types/ref"
+)
+
+const logicalNodeType = "analyze.LogicalNode"
+const logicalTreeType = "analyze.LogicalTree"
+
+type logicalProvider struct{ types.Provider }
+
+func logicalAPI(env *cel.Env) (*cel.Env, error) {
+	node := cel.ObjectType(logicalNodeType)
+	return env.Extend(
+		cel.CustomTypeProvider(logicalProvider{env.CELTypeProvider()}),
+		cel.Function("descendants", cel.MemberOverload("logical_descendants", []*cel.Type{node, cel.IntType},
+			cel.ListType(node), cel.BinaryBinding(func(value, depth ref.Val) ref.Val {
+				n := value.Value().(*analyze.LogicalNode)
+				limit := int64(depth.(types.Int))
+				if limit < 1 || limit > 8 {
+					return types.NewErr("descendant depth must be 1..8")
+				}
+				children, complete := n.Descendants(limit)
+				if !complete {
+					return types.NewUnknown(0, nil)
+				}
+				return env.CELTypeAdapter().NativeToValue(children)
+			}))),
+	)
+}
+
+func (p logicalProvider) NewValue(name string, fields map[string]ref.Val) ref.Val {
+	if name == logicalNodeType || name == logicalTreeType {
+		return types.NewErr("logical shell tree values are read-only")
+	}
+	return p.Provider.NewValue(name, fields)
+}
+
+func (p logicalProvider) FindStructFieldType(name, field string) (*types.FieldType, bool) {
+	base, ok := p.Provider.FindStructFieldType(name, field)
+	if !ok || (name != logicalNodeType && name != logicalTreeType) {
+		return base, ok
+	}
+	out := *base
+	out.GetFrom = func(value any) (any, error) {
+		result, err := base.GetFrom(value)
+		if err != nil {
+			return result, err
+		}
+		switch n := value.(type) {
+		case *analyze.LogicalNode:
+			if !n.FieldKnown(field) {
+				n.Observe(field, nil)
+				return types.NewUnknown(0, nil), nil
+			}
+			n.Observe(field, result)
+		case *analyze.LogicalTree:
+			n.ObserveField(field, result)
+		}
+		return result, nil
+	}
+	return &out, true
+}
+
+func logicalTree(doc analyze.Document) *analyze.LogicalTree {
+	return analyze.BuildLogical(doc, publicToken)
+}

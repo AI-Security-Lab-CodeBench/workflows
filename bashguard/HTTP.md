@@ -20,6 +20,23 @@ on the internal `backend` network. It has no published port or credentials.
   invocation was not established. This endpoint is private: call words
   include raw values for local role projection and counterfactual construction.
   Do not forward its unprojected response to a model, provider or log.
+- `POST /v1/inspect` takes `required_runtime_version`, one evaluation `row`,
+  and an optional `path` (default `tree`). It returns the row ID and an
+  `inspection` with schema version, node kind, CEL type and named fields.
+  Child lists show their full count and paths for their first eight entries.
+  Follow a named path or index another child directly. An empty observed
+  list has count zero; unavailable fields and absent optional nodes are `null`.
+- `POST /v1/preview` takes `required_runtime_version`, `when`, and up to four
+  evaluation `rows`. It compiles one capture-guarded AST CEL predicate. It
+  returns ordered per-row results (`match`, `no_match`, or `insufficient`),
+  or row errors, plus `same_logical_tree` for a pair with identical logical
+  observations. Field reads use inspectable paths; clauses include source
+  positions and observed states (`true`, `false`, `unknown`, `not_evaluated`).
+  For repeated expressions the clause state is the last recorded value.
+  Reads are capped and marked when incomplete. Clause traces are optional;
+  the cost-limited native evaluation supplies the decision even if tracing
+  times out. A match here is not a policy decision. Pass only the worker's
+  validated masked Bash or validated synthetic fixtures to these routes.
 - `POST /v1/evaluate` takes one UTF-8 JSON document:
   `{"required_runtime_version":"sha256:…","bundle":{…},"rows":[{"id":"row-1","command":"pwd -P","context":{"environment":"unknown","approval":"unknown"}}]}`.
   The bundle is the native version-1 bundle object, not a string, file path, or
@@ -52,6 +69,25 @@ unique nonblank row IDs of at most 256 bytes, and nonblank commands of at most
 64 KiB. There are at most four active evaluation requests, a 30-second
 compile/evaluation budget checked between rows, and a one-second evaluation
 context per row. The parser and CEL engine also enforce their native limits.
+
+### Logical tree in native CEL
+
+`tree.Statements` and `tree.TopLevelPipelines` select top-level statements.
+`Stages` and `Links` are ordered; links retain `|` versus `|&`. `LastStage`
+selects the last immediate stage. `BodyCalls` selects immediate call statements
+in a `Body`; neither alias searches descendants. `Redirects` are ordered on
+their owning statement. `DefaultStdinRead` means a `<` redirect with an
+omitted descriptor. `Args` exclude the program; `Parts` preserve shell quoting
+and expansions; substitutions expose their own `Body`. `PublicFlag` is a
+recognized literal spelling, not proof it functions as an option at that
+position. Native AST bindings and the direct `pipeline` helper still work.
+
+Use named edges to enter a group, subshell or substitution. When depth is
+uncertain, `node.descendants(depth)` visits only owned edges with depth 1–8.
+It does not descend into a nested subshell, function, substitution or
+coprocess. An opaque or over-budget traversal yields unknown. Unknown
+predicates abstain with `insufficient_tree_evidence`, distinct from a clean
+fixture near miss. The tree describes syntax, not execution or dataflow.
 
 ### Bundle identity and client serialization
 
@@ -109,7 +145,8 @@ and checked CEL literal gate. Build and publish the new immutable image using
 the above procedure.
 Pair the image with the new `runtime_version` and the SHA-256 of the exact
 `business-configs/bashguard/guide.json` bytes in the rule registration. Confirm
-`/v1/version` and `/v1/analyze` against the pinned image before enabling capture.
+`/v1/version`, `/v1/analyze`, `/v1/inspect`, and `/v1/preview` against the pinned
+image before enabling capture.
 Old attempts do not resume under the new runtime, guide, or masked batch
 descriptor; keep old images for reproducing old evidence rather than overriding
 the pins.

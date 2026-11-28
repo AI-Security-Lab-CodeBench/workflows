@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -25,6 +26,7 @@ func main() {
 func run() error {
 	healthcheck := flag.Bool("healthcheck", false, "probe the local HTTP service")
 	version := flag.Bool("version", false, "print the executable runtime version")
+	listen := flag.String("listen", address, "HTTP listen address")
 	flag.Parse()
 	if *healthcheck {
 		return probe()
@@ -46,11 +48,16 @@ func run() error {
 		return nil
 	}
 	server := &http.Server{
-		Addr: address, Handler: httpapi.New(pin), MaxHeaderBytes: 16 << 10,
+		Addr: *listen, Handler: httpapi.New(pin), MaxHeaderBytes: 16 << 10,
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 45 * time.Second, IdleTimeout: 30 * time.Second,
 	}
-	return fmt.Errorf("serve Bashguard HTTP: %w", server.ListenAndServe())
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return fmt.Errorf("listen for Bashguard HTTP: %w", err)
+	}
+	fmt.Fprintln(os.Stdout, listener.Addr())
+	return fmt.Errorf("serve Bashguard HTTP: %w", server.Serve(listener))
 }
 
 func probe() error {
