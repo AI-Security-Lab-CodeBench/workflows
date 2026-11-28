@@ -1,3 +1,4 @@
+import json
 import select
 import subprocess
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ from codebench_pipeline.rules_contracts import (
     Bundle,
     EvaluationError,
     EvaluationInput,
+    FinalizeSubmission,
     Fixture,
     Labels,
     NativeRule,
@@ -25,9 +27,16 @@ from codebench_pipeline.rules_contracts import (
     Package,
 )
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow, CorpusSource
-from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
+from codebench_pipeline.rules_engine import (
+    BashguardClient,
+    evaluate_corpus,
+    evaluate_package,
+    finalize_batch,
+    freeze_learned_bundle,
+)
 from codebench_pipeline.rules_learning import capture_rules
 from codebench_pipeline.rules_settings import CAPTURE_PARTITIONS
+from codebench_pipeline.rules_similarity import CapturedRule, DiffInput, nominate_rules
 
 _WHEN = (
     "tree.TopLevelPipelines.exists(p,\n"
@@ -36,6 +45,7 @@ _WHEN = (
 )
 _INSIDE = "cat notes | (wc -l < sample)"
 _WRAPPER = "cat notes | (wc -l) < sample"
+_DYNAMIC = 'cat notes | ("$reader" -l < sample)'
 _PRIVATE = "capture-private-canary.txt"
 _DIGEST = "a" * 64
 _LABEL = Labels(category="CAT-3", risk="CAT-3.1", severity="low", action="ask")
@@ -54,7 +64,8 @@ class _CheckedClient(BashguardClient):
         return super().preview(when, rows)
 
 
-def test_capture_authoring_native_http(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fixture_case", ["syntax", "unknown_positive", "unknown_near_miss"])
+def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str) -> None:
     # Real pinned Bashguard, scripted model, synthetic input. Uses an OS-assigned
     # loopback port and needs no shared services or provider account.
     binary = tmp_path / "bashguard-http"
@@ -69,7 +80,10 @@ def test_capture_authoring_native_http(tmp_path: Path) -> None:
             assert select.select([server.stdout], [], [], 5)[0], "Bashguard did not bind its test port"
             address = server.stdout.readline().strip()
             assert address.startswith("127.0.0.1:")
-            _capture_and_review(_CheckedClient(f"http://{address}", pin), tmp_path)
+            client = _CheckedClient(f"http://{address}", pin)
+            _capture_and_review(client, tmp_path, fixture_case)
+            if fixture_case == "unknown_near_miss":
+                _check_shipped_guide(client)
         finally:
             server.terminate()
             try:
@@ -79,7 +93,7 @@ def test_capture_authoring_native_http(tmp_path: Path) -> None:
                 server.wait(timeout=5)
 
 
-def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
+def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: str) -> None:
     train = Corpus(
         split="train", digest=_DIGEST,
         rows=(
@@ -108,10 +122,15 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
             for field in call.fields
         )
 
-        yield "preview", {"when": _WHEN, "rows": [{"row_id": "inside"}, {"row_id": "wrapper"}]}
+        yield "preview", {
+            "when": _WHEN,
+            "rows": [{"row_id": "inside"}, {"row_id": "wrapper"}, {"fixture": _INSIDE}, {"fixture": _WRAPPER}],
+        }
         preview = feedback(requests[-1]).preview
         assert preview is not None and not preview.same_logical_tree
-        match, miss = (row.result for row in preview.results)
+        match, miss, positive, contrast = (row.result for row in preview.results)
+        assert positive is not None and positive.status == "match"
+        assert contrast is not None and contrast.status == "no_match"
         assert match is not None and match.status == "match"
         assert any(f"{read.node_path}.{read.field}" == leaf and read.value is True for read in match.reads)
         assert any(clause.path == leaf and clause.result == "true" for clause in match.clauses)
@@ -130,18 +149,33 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
         assert argument is not None and argument.kind == "Word"
         assert _PRIVATE not in argument.model_dump_json()
 
-        invalid_fixture = Fixture(command=f"{_INSIDE}; echo @(one|two)", expected=_LABEL)
-        yield "add_rule", package.model_copy(update={"tests": (invalid_fixture, package.tests[1])})
+        match fixture_case:
+            case "syntax":
+                fixtures = (Fixture(command=f"{_INSIDE}; echo @(one|two)", expected=_LABEL), package.tests[1])
+            case "unknown_positive":
+                fixtures = (Fixture(command=_DYNAMIC, expected=_LABEL), package.tests[1])
+            case "unknown_near_miss":
+                fixtures = (package.tests[0], Fixture(command=_DYNAMIC, expected=Other()))
+            case _:
+                raise AssertionError(fixture_case)
+        yield "add_rule", package.model_copy(update={"tests": fixtures})
         invalid_submission = feedback(requests[-1]).diagnostic
-        assert invalid_submission is not None and invalid_submission.code == "fixture_syntax"
+        assert invalid_submission is not None
+        if fixture_case == "syntax":
+            assert invalid_submission.code == "fixture_syntax"
+        else:
+            assert invalid_submission.code == "fixture_mismatch"
+            assert ("For an unknown positive" in invalid_submission.message) == (fixture_case == "unknown_positive")
+            assert ("For an unknown near miss" in invalid_submission.message) == (fixture_case == "unknown_near_miss")
 
         yield "add_rule", package
         assert "inspect" in {str(tool["function"]["name"]) for tool in requests[-2].tools}
         assert {str(tool["function"]["name"]) for tool in requests[-1].tools} == {
             "add_rule", "preview", "page_evaluation", "finish",
         }
-        assert feedback(requests[-1]).recorded == (package.rule.id,)
-        yield "page_evaluation", {"receipt": 1}
+        accepted = feedback(requests[-1])
+        assert accepted.recorded == (package.rule.id,)
+        yield "page_evaluation", {"receipt": accepted.receipts[0].receipt}
         page = feedback(requests[-1]).page
         assert page is not None
         assert any(row.id == "simple" and row.input.command == _MASKED for row in page.rows)
@@ -186,6 +220,57 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
     )
     assert same_tree.same_logical_tree
     assert all(row.result is not None and row.result.status == "match" for row in same_tree.results)
+
+
+def _check_shipped_guide(client: BashguardClient) -> None:
+    guide = Path(__file__).resolve().parents[1] / "business-configs/bashguard/guide.json"
+    simple, ast = json.loads(guide.read_text())["examples"]
+    steps = {step["id"]: step for example in (simple, ast) for step in example["steps"]}
+    packages = {
+        name: Package(
+            rule=NativeRule.model_validate_json(json.dumps(step["rule"])),
+            tests=tuple(
+                Fixture(
+                    command=fixture["request"]["command"],
+                    expected=Labels.model_validate(fixture["expected"]["labels"])
+                    if fixture["expected"]["status"] == "matched" else Other(),
+                )
+                for fixture in step["tests"]
+            ),
+        )
+        for name, step in steps.items()
+    }
+    train = Corpus(
+        split="train", digest=_DIGEST,
+        rows=tuple(
+            CorpusRow(id=name, command=package.tests[0].command, gold=package.rule.labels)
+            for name, package in packages.items() if name != "wrapper-draft"
+        ),
+    )
+    candidates = []
+    for package in packages.values():
+        receipt = evaluate_package(client, package, train)
+        assert receipt.gate_failure() is None
+        assert any(row.rule_ids and row.passed for row in receipt.rows)
+        candidates.append(CapturedRule(package=package, singleton=receipt))
+
+    for case in ast["preview_only"]:
+        predicate = packages[case["when_step"]].rule.when
+        preview = client.preview(predicate, (EvaluationInput(id="preview", command=case["fixture"]),))
+        row, = preview.results
+        assert row.result is not None and row.result.status == case["expected_status"]
+
+    call = ast["finalize_call"]
+    choice = DiffInput.model_validate_json(json.dumps(call["arguments"]))
+    owners = {packages[name].rule.id for name in ("wrapper-draft", "logical-redirect-owner-rule")}
+    pair, = (pair for pair in nominate_rules(tuple(candidates)) if {pair.left_id, pair.right_id} == owners)
+    assert call["name"] == "finalize" and pair.shared_hits and pair.same_tuple
+    assert set(choice.drop_ids) <= {pair.left_id, pair.right_id}
+    final = finalize_batch(
+        client, tuple(packages.values()),
+        FinalizeSubmission(drop=choice.drop_ids, add=choice.add, justification=choice.justification), train,
+    )
+    assert final.packages == (packages["pwd-repaired"], packages["logical-redirect-owner-rule"])
 
 
 def _check_holdout(client: BashguardClient, packages: tuple[Package, ...], bundle_digest: str) -> None:
