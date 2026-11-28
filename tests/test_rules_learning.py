@@ -6,6 +6,7 @@ from email.message import Message
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from shlex import quote
 from urllib.error import HTTPError
 
 import pytest
@@ -83,6 +84,46 @@ def test_mask_preserves_word_syntax_and_repeated_filenames() -> None:
     assert masked.row.masked_command == (
         "cat -n -- './__codebench_file_1__' ./__codebench_file_2__ __codebench_file_2__ /dev/null '-literal' \n"
     )
+
+
+@pytest.mark.parametrize("broken_mask", ["printf '%s' 'unclosed", "cat <<END\nunterminated\n"])
+def test_capture_rejects_invalid_mask_before_calling_model(
+    broken_mask: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("codebench_pipeline.rules_capture_facts._mask_command", lambda *_: broken_mask)
+    requests: list[_Request] = []
+
+    with pytest.raises(EvaluationError) as failure:
+        capture_rules(_agent(iter(()), requests), _train("pwd -P"), _client([]))
+
+    assert failure.value.diagnostic.code == "masked_command_syntax"
+    assert broken_mask not in failure.value.diagnostic.message
+    assert not requests
+
+
+def test_mask_syntax_check_does_not_execute_command_or_startup_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command_marker, startup_marker = (tmp_path / name for name in ("command-ran", "startup-ran"))
+    startup = tmp_path / "startup.sh"
+    startup.write_text(f": > {quote(str(startup_marker))}\n")
+    monkeypatch.setenv("BASH_ENV", str(startup))
+    command = f": > {quote(str(command_marker))}"
+    projection = project_row("train:0", command, _GOLD, _simple_analysis("train:0", command))
+
+    assert projection.row.masked_command == command
+    assert not command_marker.exists()
+    assert not startup_marker.exists()
+
+
+def test_capture_requires_bash_before_calling_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("codebench_pipeline.rules_capture_facts.which", lambda _: None)
+    requests: list[_Request] = []
+
+    with pytest.raises(EvaluationError, match="mask_syntax_unavailable"):
+        capture_rules(_agent(iter(()), requests), _train("pwd -P"), _client([]))
+
+    assert not requests
 
 
 def test_capture_rejects_literal_filename_overfit_and_keeps_structural_rule() -> None:

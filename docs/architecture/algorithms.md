@@ -12,10 +12,14 @@ parser-identified comments and confirmed ordinary filename basenames in
 understood, literal simple invocations are removed or replaced. Numbered
 placeholders preserve quoting, a leading `./`, and repeated filename identity.
 Absolute paths, dotfiles, other directory paths, AWK operands and compound
-commands are kept. If parsing fails, an empty command gives the model no
-evidence. The prompt explains the placeholders and directs the model to use the
-text as inert evidence, never to execute it or match the placeholders. The model
-compares these rows and reviewed labels,
+commands are kept. If Bashguard cannot parse an original row, an empty command
+gives the model no evidence. After masking, every model-bound train command
+must pass `bash --noprofile --norc -n` with no syntax diagnostics. The worker
+checks via standard input without executing commands or loading shell startup
+files. A syntax diagnostic, timeout or missing checker stops the stage before
+it sends any train commands to the model. The prompt explains the placeholders
+and directs the model to use the text as inert evidence, never to execute it or
+match the placeholders. The model compares these rows and reviewed labels,
 then submits its own predicate and synthetic fixtures as one `add_rule`
 package when the evidence supports it. Capture supplies no prewritten packages
 for the batch and can finish with uncovered rows. A learned allow must have a

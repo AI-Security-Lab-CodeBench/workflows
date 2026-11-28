@@ -109,6 +109,7 @@ class _Train:
     corpus: Corpus
     client: BashguardClient
     analyses: dict[str, AnalysisRow] = field(default_factory=dict, init=False)
+    _facts: dict[str, CaptureFacts] = field(default_factory=dict, init=False)
 
     def prepare(self, package: Package) -> Package:
         rule = package.rule
@@ -152,8 +153,12 @@ class _Train:
         return self.analyses
 
     def facts(self) -> dict[str, CaptureFacts]:
-        analyses = self.analyze()
-        return {row.id: project_row(row.id, row.command, row.gold, analyses[row.id]) for row in self.corpus.rows}
+        if not self._facts:
+            analyses = self.analyze()
+            self._facts = {
+                row.id: project_row(row.id, row.command, row.gold, analyses[row.id]) for row in self.corpus.rows
+            }
+        return self._facts
 
 
 def _capture_failure(receipt: EvaluationReceipt) -> str | None:
