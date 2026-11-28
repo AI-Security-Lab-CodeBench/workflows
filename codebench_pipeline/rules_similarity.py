@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 from pydantic import Field
 
 from codebench_pipeline.models import Digest
+from codebench_pipeline.rules_authoring import PreviewRow
 from codebench_pipeline.rules_capture_facts import CaptureFacts, CaptureRow
 from codebench_pipeline.rules_capture_grounding import CaptureDocumentationEvidence
 from codebench_pipeline.rules_contracts import (
@@ -180,6 +181,7 @@ def capture_batches(
 class CapturedRule(ConfigArtifact):
     package: Package
     singleton: EvaluationReceipt
+    review: tuple[PreviewRow, ...] = Field(default=(), exclude_if=lambda review: not review)
 
 
 class CaptureDecision(ConfigArtifact):

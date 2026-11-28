@@ -15,12 +15,14 @@ import (
 
 	"codebench/bashguard/internal/analyze"
 	"github.com/google/cel-go/cel"
+	celast "github.com/google/cel-go/common/ast"
 	"github.com/google/cel-go/ext"
 )
 
 type compiledRule struct {
-	rule    Rule
-	program cel.Program
+	rule     Rule
+	program  cel.Program
+	usesTree bool
 }
 
 type Engine struct {
@@ -61,31 +63,9 @@ func Compile(data []byte) (*Engine, error) {
 	if bundle.Version != 1 || len(bundle.Rules) == 0 || len(bundle.Rules) > 128 {
 		return nil, fmt.Errorf("%w: version must be 1 with 1..128 rules", ErrRules)
 	}
-	env, err := cel.NewEnv(
-		cel.ParserExpressionSizeLimit(8192),
-		cel.ParserRecursionLimit(64),
-		ext.Bindings(),
-		ext.NativeTypes(
-			reflect.TypeOf(analyze.Node{}), reflect.TypeOf(analyze.Call{}),
-			reflect.TypeOf(analyze.PipelineFacts{}), reflect.TypeOf(Context{}),
-		),
-		nativeAST,
-		astNavigationFunctions,
-		cel.Variable("ast", cel.ObjectType("syntax.File")),
-		cel.Variable("ast_nodes", cel.ListType(cel.DynType)),
-		cel.Variable("source", cel.StringType),
-		cel.Variable("calls", cel.ListType(cel.ObjectType("analyze.Call"))),
-		cel.Variable("argv", cel.ListType(cel.StringType)),
-		cel.Variable("nodes", cel.ListType(cel.ObjectType("analyze.Node"))),
-		cel.Variable("pipeline", cel.ObjectType("analyze.PipelineFacts")),
-		cel.Variable("context", cel.ObjectType("policy.Context")),
-	)
+	env, err := predicateEnv()
 	if err != nil {
-		return nil, fmt.Errorf("%w: environment: %v", ErrRules, err)
-	}
-	env, err = env.Extend(astFunctions()...)
-	if err != nil {
-		return nil, fmt.Errorf("%w: AST functions: %v", ErrRules, err)
+		return nil, err
 	}
 	digest := sha256.Sum256(data)
 	engine := &Engine{hash: hex.EncodeToString(digest[:])}
@@ -95,25 +75,79 @@ func Compile(data []byte) (*Engine, error) {
 			return nil, err
 		}
 		seen[rule.ID] = true
-		ast, issues := env.Compile(rule.When)
-		if issues.Err() != nil {
-			return nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: issues.Err().Error()}
-		}
-		if !ast.OutputType().IsExactType(cel.BoolType) {
-			return nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: "must return bool"}
-		}
-		if rule.CaptureGuarded {
-			if err := validateCaptureExpression(rule, ast); err != nil {
-				return nil, err
-			}
-		}
-		program, err := env.Program(ast, cel.CostLimit(10000), cel.InterruptCheckFrequency(32))
+		compiled, _, err := compilePredicate(env, rule)
 		if err != nil {
-			return nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: err.Error()}
+			return nil, err
 		}
-		engine.rules = append(engine.rules, compiledRule{rule, program})
+		engine.rules = append(engine.rules, compiled)
 	}
 	return engine, nil
+}
+
+func predicateEnv() (*cel.Env, error) {
+	env, err := cel.NewEnv(
+		cel.ParserExpressionSizeLimit(8192),
+		cel.ParserRecursionLimit(64),
+		ext.Bindings(),
+		ext.NativeTypes(
+			reflect.TypeOf(analyze.Node{}), reflect.TypeOf(analyze.Call{}),
+			reflect.TypeOf(analyze.PipelineFacts{}), reflect.TypeOf(Context{}),
+			reflect.TypeOf(analyze.LogicalTree{}), reflect.TypeOf(analyze.LogicalNode{}),
+		),
+		nativeAST,
+		logicalAPI,
+		astNavigationFunctions,
+		cel.Variable("ast", cel.ObjectType("syntax.File")),
+		cel.Variable("ast_nodes", cel.ListType(cel.DynType)),
+		cel.Variable("source", cel.StringType),
+		cel.Variable("calls", cel.ListType(cel.ObjectType("analyze.Call"))),
+		cel.Variable("argv", cel.ListType(cel.StringType)),
+		cel.Variable("nodes", cel.ListType(cel.ObjectType("analyze.Node"))),
+		cel.Variable("pipeline", cel.ObjectType("analyze.PipelineFacts")),
+		cel.Variable("tree", cel.ObjectType(logicalTreeType)),
+		cel.Variable("context", cel.ObjectType("policy.Context")),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: environment: %v", ErrRules, err)
+	}
+	env, err = env.Extend(astFunctions()...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: AST functions: %v", ErrRules, err)
+	}
+	return env, nil
+}
+
+func compilePredicate(env *cel.Env, rule Rule) (compiledRule, *cel.Ast, error) {
+	result := compiledRule{rule: rule}
+	checked, issues := env.Compile(rule.When)
+	if issues.Err() != nil {
+		return result, nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: issues.Err().Error()}
+	}
+	if !checked.OutputType().IsExactType(cel.BoolType) {
+		return result, nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: "must return bool"}
+	}
+	if rule.CaptureGuarded {
+		if err := validateCaptureExpression(rule, checked); err != nil {
+			return result, nil, err
+		}
+	}
+	celast.PreOrderVisit(checked.NativeRep().Expr(), celast.NewExprVisitor(func(expr celast.Expr) {
+		if expr.Kind() == celast.IdentKind && expr.AsIdent() == "tree" {
+			result.usesTree = true
+		}
+	}))
+	program, err := predicateProgram(env, checked)
+	if err != nil {
+		return result, nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: err.Error()}
+	}
+	result.program = program
+	return result, checked, nil
+}
+
+func predicateProgram(env *cel.Env, checked *cel.Ast, options ...cel.ProgramOption) (cel.Program, error) {
+	return env.Program(checked, append([]cel.ProgramOption{
+		cel.CostLimit(10000), cel.InterruptCheckFrequency(32),
+	}, options...)...)
 }
 
 var (

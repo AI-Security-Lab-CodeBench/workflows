@@ -8,6 +8,7 @@ from typing import Final, TypeVar
 import httpx2
 from pydantic import ValidationError
 
+from codebench_pipeline.rules_authoring import Inspection, InspectionResponse, PredicatePreview
 from codebench_pipeline.rules_capture_facts import AnalysisBatch, AnalysisRow, filename_probes
 from codebench_pipeline.rules_contracts import (
     Bundle,
@@ -126,6 +127,29 @@ class BashguardClient:
                     raise EvaluationError(Diagnostic(code="response_rows", message="Analyzer returned wrong row IDs"))
                 results.extend(batch.results)
         return tuple(results)
+
+    def inspect(self, row: EvaluationInput, path: str) -> Inspection:
+        body = json.dumps({
+            "required_runtime_version": self.runtime_version, "row": row.model_dump(mode="json"), "path": path,
+        }).encode()
+        with self._client() as client:
+            response = self._post(client, "/v1/inspect", body, InspectionResponse)
+        self._require_pin(response.runtime_version)
+        if response.id != row.id or response.inspection.path != (path or "tree"):
+            raise EvaluationError(Diagnostic(code="response_rows", message="Inspector returned the wrong row or path"))
+        return response.inspection
+
+    def preview(self, when: str, rows: tuple[EvaluationInput, ...]) -> PredicatePreview:
+        body = json.dumps({
+            "required_runtime_version": self.runtime_version, "when": when,
+            "rows": [row.model_dump(mode="json") for row in rows],
+        }).encode()
+        with self._client() as client:
+            response = self._post(client, "/v1/preview", body, PredicatePreview)
+        self._require_pin(response.runtime_version)
+        if tuple(row.id for row in response.results) != tuple(row.id for row in rows):
+            raise EvaluationError(Diagnostic(code="response_rows", message="Preview returned the wrong row IDs"))
+        return response
 
     def _client(self) -> httpx2.Client:
         transport = self.transport or httpx2.HTTPTransport(

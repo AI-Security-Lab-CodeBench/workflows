@@ -16,11 +16,13 @@ from codebench_pipeline.rules_agents import (
     TerminalRecovery,
     TrainEvidence,
 )
+from codebench_pipeline.rules_authoring import AuthoringRow, InspectInput, PreviewInput, PreviewRow
 from codebench_pipeline.rules_capture_facts import (
     AnalysisRow,
     CaptureFacts,
     allow_shape,
     project_row,
+    require_bash_syntax,
 )
 from codebench_pipeline.rules_capture_grounding import (
     BatchDocumentation,
@@ -171,6 +173,36 @@ def _capture_failure(receipt: EvaluationReceipt) -> str | None:
     return None if any(row.rule_ids for row in receipt.rows) else "no_train_hits"
 
 
+def _fixture_review(
+    client: BashguardClient, package: Package, receipt: EvaluationReceipt,
+) -> tuple[PreviewRow, ...]:
+    if package.rule.scope != "ast":
+        return ()
+    match = next(row.input for row in receipt.fixtures if row.rule_ids)
+    misses = tuple(row.input for row in receipt.fixtures if not row.rule_ids)[:3]
+    if any(len(row.command.encode()) > 4096 for row in (match, *misses)):
+        return ()
+    try:
+        for row in (match, *misses):
+            require_bash_syntax(row.command, row.id, synthetic=True)
+        match_view, *miss_views = client.preview(package.rule.when, (match, *misses)).results
+    except EvaluationError:
+        # Explanation is optional. Only the independent fixture and train receipt admits a rule.
+        return ()
+    if match_view.result is None or match_view.result.status != "match":
+        return ()
+    matching_reads = {(read.node_path, read.field, read.value) for read in match_view.result.reads}
+    candidates = [
+        (sum((read.node_path, read.field, read.value) in matching_reads for read in view.result.reads), view)
+        for view in miss_views
+        if view.result is not None and view.result.status == "no_match"
+    ]
+    if not candidates:
+        return ()
+    _, miss_view = max(candidates, key=lambda item: item[0])
+    return match_view, miss_view
+
+
 def _closure(batch: CaptureBatch, accepted: tuple[CapturedRule, ...], codes: tuple[str, ...]) -> CaptureClosure:
     covered = {row_id for entry in accepted for hit in entry.singleton.hit_sets for row_id in hit.row_ids}
     abstained = tuple(row.id for row in batch.rows if row.id not in covered)
@@ -262,6 +294,28 @@ def _capture_batch(
     justification: str | None = None
     reason: CaptureRecoveryReason | None = None
 
+    def authoring_row(row: AuthoringRow, index: int) -> EvaluationInput:
+        if row.fixture is not None:
+            key = f"synthetic:{index}"
+            require_bash_syntax(row.fixture, key, synthetic=True)
+            return EvaluationInput(id=key, command=row.fixture)
+        key = row.row_id
+        if key is None or key not in evidence.masked_commands:
+            raise EvaluationError(Diagnostic(code="unknown_train_row", message="Use a known train row ID."))
+        command = evidence.masked_commands[key]
+        if not command.strip():
+            raise EvaluationError(Diagnostic(code="no_tree_evidence", message="This train row has no masked Bash."))
+        return EvaluationInput(id=key, command=command)
+
+    def inspect(arguments: str) -> Feedback:
+        params = InspectInput.model_validate_json(arguments)
+        return Feedback(inspection=train.client.inspect(authoring_row(params.row, 0), params.path))
+
+    def preview(arguments: str) -> Feedback:
+        params = PreviewInput.model_validate_json(arguments)
+        inputs = tuple(authoring_row(row, i) for i, row in enumerate(params.rows))
+        return Feedback(preview=train.client.preview(params.when, inputs))
+
     def add_rule(arguments: str) -> Feedback:
         package = Package.model_validate_json(arguments)
         rule = package.rule
@@ -290,7 +344,9 @@ def _capture_batch(
             require_filename_invariance(train.client, package, receipt, analyses)
         except EvaluationError as exc:
             return Feedback(diagnostic=exc.diagnostic, receipts=(view,), next_rule_id=expected_id)
-        accepted.append(CapturedRule(package=package, singleton=receipt))
+        accepted.append(CapturedRule(
+            package=package, singleton=receipt, review=_fixture_review(train.client, package, receipt),
+        ))
         return Feedback(
             recorded=(rule.id,), receipts=(view,), next_rule_id=f"{batch.id}-{len(accepted) + 1:02d}",
             trace_status="produced",
@@ -348,6 +404,9 @@ def _capture_batch(
     run = Conversation(
         prompt=SAFETY_PROMPT + " " + _MASKED_COMMAND_GUIDE
         + "Capture narrowly supported rules for this category using masked_command. "
+        "Use inspect with a train row ID or inert synthetic fixture to discover named tree fields. "
+        "Use preview with just a guarded CEL predicate and up to four rows to compare what it reads. "
+        "Preview runs on masked train Bash; only add_rule checks the original pinned train rows. "
         "Use structural controls and documented selectors. Do not match raw source or incidental sample values. "
         "Compare nearby forms and their reviewed labels; abstain when the matching label cannot be proved. "
         "Where the evidence supports an exact label tuple, author a narrow predicate and synthetic fixtures "
@@ -369,6 +428,10 @@ def _capture_batch(
         acknowledgement=closure,
         recovery=recover,
         tools=(
+            AgentTool("inspect", "Inspect a masked train row or synthetic fixture at a named tree path.",
+                      InspectInput, inspect),
+            AgentTool("preview", "Try a guarded AST CEL predicate on masked train rows or synthetic fixtures.",
+                      PreviewInput, preview),
             AgentTool("add_rule", "Evaluate a package and record it only if it passes.", Package, add_rule),
             AgentTool("page_evaluation", "Read a train-only page using a number returned in receipts[].receipt.",
                       PageInput, evidence.page, available=lambda: bool(evidence.receipts)),

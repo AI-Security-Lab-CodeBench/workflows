@@ -319,7 +319,7 @@ def _mask_command(command: str, document: NativeAnalysis) -> str:
     return _rewrite(source, edits)
 
 
-def _require_bash_syntax(masked_command: str, row_id: str) -> None:
+def require_bash_syntax(command: str, row_id: str, *, synthetic: bool = False) -> None:
     unavailable = Diagnostic(
         code="mask_syntax_unavailable", message="Could not complete the required Bash syntax check.",
     )
@@ -329,7 +329,7 @@ def _require_bash_syntax(masked_command: str, row_id: str) -> None:
     try:
         result = run(
             (bash, "--noprofile", "--norc", "-n"),
-            input=masked_command.encode(), stdout=DEVNULL, stderr=PIPE, env={"LC_ALL": "C"},
+            input=command.encode(), stdout=DEVNULL, stderr=PIPE, env={"LC_ALL": "C"},
             check=False, timeout=5,
         )
     except (OSError, TimeoutExpired):
@@ -337,6 +337,10 @@ def _require_bash_syntax(masked_command: str, row_id: str) -> None:
     # An unfinished here-document can produce a diagnostic with a zero status.
     # Do not forward stderr: Bash diagnostics can quote the command.
     if result.returncode != 0 or result.stderr:
+        if synthetic:
+            raise EvaluationError(Diagnostic(
+                code="fixture_syntax", message="Synthetic fixture failed Bash syntax validation.",
+            ))
         raise EvaluationError(Diagnostic(
             code="masked_command_syntax", message=f"Masked train row {row_id} failed Bash syntax validation.",
         ))
@@ -345,7 +349,7 @@ def _require_bash_syntax(masked_command: str, row_id: str) -> None:
 def project_row(row_id: str, command: str, gold: Gold, analysis: AnalysisRow) -> CaptureFacts:
     document = analysis.analysis
     masked = _mask_command(command, document) if document is not None else ""
-    _require_bash_syntax(masked, row_id)
+    require_bash_syntax(masked, row_id)
     row = CaptureRow(id=row_id, gold=gold, masked_command=masked)
     if document is None:
         return CaptureFacts(row=row)

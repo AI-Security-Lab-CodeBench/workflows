@@ -310,7 +310,9 @@ def test_capture_records_the_package_authored_by_the_model_from_masked_evidence(
         }
         assert "candidates" not in batch and batch["next_rule_id"] == authored.rule.id
         functions = [tool["function"] for tool in requests[-1].tools]
-        assert {function["name"] for function in functions if isinstance(function, dict)} == {"add_rule", "finish"}
+        assert {function["name"] for function in functions if isinstance(function, dict)} == {
+            "add_rule", "finish", "inspect", "preview",
+        }
         yield "add_rule", authored.model_copy(update={"tests": (
             authored.tests[0], authored.tests[1].model_copy(update={"expected": Other()}),
         )})

@@ -32,6 +32,8 @@ replay() {
         def require($condition; $message): if $condition then . else error($stage + ": " + $message) end;
         def clean_negative: .status == "abstain" and .reasons[0] == "no_proven_rule"
             and .rule_ids == [] and (has("labels") | not);
+        def insufficient: .status == "abstain" and .reasons[0] == "insufficient_tree_evidence"
+            and .rule_ids == [] and (has("labels") | not);
         def projection: {status,basis,rule_ids,reasons} + (if has("labels") then {labels} else {} end);
         $step[0] as $step
         | $step.expected_tool_response as $tool
@@ -43,8 +45,8 @@ replay() {
             "missing, extra or duplicate JSONL records: \($rows | map(.id))")
         | require(all($tool.mismatches | keys[]; . as $id | $tests[$id] and $tests[$id].expected != $tool.mismatches[$id]);
             "a declared mismatch does not distinguish desired and observed")
-        | require(all($step.tests[]; .expected | .status == "matched" or clean_negative);
-            "fixture targets must be a match or a clean negative")
+        | require(all($step.tests[]; .expected | .status == "matched" or clean_negative or insufficient);
+            "guide targets must be a match, clean negative or explicit insufficient evidence")
         | [
             $step.tests[] as $test
             | $by_id[$test.request.id] as $row
@@ -64,7 +66,8 @@ replay() {
           ] as $actuals
         | {stage:$stage, kind:$tool.kind, exit_code:$exit_code, requests:($rows | length),
            matches:([$actuals[] | select(.status == "matched")] | length),
-           clean_negatives:([$actuals[] | select(clean_negative)] | length),
+            clean_negatives:([$actuals[] | select(clean_negative)] | length),
+            insufficient:([$actuals[] | select(insufficient)] | length),
            runtime_errors:([$actuals[] | select(any(.reasons[]; startswith("rule_evaluation_error:")))] | length),
            observed_mismatches:($tool.mismatches | length), bundle_sha256:$digest}
         | if $stderr == "" then . else . + {stderr:$stderr} end

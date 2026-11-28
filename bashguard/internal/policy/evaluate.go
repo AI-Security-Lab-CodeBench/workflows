@@ -36,14 +36,10 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 		result.Reasons = []string{"parse_error"}
 		return result, err
 	}
-	argv := []string{}
-	if document.Eligible {
-		for _, word := range document.Calls[0].Words {
-			argv = append(argv, word.Value)
-		}
-	}
-	navigation := newASTNavigation(document)
+	input := activation(document, facts)
+	argv := input["argv"].([]string)
 	var matches []Rule
+	var incomplete []Labels
 	for _, compiled := range e.rules {
 		if compiled.rule.Scope != "ast" && !document.Eligible {
 			continue
@@ -56,17 +52,14 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 			result.Reasons = []string{"canceled"}
 			return result, nil
 		}
-		value, _, err := compiled.program.ContextEval(ctx, map[string]any{
-			navigationVariable: navigation,
-			"ast":              document.Tree,
-			"source":           source,
-			"calls":            document.Calls,
-			"ast_nodes":        document.ASTNodes,
-			"argv":             argv,
-			"nodes":            document.Nodes,
-			"pipeline":         document.Pipeline,
-			"context":          facts,
-		})
+		if compiled.usesTree && input["tree"] == nil {
+			input["tree"] = logicalTree(document)
+		}
+		value, _, err := compiled.program.ContextEval(ctx, input)
+		if err == nil && compiled.usesTree && types.IsUnknown(value) {
+			incomplete = append(incomplete, compiled.rule.Labels)
+			continue
+		}
 		if err != nil || types.IsError(value) || types.IsUnknown(value) {
 			result.Reasons = []string{"rule_evaluation_error:" + compiled.rule.ID}
 			message := fmt.Sprint(value)
@@ -83,6 +76,9 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 	}
 	if len(matches) == 0 {
 		result.Reasons = []string{"no_proven_rule"}
+		if len(incomplete) > 0 {
+			result.Reasons[0] = "insufficient_tree_evidence"
+		}
 		if !document.Eligible {
 			result.Reasons = append(result.Reasons, document.Reasons...)
 		}
@@ -98,6 +94,10 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 			return result, nil
 		}
 	}
+	if slices.ContainsFunc(incomplete, func(other Labels) bool { return other != labels }) {
+		result.Reasons = []string{"insufficient_tree_evidence"}
+		return result, nil
+	}
 	result.Status = "matched"
 	result.Labels = &labels
 	for _, rule := range matches {
@@ -110,6 +110,20 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 		}
 	}
 	return result, nil
+}
+
+func activation(document analyze.Document, facts Context) map[string]any {
+	argv := []string{}
+	if document.Eligible {
+		for _, word := range document.Calls[0].Words {
+			argv = append(argv, word.Value)
+		}
+	}
+	return map[string]any{
+		navigationVariable: newASTNavigation(document),
+		"ast":              document.Tree, "source": document.Source, "calls": document.Calls, "ast_nodes": document.ASTNodes,
+		"argv": argv, "nodes": document.Nodes, "pipeline": document.Pipeline, "context": facts,
+	}
 }
 
 func matchesCaptureShape(argv, shape []string) bool {

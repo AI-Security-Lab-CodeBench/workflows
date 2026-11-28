@@ -2,10 +2,9 @@
 
 **Masked Bashguard policy capture.** The pinned Bashguard service parses inert
 train commands. Capture groups rows by native shell node kinds and argument
-roles internally. **The capture model gets exactly one command representation:
-the masked Bash source.** No original source, AST, argument-role outline or
-derived command facts accompany it. Receipt pages use the same masked source
-for train rows. The masked command must remain runnable Bash and preserve the
+roles internally. **Initial capture prompts carry only masked Bash source.**
+No original source, AST or derived command facts accompany it. Receipt pages
+use the same masked source for train rows. The masked command remains valid Bash and preserves the
 operation and its meaningful distinctions. It keeps flags (including unknown
 ones), values, embedded programs, expansions, and shell syntax. Only
 parser-identified comments and confirmed ordinary filename basenames in
@@ -35,6 +34,17 @@ Legacy authored rules without the marker retain their existing CEL behavior.
 Native evaluation still checks original train rows and synthetic fixtures.
 Matched rows also replay with two sets of benign names at the same confirmed
 filename positions, without changing other syntax or collapsing distinct names.
+
+Capture can call `inspect` on a known train row or inert synthetic fixture and
+follow the returned named CEL paths. `preview` compiles a guarded AST predicate
+without labels and evaluates at most four examples, returning the decision,
+observed field reads and CEL clause locations. These tools send only validated
+masked Bash for train rows to the pinned service. An unparsed train row has no
+tree to inspect. `add_rule` still gates on the original pinned train rows and
+authored fixtures. The capture Data tab shows the guarded predicate and gate
+identity/counts and, when available, structural evidence for one matching
+fixture and a near miss. It does not show private train commands or fixture
+source.
 
 When configured, capture can discover manuals for public operations present in
 its batch and fetch only a result from that batch. A bounded, dataset-independent

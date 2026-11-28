@@ -13,6 +13,7 @@ from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_artifacts import FinalizedRules, RulesDedupArtifact
+from codebench_pipeline.rules_authoring import PreviewRow
 from codebench_pipeline.rules_contracts import Category, NativeRule
 from codebench_pipeline.rules_learning import CaptureResult
 from codebench_pipeline.rules_registration_config import HistoricalRegisteredRules, RulesRuntime, SplitPin
@@ -135,11 +136,35 @@ class PackagedRuleRow(RuleRow):
 
 class CapturedRuleRow(PackagedRuleRow):
     batch_id: str
+    when: str | None = None
+    bundle_sha256: Digest
+    train_digest: Digest
+    runtime_version: str
+    train_rows: int
+    train_matches: int
+    matching_fixture: str | None = None
+    near_miss_fixture: str | None = None
 
 
 class FinalizedRuleRow(RuleRow):
     when: str
     bundle_sha256: Digest
+
+
+def _fixture_text(fixture: PreviewRow) -> str:
+    result = fixture.result
+    if result is None:
+        return fixture.id
+    lines = [f"{fixture.id}: {result.status.replace('_', ' ')}"]
+    lines.extend(f"{read.node_path}.{read.field} = {read.value}" for read in result.reads)
+    lines.extend(
+        f"CEL {clause.line}:{clause.column}: {clause.result}"
+        + (f" at {clause.path}" if clause.path else "")
+        for clause in result.clauses
+    )
+    if result.reads_truncated:
+        lines.append("More field reads were omitted.")
+    return "\n".join(lines)
 
 
 def read_rules_table(
@@ -214,6 +239,12 @@ def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryMod
                 CapturedRuleRow(
                     **_rule_fields(entry.package.rule),
                     batch_id=batch.batch_id, fixture_count=len(entry.package.tests),
+                    when=entry.package.rule.when if entry.package.rule.capture_guarded else None,
+                    bundle_sha256=entry.singleton.bundle_sha256, train_digest=entry.singleton.corpus_digest,
+                    runtime_version=entry.singleton.runtime_version, train_rows=len(entry.singleton.rows),
+                    train_matches=sum(bool(row.rule_ids) for row in entry.singleton.rows),
+                    matching_fixture=_fixture_text(entry.review[0]) if len(entry.review) == 2 else None,
+                    near_miss_fixture=_fixture_text(entry.review[1]) if len(entry.review) == 2 else None,
                 )
                 for batch in result.batches
                 for entry in batch.rules

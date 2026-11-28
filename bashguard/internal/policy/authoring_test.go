@@ -1,0 +1,179 @@
+package policy
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const redirectOwner = `tree.TopLevelPipelines.exists(pipe,
+  pipe.LastStage.BodyCalls.exists(call,
+    call.Program == 'wc' && call.Redirects.exists(r, r.DefaultStdinRead)))`
+
+func TestLogicalPreviewAndEvaluationAgree(t *testing.T) {
+	preview, err := CompilePreview(redirectOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := json.Marshal(Bundle{Version: 1, Rules: []Rule{{
+		ID: "redirect-owner", Scope: "ast", When: redirectOwner, CaptureGuarded: true,
+		Labels:    Labels{Category: "CAT-3", Risk: "CAT-3.1", Severity: "low", Action: "ask"},
+		Rationale: "Synthetic structural fixture.", Sources: []string{"https://example.test/syntax"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := Compile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command, expected string
+	}{
+		{`cat notes | (wc -l < sample)`, "match"},
+		{`cat notes | (wc -l) < sample`, "no_match"},
+		{`(cat notes < sample) | wc -l`, "no_match"},
+		{`cat notes | (wc -l 0< sample)`, "no_match"},
+		{`printf '%s' 'cat notes | (wc -l < sample)'`, "no_match"},
+		{`cat notes | ("$tool" -l < sample)`, "insufficient"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			result, err := preview.Evaluate(t.Context(), tc.command, Context{})
+			if err != nil || result.Status != tc.expected {
+				t.Fatalf("preview = %+v, %v; want %s", result, err, tc.expected)
+			}
+			classified, err := engine.ClassifyWithDiagnostics(t.Context(), tc.command, Context{})
+			if err != nil || (classified.Status == "matched") != (tc.expected == "match") ||
+				slices.Contains(classified.Reasons, "insufficient_tree_evidence") != (tc.expected == "insufficient") {
+				t.Fatalf("classification = %+v, %v", classified, err)
+			}
+			if tc.expected == "match" && !slices.ContainsFunc(result.Reads, func(read TreeRead) bool {
+				return read.NodePath == "tree.Statements[0].Stages[1].Body[0].Redirects[0]" &&
+					read.Field == "DefaultStdinRead" && read.Value == true
+			}) {
+				t.Fatalf("missing redirect witness: %+v", result.Reads)
+			}
+		})
+	}
+}
+
+func TestLogicalNamedChildrenAndBoundaries(t *testing.T) {
+	source := `cat private-canary |& (wc -l < private-input) | printf '%s' "pre$(pwd)"`
+	view, err := Inspect(source, "tree.TopLevelPipelines[0]")
+	if err != nil || view.Kind != "Pipeline" {
+		t.Fatalf("pipeline inspection = %+v, %v", view, err)
+	}
+	for field, expected := range map[string]any{"Stages": 3, "Links": 2, "LastStage": "Call"} {
+		if !slices.ContainsFunc(view.Fields, func(v TreeField) bool {
+			return v.Name == field && v.Value == expected
+		}) {
+			t.Fatalf("wrong %s: %+v", field, view.Fields)
+		}
+	}
+	substitution, err := Inspect(source, "tree.TopLevelPipelines[0].LastStage.Args[1].Parts[0].Parts[1]")
+	if err != nil || substitution.Kind != "CommandSubstitution" {
+		t.Fatalf("substitution = %+v, %v", substitution, err)
+	}
+	link, err := Inspect(source, "tree.TopLevelPipelines[0].Links[0]")
+	if err != nil || !slices.ContainsFunc(link.Fields, func(v TreeField) bool {
+		return v.Name == "Operator" && v.Value == "|&"
+	}) {
+		t.Fatalf("pipe operator = %+v, %v", link, err)
+	}
+	if encoded, err := json.Marshal([]Inspection{view, substitution, link}); err != nil ||
+		strings.Contains(string(encoded), "private-") {
+		t.Fatalf("unexpected inspection data: %s, %v", encoded, err)
+	}
+	program, err := CompilePreview(`tree.TopLevelPipelines.exists(p,
+		p.descendants(4).exists(n, n.Kind == 'Call' && n.Program == 'wc'))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := program.Evaluate(t.Context(), `cat notes | (wc -l) | cat`, Context{})
+	if err != nil || result.Status != "no_match" {
+		t.Fatalf("search crossed a subshell: %+v, %v", result, err)
+	}
+}
+
+func TestUnknownAndShortCircuit(t *testing.T) {
+	preview, err := CompilePreview(`false && tree.Statements[999].Opaque`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := preview.Evaluate(t.Context(), `cat notes`, Context{})
+	if err != nil || result.Status != "no_match" ||
+		!slices.ContainsFunc(result.Clauses, func(c Clause) bool { return c.Result == "not_evaluated" }) {
+		t.Fatalf("short circuit = %+v, %v", result, err)
+	}
+	_, err = CompilePreview(`tree.Statements.exists(s, s.Redirections.size() > 0)`)
+	if err == nil || !strings.Contains(err.Error(), "LogicalNode fields:") ||
+		!strings.Contains(err.Error(), "Redirects") {
+		t.Fatalf("field diagnostic = %v", err)
+	}
+}
+
+func TestLogicalWordAndBranchScopes(t *testing.T) {
+	when := `tree.Statements.exists(s, s.Kind == 'If' &&
+		s.Condition.exists(c, c.Program == 'true') &&
+		s.Then.exists(c, c.Program == 'printf' && c.Args.exists(a,
+			a.Parts.exists(q, q.Kind == 'DoubleQuoted' && q.Parts.exists(p,
+				p.Kind == 'CommandSubstitution' && p.Body.exists(inner, inner.Program == 'pwd'))))))`
+	preview, err := CompilePreview(when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ source, expected string }{
+		{`if true; then printf '%s' "pre$(pwd)"; fi`, "match"},
+		{`if true; then printf '%s' 'pre$(pwd)'; fi`, "no_match"},
+		{`if true; then printf '%s' nope; else printf '%s' "pre$(pwd)"; fi`, "no_match"},
+	} {
+		result, err := preview.Evaluate(t.Context(), tc.source, Context{})
+		if err != nil || result.Status != tc.expected {
+			t.Fatalf("%s: %+v, %v; want %s", tc.source, result, err, tc.expected)
+		}
+	}
+}
+
+func TestTruncatedDescendantsAreNotEmpty(t *testing.T) {
+	preview, err := CompilePreview(`tree.Statements[0].descendants(1).size() == 0`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := preview.Evaluate(t.Context(), "printf "+strings.Repeat(" word", 140), Context{})
+	if err != nil || result.Status != "insufficient" {
+		t.Fatalf("bounded walk = %+v, %v", result, err)
+	}
+	view, err := Inspect("printf "+strings.Repeat(" word", 140), "tree.Statements[0]")
+	if err != nil || !slices.ContainsFunc(view.Fields, func(field TreeField) bool {
+		return field.Name == "Args" && field.Value == 140 && len(field.Children) == 8
+	}) {
+		t.Fatalf("paged child list is incomplete or mislabeled: %+v, %v", view, err)
+	}
+}
+
+func TestPreviewKeepsNativeCostLimit(t *testing.T) {
+	when := `tree.Statements[0].Args.all(a, tree.Statements[0].Args.all(b, a.Kind == b.Kind))`
+	command := "printf " + strings.Repeat("word ", 140)
+	env, err := predicateEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := Rule{ID: "cost-test", Scope: "ast", When: when, CaptureGuarded: true}
+	compiled, _, err := compilePredicate(env, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{rules: []compiledRule{compiled}}
+	if _, err := engine.ClassifyWithDiagnostics(t.Context(), command, Context{}); err == nil ||
+		!strings.Contains(err.Error(), "cost limit") {
+		t.Fatalf("native cost limit = %v", err)
+	}
+	preview, err := CompilePreview(when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := preview.Evaluate(t.Context(), command, Context{}); err == nil || !result.ReadsTruncated {
+		t.Fatalf("traced predicate passed its cost budget: %+v, %v", result, err)
+	}
+}

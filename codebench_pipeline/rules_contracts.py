@@ -178,7 +178,7 @@ class EvaluatedRow(ConfigArtifact):
         error = native.error
         actual: Decision | None = result.labels
         if error is None and actual is None:
-            if result.reasons[:1] == ("no_proven_rule",):
+            if result.reasons[:1] in (("no_proven_rule",), ("insufficient_tree_evidence",)):
                 actual = Other()
             else:
                 reason = result.reasons[0] if result.reasons else "unexplained_abstention"
@@ -201,7 +201,10 @@ class EvaluatedRow(ConfigArtifact):
 
     @property
     def passed(self) -> bool:
-        return self.error is None and self.actual == self.expected
+        return (
+            self.error is None and self.actual == self.expected
+            and "insufficient_tree_evidence" not in self.reasons
+        )
 
 
 class HitSet(ConfigArtifact):

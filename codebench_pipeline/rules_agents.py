@@ -17,6 +17,7 @@ from codebench_pipeline.batch_labeling_protocol import Completion, ToolCall, too
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.openai_transport import HTTPResponse, complete
+from codebench_pipeline.rules_authoring import Inspection, PredicatePreview
 from codebench_pipeline.rules_capture_grounding import (
     DocumentationDiscovery,
     DocumentationFeedback,
@@ -97,6 +98,8 @@ class Feedback(ConfigArtifact):
     recorded: tuple[str, ...] = ()
     next_rule_id: str | None = None
     documentation: DocumentationFeedback | None = None
+    inspection: Inspection | None = None
+    preview: PredicatePreview | None = None
     trace_status: Literal["produced", "abstained", "returned"] = Field(default="returned", exclude=True)
     dropped_ids: tuple[str, ...] = Field(default=(), exclude=True)
 
@@ -124,6 +127,10 @@ class Feedback(ConfigArtifact):
         if self.page is not None:
             result["receipts"] = [{"receipt": self.page.receipt, "status": "returned"}]
             result["count"] = len(self.page.rows)
+        if self.inspection is not None:
+            result["count"] = 1
+        if self.preview is not None:
+            result["count"] = len(self.preview.results)
         match self.documentation:
             case DocumentationDiscovery(hits=hits):
                 result["count"] = len(hits)

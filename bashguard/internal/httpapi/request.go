@@ -52,7 +52,7 @@ func decodeBatch(body io.Reader) (batchInput, int, *diagnostic) {
 	return batch, http.StatusOK, nil
 }
 
-func decodeRequest[T batchInput | analysisInput](body io.Reader, input *T) (int, *diagnostic) {
+func decodeRequest(body io.Reader, input any) (int, *diagnostic) {
 	bytesRead, err := io.ReadAll(body)
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return http.StatusRequestEntityTooLarge, &diagnostic{
