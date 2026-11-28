@@ -123,7 +123,7 @@ def _complete(request: dict) -> dict:
     batch = json.loads(messages[1]["content"])
     assert request["model"] == _MODEL
     assert request["chat_template_kwargs"] == {"enable_thinking": False}
-    assert "Bashguard authoring reference, guide schema bashguard-guide/v1" in messages[0]["content"]
+    assert messages[0]["content"].endswith("\nPinned authoring guide:\n" + _GUIDE.read_text(encoding="utf-8"))
     assert all(command not in json.dumps(messages[1:]) for command in ("pwd -L", "whoami", "echo held"))
     if "next_rule_id" not in batch:
         tool = "finalize"
