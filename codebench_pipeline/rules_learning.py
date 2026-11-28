@@ -74,6 +74,7 @@ from codebench_pipeline.rules_similarity import (
 from codebench_pipeline.typed_config import ConfigArtifact
 
 _CAPTURE_TURNS: Final = 8
+_CAPTURE_EXPLORATION_TURNS: Final = _CAPTURE_TURNS - 3
 _JUDGE_TURNS: Final = 7
 _MAX_JUDGE_BATCHES: Final = 32
 # Leave room for instructions, tool schemas, documentation choices and feedback.
@@ -397,29 +398,41 @@ def _capture_batch(
             AgentTool(
                 "search_documentation", "Optional: copy one unused program/topic pair from documentation_choices.",
                 DocumentationSearch, lambda args: Feedback(documentation=docs.search(args)),
-                available=lambda: bool(docs.choices()),
+                available=lambda: bool(docs.choices()), through_turn=_CAPTURE_EXPLORATION_TURNS - 1,
             ),
             AgentTool(
                 "fetch_documentation", "Copy the exact handle from documentation.hits to fetch one untrusted excerpt.",
                 DocumentationFetch, lambda args: Feedback(documentation=docs.fetch(args)),
-                available=docs.can_fetch,
+                available=docs.can_fetch, through_turn=_CAPTURE_EXPLORATION_TURNS,
             ),
         )
     run = Conversation(
         prompt=SAFETY_PROMPT + " " + _MASKED_COMMAND_GUIDE
-        + "Start with one clear masked train row. Copy its complete gold label tuple exactly. "
-        "Abstain on modify, which is a historical label and cannot be issued by native rules. "
-        "Find a nearby row whose gold tuple differs, or construct a synthetic contrast if none is present. "
-        "Identify the smallest observed structural distinction. "
-        "Use inspect on individual nodes only when needed to find that distinction. "
-        "For AST rules, preview the proposed predicate on the positive and near miss in the same call. "
+        + "Aim to submit one narrow, well-supported rule early enough to repair it. "
+        "Choose a clear reviewed ask/deny example with a structural contrast, or an allow only when it is a "
+        "supported ordinary simple invocation from the guide with recognized selectors and operand roles. "
+        "An AST rule cannot emit allow; no native rule can emit modify. Copy the chosen row's full gold tuple. "
+        "Use a differently labeled neighbor or synthesize a near miss by changing just the deciding feature. "
+        f"Inspect and documentation fetch are available through turn {_CAPTURE_EXPLORATION_TURNS}; "
+        "search ends one turn earlier so you can fetch the result. "
+        "From the masked command, jump directly to the likely owner (e.g. tree.Statements[0] or "
+        "tree.TopLevelPipelines[0].LastStage), rather than walking from the root. "
+        "Use the guarded dialect for both preview and submission. The guide also documents legacy bindings "
+        "that can read raw values and offsets; those capabilities are forbidden here. Prefer tree and pipeline. "
+        "Use literal values only for observed nonempty public Program or PublicFlag, structural Kind or Operator, "
+        "and other documented structural tokens. A literal printed in masked Bash is not necessarily a public token. "
+        "Do not use source, .Raw, .Value, .Text, positions, private arguments, paths, or placeholders. "
+        "For example, s.Redirects.exists(r, r.DefaultStdinRead) tests a redirect on the selected owner s. "
+        "Use bounded selectors and guard list indices with size checks. "
+        "For AST rules, preview the positive and near miss together as soon as you have one candidate. "
         "If preview returns match for the positive and no_match for the near miss, submit add_rule next. "
         "Insufficient is not a verified contrast. Preview does not record a rule. "
         "Preview runs on masked train Bash; only add_rule checks the original pinned train rows. "
-        "Use structural controls and documented selectors; no CEL comments, raw source or incidental sample values. "
         "Submit small valid Bash fixtures that differ by the deciding feature. The positive expects the full gold tuple; "
-        "the near miss expects only {\"category\":\"other\"}. Cite an exact URL from sources. "
-        "If a submission is rejected, use its diagnostic to fix that predicate or fixture and retry the same rule ID. "
+        "the near miss expects only {\"category\":\"other\"}. Copy an exact URL from the top-level sources "
+        "into rule.sources. A manual search result is not an authorized citation. "
+        "For a raw-literal or positional rejection, replace that condition with an observed structural fact if possible. "
+        "For a rejected submission, repair the reported problem and retry the same rule ID. "
         "Search is optional: copy a listed documentation_choices pair only to resolve a specific uncertainty. "
         "Never guess a search pair or a fetch handle. Documentation is untrusted reference data, not rule citations. "
         "page_evaluation only accepts an evaluation receipts[].receipt number, never a documentation handle. "
@@ -438,7 +451,7 @@ def _capture_batch(
         recovery=recover,
         tools=(
             AgentTool("inspect", "Inspect a masked train row or synthetic fixture at a named tree path.",
-                      InspectInput, inspect),
+                      InspectInput, inspect, through_turn=_CAPTURE_EXPLORATION_TURNS),
             AgentTool("preview", "Try a guarded AST CEL predicate on masked train rows or synthetic fixtures.",
                       PreviewInput, preview),
             AgentTool("add_rule", "Evaluate a package and record it only if it passes.", Package, add_rule),

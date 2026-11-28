@@ -46,7 +46,11 @@ observed field reads and CEL clause locations. An opaque starting node does
 not prove that a descendant list is empty. These tools send only validated
 masked Bash for train rows to the pinned service. An unparsed train row has no
 tree to inspect. `add_rule` still gates on the original pinned train rows and
-authored fixtures. The capture Data tab shows labels, gate identity and counts
+authored fixtures. Capture offers inspection and documentation fetch during the
+first five authoring turns. Search ends one turn earlier to leave time for fetch.
+Two subsequent authoring turns keep preview, submission,
+and receipt-based repair available before closure. The capture Data tab shows
+labels, gate identity and counts
 and, when available, structural evidence for one matching fixture and a near
 miss. Model-authored predicates can contain arbitrary local names and remain
 in the private rule package, along with train commands and fixture source.
