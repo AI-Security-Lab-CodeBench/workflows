@@ -136,6 +136,10 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path) -> None:
         assert invalid_submission is not None and invalid_submission.code == "fixture_syntax"
 
         yield "add_rule", package
+        assert "inspect" in {str(tool["function"]["name"]) for tool in requests[-2].tools}
+        assert {str(tool["function"]["name"]) for tool in requests[-1].tools} == {
+            "add_rule", "preview", "page_evaluation", "finish",
+        }
         assert feedback(requests[-1]).recorded == (package.rule.id,)
         yield "page_evaluation", {"receipt": 1}
         page = feedback(requests[-1]).page

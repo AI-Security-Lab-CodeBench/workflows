@@ -210,6 +210,7 @@ class AgentTool:
     input: type[ConfigArtifact]
     call: Callable[[str], Feedback]
     available: Callable[[], bool] | None = None
+    through_turn: int | None = None
 
     def schema(self) -> dict[str, JsonValue]:
         return tool_schema(self.name, self.description, _JSON.validate_python(self.input.model_json_schema()))
@@ -274,7 +275,11 @@ class Conversation:
             recovery = self.recovery(codes) if turn == recovery_turn and self.recovery is not None else None
             terminal = self.terminal if recovery is None else recovery.tool.name
             offered = (
-                tuple(tool for tool in self.tools if tool.available is None or tool.available())
+                tuple(
+                    tool for tool in self.tools
+                    if (tool.through_turn is None or turn <= tool.through_turn)
+                    and (tool.available is None or tool.available())
+                )
                 if not closing else (tools[self.terminal],)
             ) if recovery is None else (recovery.tool,)
             if recovery is not None:
