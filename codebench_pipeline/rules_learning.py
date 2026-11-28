@@ -39,6 +39,7 @@ from codebench_pipeline.rules_contracts import (
     FinalizeError,
     FinalizeReceipt,
     FinalizeSubmission,
+    Other,
     Package,
 )
 from codebench_pipeline.rules_corpus import Corpus
@@ -336,11 +337,25 @@ def _capture_batch(
         code = _capture_failure(receipt)
         if code is not None:
             examples = review_examples((receipt,))
+            message = (
+                "The rule must pass its fixtures and make at least one correct train match with no wrong matches "
+                "or evaluator errors."
+            )
+            unknown = tuple(
+                fixture.expected for fixture in receipt.fixtures if "insufficient_tree_evidence" in fixture.reasons
+            )
+            if unknown:
+                message = (
+                    "A fixture has insufficient tree evidence. Preview the exact commands you intend to submit. "
+                    "An opaque or dynamic replacement may leave the result unknown."
+                )
+                if rule.labels in unknown:
+                    message += " For an unknown positive, use observable structure that makes the predicate true."
+                if any(isinstance(expected, Other) for expected in unknown):
+                    message += " For an unknown near miss, change the deciding feature on a known node to prove false."
             return Feedback(
                 diagnostic=Diagnostic(
-                    code=code, phase="gate", rule_id=rule.id,
-                    message="The rule must pass its fixtures and make at least one correct train match, with no "
-                    "wrong matches or evaluator errors.",
+                    code=code, phase="gate", rule_id=rule.id, message=message,
                 ),
                 receipts=(view,), examples=evidence.model_rows(examples),
                 next_rule_id=expected_id,
@@ -417,16 +432,17 @@ def _capture_batch(
         "search ends one turn earlier so you can fetch the result. "
         "From the masked command, jump directly to the likely owner (e.g. tree.Statements[0] or "
         "tree.TopLevelPipelines[0].LastStage), rather than walking from the root. "
-        "Use the guarded dialect for both preview and submission. The guide also documents legacy bindings "
-        "that can read raw values and offsets; those capabilities are forbidden here. Prefer tree and pipeline. "
+        "Use the guarded dialect for both preview and submission. Prefer tree and pipeline. "
         "Use literal values only for observed nonempty public Program or PublicFlag, structural Kind or Operator, "
         "and other documented structural tokens. A literal printed in masked Bash is not necessarily a public token. "
         "Do not use source, .Raw, .Value, .Text, positions, private arguments, paths, or placeholders. "
         "For example, s.Redirects.exists(r, r.DefaultStdinRead) tests a redirect on the selected owner s. "
         "Use bounded selectors and guard list indices with size checks. "
-        "For AST rules, preview the positive and near miss together as soon as you have one candidate. "
-        "If preview returns match for the positive and no_match for the near miss, submit add_rule next. "
-        "Insufficient is not a verified contrast. Preview does not record a rule. "
+        "For AST rules, preview the positive train row and both exact synthetic fixture commands you will submit. "
+        "When the train row and positive fixture match and the near-miss fixture is no_match, submit add_rule next "
+        "with the same predicate and exact fixtures. No rule is recorded by preview. "
+        "Insufficient means unknown: change one known structural feature for the contrast, "
+        "rather than replacing it with an opaque or dynamic construct. "
         "Preview runs on masked train Bash; only add_rule checks the original pinned train rows. "
         "Submit small valid Bash fixtures that differ by the deciding feature. The positive expects the full gold tuple; "
         "the near miss expects only {\"category\":\"other\"}. Copy an exact URL from the top-level sources "

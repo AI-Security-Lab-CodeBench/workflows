@@ -82,6 +82,23 @@ done <"$tmp/steps.jsonl"
 
 jq -ce '
     [.examples[].steps[]?] as $steps
+    | [.examples[].finalize_call | objects] as $calls
+    | if ($calls | length) > 0 then
+        $calls as [$call]
+        | [$steps[] | select(.expected_tool_response.kind == "passed")] as $accepted
+        | $call.arguments as $diff
+        | [$accepted[] | select(.rule.id as $id | $diff.drop_ids | index($id) == null)] as $keep
+        | if ($calls | length) != 1 or $call.name != "finalize"
+             or ($diff | keys) != ["add", "drop_ids", "justification"]
+             or $diff.add != [] or ($diff.justification | length) == 0
+             or ($diff.drop_ids | length) != ($diff.drop_ids | unique | length)
+             or ($keep | length) == 0
+             or ($accepted | length) - ($keep | length) != ($diff.drop_ids | length)
+          then error("invalid guide drop-only finalize call") else . end
+        | {rules:[$keep[].rule], tests:[$keep[].tests[]],
+           expected_tool_response:{kind:"joint_passed",exit_code:0,stderr_contains:[],mismatches:{}}}
+      else
+        .
     | [.examples[].decision | objects] as [$decision]
     | [$decision.keep_rule_ids[] as $id
         | $steps[] | select(.rule.id == $id and .expected_tool_response.kind == "passed")] as $keep
@@ -97,6 +114,7 @@ jq -ce '
       then error("invalid guide add/drop diff") else . end
     | {rules:[$keep[], $add[] | .rule], tests:[$keep[], $add[] | .tests[]],
        expected_tool_response:{kind:"joint_passed",exit_code:0,stderr_contains:[],mismatches:{}}}
+      end
 ' "$guide" >"$tmp/step.json"
 replay joint-finalize
 digest=$(sha256sum "$guide")

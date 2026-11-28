@@ -42,17 +42,19 @@ filename positions, without changing other syntax or collapsing distinct names.
 Capture can call `inspect` on a known train row or inert synthetic fixture and
 follow the returned named CEL paths. `preview` compiles a guarded AST predicate
 without labels and evaluates at most four examples, returning the decision,
-observed field reads and CEL clause locations. An opaque starting node does
+observed field reads and CEL clause locations. The prompt asks the capturer to
+preview the exact synthetic positive and near-miss commands before submitting
+an AST rule. When a fixture has insufficient evidence, feedback explains how
+to construct a contrast that can be proved false. An opaque starting node does
 not prove that a descendant list is empty. These tools send only validated
 masked Bash for train rows to the pinned service. An unparsed train row has no
 tree to inspect. `add_rule` still gates on the original pinned train rows and
 authored fixtures. Capture offers inspection and documentation fetch during the
 first five authoring turns. Search ends one turn earlier to leave time for fetch.
-Two subsequent authoring turns keep preview, submission,
-and receipt-based repair available before closure. The capture Data tab shows
-labels, gate identity and counts
-and, when available, structural evidence for one matching fixture and a near
-miss. Model-authored predicates can contain arbitrary local names and remain
+Two subsequent authoring turns keep preview, submission, and receipt-based
+repair available before closure. The capture Data tab shows labels, gate identity
+and counts and, when available, structural evidence for one matching fixture
+and a near miss. Model-authored predicates can contain arbitrary local names and remain
 in the private rule package, along with train commands and fixture source.
 
 When configured, capture can discover manuals for public operations present in
