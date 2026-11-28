@@ -1,11 +1,13 @@
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from shutil import which
+from subprocess import DEVNULL, PIPE, TimeoutExpired, run
 from typing import Final, Literal, Self
 
 from pydantic import model_validator
 
-from codebench_pipeline.rules_contracts import Diagnostic, EvaluationInput, Gold
+from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, EvaluationInput, Gold
 from codebench_pipeline.typed_config import ConfigArtifact
 
 
@@ -317,12 +319,38 @@ def _mask_command(command: str, document: NativeAnalysis) -> str:
     return _rewrite(source, edits)
 
 
+def _require_bash_syntax(masked_command: str, row_id: str) -> None:
+    unavailable = Diagnostic(
+        code="mask_syntax_unavailable", message="Could not complete the required Bash syntax check.",
+    )
+    bash = which("bash")
+    if bash is None:
+        raise EvaluationError(unavailable)
+    try:
+        result = run(
+            (bash, "--noprofile", "--norc", "-n"),
+            input=masked_command.encode(), stdout=DEVNULL, stderr=PIPE, env={"LC_ALL": "C"},
+            check=False, timeout=5,
+        )
+    except (OSError, TimeoutExpired):
+        raise EvaluationError(unavailable) from None
+    # An unfinished here-document can produce a diagnostic with a zero status.
+    # Do not forward stderr: Bash diagnostics can quote the command.
+    if result.returncode != 0 or result.stderr:
+        raise EvaluationError(Diagnostic(
+            code="masked_command_syntax", message=f"Masked train row {row_id} failed Bash syntax validation.",
+        ))
+
+
 def project_row(row_id: str, command: str, gold: Gold, analysis: AnalysisRow) -> CaptureFacts:
     document = analysis.analysis
+    masked = _mask_command(command, document) if document is not None else ""
+    _require_bash_syntax(masked, row_id)
+    row = CaptureRow(id=row_id, gold=gold, masked_command=masked)
     if document is None:
-        return CaptureFacts(row=CaptureRow(id=row_id, gold=gold, masked_command=""))
+        return CaptureFacts(row=row)
     return CaptureFacts(
-        row=CaptureRow(id=row_id, gold=gold, masked_command=_mask_command(command, document)),
+        row=row,
         calls=tuple(roles(call)[:32] for call in document.calls[:12]),
         node_kinds=tuple(node.kind for node in document.nodes[:96]),
     )
