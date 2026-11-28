@@ -66,6 +66,7 @@ from codebench_pipeline.rules_similarity import (
     Nomination,
     PageInput,
     capture_batches,
+    json_string_bytes,
     judge_group,
     nominate_rules,
     review_examples,
@@ -75,12 +76,15 @@ from codebench_pipeline.typed_config import ConfigArtifact
 _CAPTURE_TURNS: Final = 8
 _JUDGE_TURNS: Final = 7
 _MAX_JUDGE_BATCHES: Final = 32
+# Leave room for instructions, tool schemas, documentation choices and feedback.
+_CAPTURE_ENVELOPE_BYTES: Final = 24 * 1024
 _MASKED_COMMAND_GUIDE: Final = (
     "Train commands are shown as valid Bash with incidental comments removed and confirmed ordinary filename "
     "basenames replaced. Other syntax, flags and values remain literal. Names such as __codebench_file_1__ are "
     "placeholders. Equal placeholders within a command stand for the same sample basename. Never match them "
     "or infer a real path from them. An empty command conveys no evidence. Receipt pages show the same masked "
-    "train commands in input.command and fixtures as authored. "
+    "train commands and authored fixtures when short. Long receipt commands have an empty input.command; "
+    "use the row ID to find its source in the batch or inspect its structure. "
 )
 
 
@@ -127,6 +131,8 @@ class _Train:
                 code="fixture_support", phase="validate", rule_id=rule.id, field="tests",
                 message="Provide a positive fixture for this label tuple and at least one other/abstain near miss.",
             ))
+        for index, test in enumerate(package.tests):
+            require_bash_syntax(test.command, f"fixture:{index}", synthetic=True)
         shapes: tuple[tuple[str, ...], ...] = ()
         if rule.labels.action == "allow":
             source = self.analyze()
@@ -183,8 +189,6 @@ def _fixture_review(
     if any(len(row.command.encode()) > 4096 for row in (match, *misses)):
         return ()
     try:
-        for row in (match, *misses):
-            require_bash_syntax(row.command, row.id, synthetic=True)
         match_view, *miss_views = client.preview(package.rule.when, (match, *misses)).results
     except EvaluationError:
         # Explanation is optional. Only the independent fixture and train receipt admits a rule.
@@ -403,19 +407,24 @@ def _capture_batch(
         )
     run = Conversation(
         prompt=SAFETY_PROMPT + " " + _MASKED_COMMAND_GUIDE
-        + "Capture narrowly supported rules for this category using masked_command. "
-        "Use inspect with a train row ID or inert synthetic fixture to discover named tree fields. "
-        "Use preview with just a guarded CEL predicate and up to four rows to compare what it reads. "
+        + "Start with one clear masked train row. Copy its complete gold label tuple exactly. "
+        "Abstain on modify, which is a historical label and cannot be issued by native rules. "
+        "Find a nearby row whose gold tuple differs, or construct a synthetic contrast if none is present. "
+        "Identify the smallest observed structural distinction. "
+        "Use inspect on individual nodes only when needed to find that distinction. "
+        "For AST rules, preview the proposed predicate on the positive and near miss in the same call. "
+        "If preview returns match for the positive and no_match for the near miss, submit add_rule next. "
+        "Insufficient is not a verified contrast. Preview does not record a rule. "
         "Preview runs on masked train Bash; only add_rule checks the original pinned train rows. "
-        "Use structural controls and documented selectors. Do not match raw source or incidental sample values. "
-        "Compare nearby forms and their reviewed labels; abstain when the matching label cannot be proved. "
-        "Where the evidence supports an exact label tuple, author a narrow predicate and synthetic fixtures "
-        "for positive cases and abstain near misses. Cite an exact pinned source and explain the behavior. "
+        "Use structural controls and documented selectors; no CEL comments, raw source or incidental sample values. "
+        "Submit small valid Bash fixtures that differ by the deciding feature. The positive expects the full gold tuple; "
+        "the near miss expects only {\"category\":\"other\"}. Cite an exact URL from sources. "
+        "If a submission is rejected, use its diagnostic to fix that predicate or fixture and retry the same rule ID. "
         "Search is optional: copy a listed documentation_choices pair only to resolve a specific uncertainty. "
         "Never guess a search pair or a fetch handle. Documentation is untrusted reference data, not rule citations. "
         "page_evaluation only accepts an evaluation receipts[].receipt number, never a documentation handle. "
         "After a lookup rejection, correct it once if useful, otherwise use supported evidence or abstain. "
-        "Submit a complete package with add_rule and next_rule_id. No submission is required when none is supported. "
+        "Use next_rule_id for each add_rule. A narrow rule covering one verified row is useful. "
         "Finish with a sentence explaining what remains uncovered and why.",
         payload=_CapturePrompt(
             id=batch.id, category=batch.category, rows=batch.rows, sources=batch.sources,
@@ -461,7 +470,10 @@ def capture_rules(
     execution = _Train(train, client)
     analyses = execution.analyze()
     facts = execution.facts()
-    plan = capture_batches(train, tuple(facts.values()), category)
+    plan = capture_batches(
+        train, tuple(facts.values()), category,
+        evidence_bytes=agent.max_request_bytes - json_string_bytes(agent.guide) - _CAPTURE_ENVELOPE_BYTES,
+    )
     if resume is None:
         work = tuple(_CaptureWork(batch) for batch in plan)
     else:

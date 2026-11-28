@@ -47,7 +47,7 @@ var captureTokens = func() map[string]struct{} {
 		"", "-", "--", "<", ">", ">>", "<<", "<<-", "<<<", "<>", ">|", "<&", ">&", "|", "|&", "&>", "&>>",
 		"&&", "||", "$(", "`", "<(", ">(", "unknown", "production", "nonproduction", "granted", "not_granted",
 		"Pipeline", "PipeLink", "Call", "RedirectOnly", "Conditional", "Group", "Function", "If", "While", "Until",
-		"For", "Time", "Coproc", "Word", "Literal", "SingleQuoted", "DoubleQuoted", "CommandSubstitution",
+		"For", "Time", "Coproc", "Subshell", "Redirect", "Word", "Literal", "SingleQuoted", "DoubleQuoted", "CommandSubstitution",
 		"ProcessSubstitution", "ParameterExpansion", "ArithmeticExpansion", "Opaque", "Assignment", "default", "dynamic", "explicit",
 	} {
 		tokens[token] = struct{}{}

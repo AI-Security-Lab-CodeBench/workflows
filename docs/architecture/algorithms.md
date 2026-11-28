@@ -2,9 +2,12 @@
 
 **Masked Bashguard policy capture.** The pinned Bashguard service parses inert
 train commands. Capture groups rows by native shell node kinds and argument
-roles internally. **Initial capture prompts carry only masked Bash source.**
+roles internally, splitting neighborhoods at 16 rows or earlier to leave
+room for the guide and tool schemas within the HTTP request cap.
+**Initial capture prompts carry only masked Bash source.**
 No original source, AST or derived command facts accompany it. Receipt pages
-use the same masked source for train rows. The masked command remains valid Bash and preserves the
+repeat only short masked commands; longer commands are referenced by row ID.
+The masked command remains valid Bash and preserves the
 operation and its meaningful distinctions. It keeps flags (including unknown
 ones), values, embedded programs, expansions, and shell syntax. Only
 parser-identified comments and confirmed ordinary filename basenames in
@@ -29,22 +32,24 @@ operand roles. An opaque embedded program cannot be allowed. Capture and
 dedup additions both set `capture_guarded`, which activates the checked CEL
 gate even for purely structural rules. The pinned native runtime owns the
 public CLI and structural token vocabulary; no vocabulary is serialized per
-rule. The gate rejects raw source reads and literals outside that vocabulary.
+rule. The gate rejects comments, raw source reads and literals outside that vocabulary.
 Legacy authored rules without the marker retain their existing CEL behavior.
-Native evaluation still checks original train rows and synthetic fixtures.
+The worker checks every submitted fixture with `bash -n` before native
+evaluation of the exact fixture and original train rows.
 Matched rows also replay with two sets of benign names at the same confirmed
 filename positions, without changing other syntax or collapsing distinct names.
 
 Capture can call `inspect` on a known train row or inert synthetic fixture and
 follow the returned named CEL paths. `preview` compiles a guarded AST predicate
 without labels and evaluates at most four examples, returning the decision,
-observed field reads and CEL clause locations. These tools send only validated
+observed field reads and CEL clause locations. An opaque starting node does
+not prove that a descendant list is empty. These tools send only validated
 masked Bash for train rows to the pinned service. An unparsed train row has no
 tree to inspect. `add_rule` still gates on the original pinned train rows and
-authored fixtures. The capture Data tab shows the guarded predicate and gate
-identity/counts and, when available, structural evidence for one matching
-fixture and a near miss. It does not show private train commands or fixture
-source.
+authored fixtures. The capture Data tab shows labels, gate identity and counts
+and, when available, structural evidence for one matching fixture and a near
+miss. Model-authored predicates can contain arbitrary local names and remain
+in the private rule package, along with train commands and fixture source.
 
 When configured, capture can discover manuals for public operations present in
 its batch and fetch only a result from that batch. A bounded, dataset-independent

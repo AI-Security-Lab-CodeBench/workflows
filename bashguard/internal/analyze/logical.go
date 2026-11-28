@@ -301,6 +301,9 @@ func (n *LogicalNode) FieldKnown(field string) bool {
 }
 
 func (n *LogicalNode) Descendants(depth int64) ([]*LogicalNode, bool) {
+	if n.Opaque {
+		return nil, false
+	}
 	var result []*LogicalNode
 	complete := true
 	var visit func(*LogicalNode, int64)

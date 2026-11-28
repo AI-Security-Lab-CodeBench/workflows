@@ -486,6 +486,39 @@ def test_capture_reports_transport_cap_separately_without_contacting_provider() 
     assert run.status == "request_too_large" and run.diagnostics[0].code == "request_too_large"
 
 
+def test_capture_splits_long_escaped_evidence_before_contacting_provider() -> None:
+    long_commands = tuple(f"printf '%s' '{index}-" + ('\\\"é' * 2000) + "'" for index in range(16))
+    train = _train(*long_commands, "pwd -P")
+    requests: list[_Request] = []
+    def steps() -> Iterator[Step]:
+        yield "add_rule", _package("pwd -P", _FIRST_RULE)
+        assert _feedback(requests[-1]).recorded == (_FIRST_RULE,)
+        yield "page_evaluation", {"receipt": 1, "limit": 5}
+        page = _feedback(requests[-1]).page
+        assert page is not None and len(page.rows) == 5 and page.next_offset == 5
+        assert all(row.input.command == "" for row in page.rows)
+        while True:
+            yield "finish", {"justification": "Only the supported short invocation has a rule."}
+
+    script = _agent(steps(), requests)
+    limit = 64 * 1024
+
+    def request(url: str, raw: bytes, key: str | None, timeout: float) -> HTTPResponse:
+        assert len(raw) <= limit
+        return script.request(url, raw, key, timeout)
+
+    result = capture_rules(replace(script, request=request, max_request_bytes=limit), train, _client([]))
+
+    assert result.complete and len(result.batches) > 1 and len(result.rules) == 1
+    assert len(requests) == len(result.batches) + 2
+    assert sorted(row_id for batch in result.batches for row_id in batch.row_ids) == sorted(r.id for r in train.rows)
+    offered = [
+        row["masked_command"] for req in (requests[0], *requests[3:])
+        for row in json.loads(req.messages[1].content or "")["rows"]
+    ]
+    assert sorted(offered) == sorted(row.command for row in train.rows)
+
+
 def test_capture_repairs_native_compile_and_fixture_failures_from_next_model_request() -> None:
     requests: list[_Request] = []
     evaluations: list[_EvaluatorInput] = []

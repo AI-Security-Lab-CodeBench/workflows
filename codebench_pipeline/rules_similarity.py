@@ -1,3 +1,4 @@
+import json
 import re
 from collections import Counter
 from enum import StrEnum
@@ -149,8 +150,14 @@ class CaptureClosure(ConfigArtifact):
         )
 
 
+def json_string_bytes(text: str) -> int:
+    """Size when embedded as a JSON message string, including escaping."""
+    return len(json.dumps(text, ensure_ascii=False).encode())
+
+
 def capture_batches(
     train: Corpus, facts: tuple[CaptureFacts, ...], category: Category | None = None,
+    *, evidence_bytes: int | None = None,
 ) -> tuple[CaptureBatch, ...]:
     """Sort masked CLI roles per category and take bounded, disjoint neighborhoods."""
     if train.split != "train" or not train.rows or len({row.id for row in train.rows}) != len(train.rows):
@@ -169,10 +176,27 @@ def capture_batches(
         sources = tuple(source for source in train.sources if source.category == selected)
         if not sources:
             raise EvaluationError(Diagnostic(code="train_sources", message=f"No pinned manifest sources for {selected}"))
-        for number, start in enumerate(range(0, len(ordered), _BATCH_SIZE), 1):
+        remaining = evidence_bytes
+        if remaining is not None:
+            remaining -= json_string_bytes(json.dumps([source.model_dump(mode="json") for source in sources]))
+        neighborhoods: list[list[CaptureRow]] = []
+        size = 0
+        for fact in ordered:
+            row = fact.row
+            # Include a row separator. A single oversized row still gets its own
+            # batch so the transport reports the limit without dropping evidence.
+            width = json_string_bytes(row.model_dump_json()) + 1
+            if not neighborhoods or len(neighborhoods[-1]) == _BATCH_SIZE or (
+                remaining is not None and size + width > remaining
+            ):
+                neighborhoods.append([])
+                size = 0
+            neighborhoods[-1].append(row)
+            size += width
+        for number, rows in enumerate(neighborhoods, 1):
             key = f"{selected.lower()}.capture-{number:04d}"
             batches.append(CaptureBatch(
-                id=key, category=selected, rows=tuple(fact.row for fact in ordered[start:start + _BATCH_SIZE]),
+                id=key, category=selected, rows=tuple(rows),
                 sources=sources, next_rule_id=f"{key}-01",
             ))
     return tuple(batches)

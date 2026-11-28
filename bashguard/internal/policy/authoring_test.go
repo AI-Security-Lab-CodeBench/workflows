@@ -71,6 +71,9 @@ func TestLogicalNamedChildrenAndBoundaries(t *testing.T) {
 			t.Fatalf("wrong %s: %+v", field, view.Fields)
 		}
 	}
+	if _, err := Inspect(source, "tree.TopLevelPipelines[0].LastStage[1]"); err == nil {
+		t.Fatal("an index on a singular child was accepted")
+	}
 	substitution, err := Inspect(source, "tree.TopLevelPipelines[0].LastStage.Args[1].Parts[0].Parts[1]")
 	if err != nil || substitution.Kind != "CommandSubstitution" {
 		t.Fatalf("substitution = %+v, %v", substitution, err)
@@ -143,6 +146,10 @@ func TestTruncatedDescendantsAreNotEmpty(t *testing.T) {
 	result, err := preview.Evaluate(t.Context(), "printf "+strings.Repeat(" word", 140), Context{})
 	if err != nil || result.Status != "insufficient" {
 		t.Fatalf("bounded walk = %+v, %v", result, err)
+	}
+	result, err = preview.Evaluate(t.Context(), `[[ -n x ]]`, Context{})
+	if err != nil || result.Status != "insufficient" {
+		t.Fatalf("opaque starting node = %+v, %v", result, err)
 	}
 	view, err := Inspect("printf "+strings.Repeat(" word", 140), "tree.Statements[0]")
 	if err != nil || !slices.ContainsFunc(view.Fields, func(field TreeField) bool {

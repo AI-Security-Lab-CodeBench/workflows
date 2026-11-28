@@ -119,6 +119,9 @@ func predicateEnv() (*cel.Env, error) {
 
 func compilePredicate(env *cel.Env, rule Rule) (compiledRule, *cel.Ast, error) {
 	result := compiledRule{rule: rule}
+	if rule.CaptureGuarded && strings.Contains(rule.When, "//") {
+		return result, nil, captureError(rule, "omit comments from learned predicates; put a concise explanation in rationale")
+	}
 	checked, issues := env.Compile(rule.When)
 	if issues.Err() != nil {
 		return result, nil, &RuleError{RuleID: rule.ID, Field: "when", Detail: issues.Err().Error()}
