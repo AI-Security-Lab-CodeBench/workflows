@@ -8,6 +8,7 @@ type Document struct {
 	Source   string        `json:"source"`
 	Nodes    []Node        `json:"nodes"`
 	Calls    []Call        `json:"calls"`
+	Pipeline PipelineFacts `json:"pipeline"`
 	Eligible bool          `json:"eligible"`
 	Reasons  []string      `json:"reasons"`
 }

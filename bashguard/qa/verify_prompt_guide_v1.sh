@@ -10,7 +10,7 @@ jq -e '
   keys == ["examples", "instructions"] and
   (.instructions | type == "string" and length > 0) and
   (.examples | type == "array" and length > 0) and
-  ([.examples[].steps[].id] | length > 0 and length == (unique | length))
+  ([.examples[].steps[]?.id] | length > 0 and length == (unique | length))
 ' "$guide" >/dev/null
 
 (
@@ -71,15 +71,15 @@ replay() {
     '
 }
 
-jq -c '.examples[].steps[]' "$guide" >"$tmp/steps.jsonl"
+jq -c '.examples[].steps[]?' "$guide" >"$tmp/steps.jsonl"
 while IFS= read -r step; do
     printf '%s\n' "$step" >"$tmp/step.json"
     replay "$(jq -r '.id' "$tmp/step.json")"
 done <"$tmp/steps.jsonl"
 
 jq -ce '
-    [.examples[].steps[]] as $steps
-    | [.examples[] | .decision // empty] as [$decision]
+    [.examples[].steps[]?] as $steps
+    | [.examples[].decision | objects] as [$decision]
     | [$decision.keep_rule_ids[] as $id
         | $steps[] | select(.rule.id == $id and .expected_tool_response.kind == "passed")] as $keep
     | [$decision.drop_rule_ids[] as $id | $steps[] | select(.rule.id == $id)] as $drop

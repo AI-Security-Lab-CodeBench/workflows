@@ -79,6 +79,7 @@ func Analyze(source string) (Document, error) {
 			doc.Calls = append(doc.Calls, record)
 		}
 	}
+	doc.Pipeline = pipelineFacts(file, doc.Calls)
 	if len(file.Stmts) != 1 {
 		doc.Reasons = append(doc.Reasons, "requires_one_top_level_statement")
 		return doc, nil

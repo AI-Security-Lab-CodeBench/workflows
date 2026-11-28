@@ -64,6 +64,7 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 			"ast_nodes":        document.ASTNodes,
 			"argv":             argv,
 			"nodes":            document.Nodes,
+			"pipeline":         document.Pipeline,
 			"context":          facts,
 		})
 		if err != nil || types.IsError(value) || types.IsUnknown(value) {
