@@ -57,10 +57,11 @@ type analysisRow struct {
 }
 
 type analysisView struct {
-	Eligible bool           `json:"eligible"`
-	Reasons  []string       `json:"reasons"`
-	Nodes    []analyze.Node `json:"nodes"`
-	Calls    []analyze.Call `json:"calls"`
+	Eligible bool                  `json:"eligible"`
+	Reasons  []string              `json:"reasons"`
+	Nodes    []analyze.Node        `json:"nodes"`
+	Calls    []analyze.Call        `json:"calls"`
+	Pipeline analyze.PipelineFacts `json:"pipeline"`
 }
 
 type analysisResponse struct {
@@ -140,7 +141,9 @@ func (h *handler) analyze(w http.ResponseWriter, r *http.Request) {
 				setBashPosition(result.Error, problem)
 			}
 		} else {
-			result.Analysis = &analysisView{Eligible: doc.Eligible, Reasons: doc.Reasons, Nodes: doc.Nodes, Calls: doc.Calls}
+			result.Analysis = &analysisView{
+				Eligible: doc.Eligible, Reasons: doc.Reasons, Nodes: doc.Nodes, Calls: doc.Calls, Pipeline: doc.Pipeline,
+			}
 		}
 		results = append(results, result)
 	}

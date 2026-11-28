@@ -4,8 +4,10 @@
 train commands. Capture groups rows by native shell node kinds and masked
 argument roles. Train prompts and receipt pages expose ordered roles, recognized
 public CLI selectors and AST node relationships, not raw command strings,
-filenames, unknown values or embedded programs. Syntax is not evidence of an
-operation's behavior. The model compares masked rows and reviewed labels,
+filenames, unknown values or embedded programs. For a direct two-call pipeline,
+they also expose operand-free runtime facts about the documented CLI form on
+each side. AST syntax alone does not establish either side's behavior. The
+model compares masked rows and reviewed labels,
 then submits its own predicate and synthetic fixtures as one `add_rule`
 package when the evidence supports it. Capture supplies no prewritten packages
 for the batch and can finish with uncovered rows. A learned allow must have a

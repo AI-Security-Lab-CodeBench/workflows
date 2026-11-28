@@ -13,7 +13,11 @@ on the internal `backend` network. It has no published port or credentials.
   schema as evaluation, but no bundle and at most eight rows. It returns the pin
   and ordered `{id,analysis}` or `{id,error}` outcomes. Analysis includes native
   literal eligibility, structural nodes (ID, parent, kind, operator and UTF-8
-  byte ranges), and parsed call words. This endpoint is private: call words
+  byte ranges), parsed call words, and `pipeline` (`direct`, `left`, `right`).
+  The pipeline sides contain only the booleans `http_response_body_stdout` and
+  `shell_source_stdin`. `direct` requires a single foreground two-call `|`
+  without redirections or assignments. False side facts mean the documented
+  invocation was not established. This endpoint is private: call words
   include raw values for local role projection and counterfactual construction.
   Do not forward its unprojected response to a model, provider or log.
 - `POST /v1/evaluate` takes one UTF-8 JSON document:

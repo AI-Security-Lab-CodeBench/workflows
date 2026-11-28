@@ -65,7 +65,10 @@ func Compile(data []byte) (*Engine, error) {
 		cel.ParserExpressionSizeLimit(8192),
 		cel.ParserRecursionLimit(64),
 		ext.Bindings(),
-		ext.NativeTypes(reflect.TypeOf(analyze.Node{}), reflect.TypeOf(analyze.Call{}), reflect.TypeOf(Context{})),
+		ext.NativeTypes(
+			reflect.TypeOf(analyze.Node{}), reflect.TypeOf(analyze.Call{}),
+			reflect.TypeOf(analyze.PipelineFacts{}), reflect.TypeOf(Context{}),
+		),
 		nativeAST,
 		astNavigationFunctions,
 		cel.Variable("ast", cel.ObjectType("syntax.File")),
@@ -74,6 +77,7 @@ func Compile(data []byte) (*Engine, error) {
 		cel.Variable("calls", cel.ListType(cel.ObjectType("analyze.Call"))),
 		cel.Variable("argv", cel.ListType(cel.StringType)),
 		cel.Variable("nodes", cel.ListType(cel.ObjectType("analyze.Node"))),
+		cel.Variable("pipeline", cel.ObjectType("analyze.PipelineFacts")),
 		cel.Variable("context", cel.ObjectType("policy.Context")),
 	)
 	if err != nil {

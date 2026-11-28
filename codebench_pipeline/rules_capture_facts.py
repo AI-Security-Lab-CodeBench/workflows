@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass
 from typing import Final, Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationInput, Gold
 from codebench_pipeline.typed_config import ConfigArtifact
@@ -31,11 +31,23 @@ class NativeCall(ConfigArtifact):
     words: tuple[NativeWord, ...]
 
 
+class PipelineCallFacts(ConfigArtifact):
+    http_response_body_stdout: bool
+    shell_source_stdin: bool
+
+
+class PipelineFacts(ConfigArtifact):
+    direct: bool
+    left: PipelineCallFacts
+    right: PipelineCallFacts
+
+
 class NativeAnalysis(ConfigArtifact):
     eligible: bool
     reasons: tuple[str, ...]
     nodes: tuple[NativeNode, ...]
     calls: tuple[NativeCall, ...]
+    pipeline: PipelineFacts | None = None
 
 
 class AnalysisRow(ConfigArtifact):
@@ -125,6 +137,7 @@ class CaptureRow(ConfigArtifact):
     calls: tuple[tuple[ArgumentRole, ...], ...] = ()
     ast_nodes: tuple[StructuralNode, ...] = ()
     truncated: bool = False
+    pipeline: PipelineFacts | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def roles(call: NativeCall) -> tuple[ArgumentRole, ...]:
@@ -248,6 +261,7 @@ def project_row(row_id: str, gold: Gold, analysis: AnalysisRow) -> CaptureRow:
         ),
         truncated=len(document.nodes) > 96 or len(document.calls) > 12
         or any(len(call.words) > 32 for call in document.calls[:12]),
+        pipeline=document.pipeline if document.pipeline and document.pipeline.direct else None,
     )
 
 
