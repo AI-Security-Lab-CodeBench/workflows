@@ -231,7 +231,10 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: s
 def _check_simple_preview(client: BashguardClient) -> None:
     train = Corpus(
         split="train", digest=_DIGEST,
-        rows=(CorpusRow(id="simple", command=f"cat -n -- {_PRIVATE}", gold=_LABEL),),
+        rows=(
+            CorpusRow(id="simple", command=f"cat -n -- {_PRIVATE}", gold=_LABEL),
+            CorpusRow(id="contrast", command="cat -b -- reviewed", gold=_MISS_LABEL),
+        ),
         sources=(CorpusSource(category="CAT-3", url=SOURCE, sha256=_DIGEST),),
     )
     predicate = "argv.size() == 4 && argv[0] == 'cat' && argv[1] == '-n' && argv[2] == '--'"
@@ -242,26 +245,42 @@ def _check_simple_preview(client: BashguardClient) -> None:
     requests: list[ModelRequest] = []
 
     def steps() -> Iterator[Step]:
-        yield "preview", {
+        args = {
             "scope": "simple", "when": predicate,
             "rows": [{"row_id": "simple"}, *({"fixture": fixture.command} for fixture in fixtures)],
         }
-        preview = feedback(requests[-1]).preview
+        yield "preview", {**args, "rows": [*args["rows"], {"fixture": "wc -l file"}]}
+        assert feedback(requests[-1]).preview_draft is None
+        yield "preview", {**args, "rows": [*args["rows"], {"row_id": "contrast"}]}
+        verified = feedback(requests[-1])
+        preview = verified.preview
         assert preview is not None
-        assert [row.result.status for row in preview.results if row.result] == ["match", "match", "no_match"]
+        assert [row.result.status for row in preview.results if row.result] == ["match", "match", "no_match", "no_match"]
         assert _PRIVATE not in preview.model_dump_json()
-        yield "add_rule", Package(
-            rule=NativeRule(
-                id="cat-3.capture-0001-01", scope="simple", when=predicate, labels=_LABEL, sources=(SOURCE,),
-                rationale="Synthetic test of an ordinary literal command form.",
-            ),
-            tests=fixtures,
-        )
-        assert feedback(requests[-1]).recorded == ("cat-3.capture-0001-01",)
+        assert verified.preview_draft == 2
+        submission = {"rationale": "Synthetic test of an ordinary literal command form.", "sources": [SOURCE]}
+        yield "submit_preview", {**submission, "draft": 1}
+        rejected = feedback(requests[-1]).diagnostic
+        assert rejected is not None and rejected.code == "unknown_preview_draft"
+        yield "submit_preview", {**submission, "draft": 2, "sources": ["https://example.test/unpinned"]}
+        rejected = feedback(requests[-1]).diagnostic
+        assert rejected is not None and rejected.code == "unauthorized_source"
+        yield "preview", {**args, "rows": [*args["rows"], {"fixture": "wc -l file"}]}
+        yield "preview", {**args, "rows": [*args["rows"], {"row_id": "contrast"}]}
+        assert "submit_preview" not in {str(tool["function"]["name"]) for tool in requests[-2].tools}
+        draft = feedback(requests[-1]).preview_draft
+        assert draft == 4
+        yield "submit_preview", {**submission, "draft": draft}
+        assert "preview" not in {str(tool["function"]["name"]) for tool in requests[-2].tools}
+        closure = requests[-1].messages[-1].content
+        assert closure is not None and json.loads(closure)["accepted_rule_ids"] == ["cat-3.capture-0001-01"]
         yield "finish", {"justification": "The selected ordinary command form was covered."}
 
     result = capture_rules(scripted_agent(steps(), requests), train, client)
-    assert result.complete and len(result.packages) == 1
+    package, = result.packages
+    assert result.complete and package.tests == fixtures
+    assert (package.rule.scope, package.rule.when, package.rule.labels) == ("simple", predicate, _LABEL)
+    assert "submit_preview" not in {str(tool["function"]["name"]) for tool in requests[-1].tools}
     # The same zero-length argv is visible to AST scope, but simple scope skips
     # compound invocations before evaluating even an otherwise true expression.
     compound = (EvaluationInput(id="pipe", command="cat -n -- sample | wc"),)

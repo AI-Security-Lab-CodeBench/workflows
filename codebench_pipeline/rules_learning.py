@@ -39,6 +39,9 @@ from codebench_pipeline.rules_contracts import (
     FinalizeError,
     FinalizeReceipt,
     FinalizeSubmission,
+    Fixture,
+    Labels,
+    NativeRule,
     Other,
     Package,
 )
@@ -76,6 +79,7 @@ from codebench_pipeline.typed_config import ConfigArtifact
 
 _CAPTURE_TURNS: Final = 8
 _CAPTURE_EXPLORATION_TURNS: Final = _CAPTURE_TURNS - 3
+_CAPTURE_PREVIEW_TURNS: Final = _CAPTURE_TURNS - 2
 _JUDGE_TURNS: Final = 7
 _MAX_JUDGE_BATCHES: Final = 32
 # Leave room for instructions, tool schemas, documentation choices and feedback.
@@ -285,6 +289,20 @@ class _CapturePrompt(CaptureBatch):
     documentation_choices: tuple[DocumentationSearch, ...]
 
 
+class _SubmitPreview(ConfigArtifact):
+    draft: int = Field(ge=1)
+    rationale: str = Field(min_length=1)
+    sources: tuple[str, ...] = Field(min_length=1)
+
+
+@dataclass(frozen=True, slots=True)
+class _PreviewDraft:
+    id: int
+    preview: PreviewInput
+    labels: Labels
+    fixtures: tuple[Fixture, Fixture]
+
+
 def _capture_batch(
     agent: RuleAgent, train: _Train, work: _CaptureWork, facts: dict[str, CaptureFacts],
     analyses: dict[str, AnalysisRow], grounding: LiveGrounding | None,
@@ -299,6 +317,8 @@ def _capture_batch(
     prior_codes = tuple(failure.diagnostic.code for attempt in prior_runs for failure in attempt.failures)
     justification: str | None = None
     reason: CaptureRecoveryReason | None = None
+    draft: _PreviewDraft | None = None
+    preview_count = 0
 
     def authoring_row(row: AuthoringRow, index: int) -> EvaluationInput:
         if row.fixture is not None:
@@ -318,12 +338,44 @@ def _capture_batch(
         return Feedback(inspection=train.client.inspect(authoring_row(params.row, 0), params.path))
 
     def preview(arguments: str) -> Feedback:
+        nonlocal draft, preview_count
+        draft = None
+        preview_count += 1
         params = PreviewInput.model_validate_json(arguments)
         inputs = tuple(authoring_row(row, i) for i, row in enumerate(params.rows))
-        return Feedback(preview=train.client.preview(params.when, inputs, scope=params.scope))
+        result = train.client.preview(params.when, inputs, scope=params.scope)
+        statuses = tuple(row.result.status if row.result is not None else None for row in result.results)
+        if statuses in (("match", "match", "no_match"), ("match", "match", "no_match", "no_match")):
+            anchor, positive, negative, *contrast = params.rows
+            label = next((row.gold for row in rows if row.id == anchor.row_id), None)
+            if (isinstance(label, Labels) and positive.fixture is not None and negative.fixture is not None
+                    and (not contrast or (
+                        contrast[0].row_id is not None and facts[contrast[0].row_id].row.gold != label
+                    ))):
+                draft = _PreviewDraft(
+                    preview_count, params, label,
+                    (Fixture(command=positive.fixture, expected=label), Fixture(command=negative.fixture, expected=Other())),
+                )
+        return Feedback(preview=result, preview_draft=None if draft is None else draft.id)
 
     def add_rule(arguments: str) -> Feedback:
-        package = Package.model_validate_json(arguments)
+        return admit_rule(Package.model_validate_json(arguments))
+
+    def submit_preview(arguments: str) -> Feedback:
+        submission = _SubmitPreview.model_validate_json(arguments)
+        if draft is None or submission.draft != draft.id:
+            raise EvaluationError(Diagnostic(code="unknown_preview_draft", message="Use the current preview_draft number."))
+        package = Package(
+            rule=NativeRule(
+                id=f"{batch.id}-{len(accepted) + 1:02d}", scope=draft.preview.scope, when=draft.preview.when,
+                labels=draft.labels, rationale=submission.rationale, sources=submission.sources,
+            ),
+            tests=draft.fixtures,
+        )
+        return admit_rule(package)
+
+    def admit_rule(package: Package) -> Feedback:
+        nonlocal draft
         rule = package.rule
         expected_id = f"{batch.id}-{len(accepted) + 1:02d}"
         if rule.id != expected_id or rule.labels.category != batch.category:
@@ -367,6 +419,7 @@ def _capture_batch(
         accepted.append(CapturedRule(
             package=package, singleton=receipt, review=_fixture_review(train.client, package, receipt),
         ))
+        draft = None
         return Feedback(
             recorded=(rule.id,), receipts=(view,), next_rule_id=f"{batch.id}-{len(accepted) + 1:02d}",
             trace_status="produced",
@@ -440,15 +493,17 @@ def _capture_batch(
         "Use bounded selectors and guard list indices with size checks. "
         "Start with scope simple and an argv predicate when ordinary literal command form proves an ask or deny; "
         "it needs no AST inspection. Use AST scope for compound structure. Preview with the same scope and "
-        "predicate you will submit, on a positive train row and both exact synthetic fixture commands. "
-        "Use the fourth slot for a similar train row with a different full label when available. "
-        "Submit add_rule next only when the train positive and positive fixture match, the near-miss fixture is "
-        "no_match, and the differently labeled train row is also no_match if included. "
-        "Use the same scope, predicate and exact fixtures in add_rule. If a contrast is not proven, revise or "
-        "abstain. No rule is recorded by preview. "
+        "predicate you will submit. Order rows as: batch train positive, positive fixture, near-miss fixture, "
+        "and a similar differently labeled train row if available. "
+        f"Preview ends after turn {_CAPTURE_PREVIEW_TURNS}; the next turn can submit. "
+        "If feedback returns preview_draft, call submit_preview next with that number, rationale and pinned sources. "
+        "It reuses the exact preview scope, predicate and fixtures with the positive row's reviewed label tuple. "
+        "Alternatively, use add_rule with that same package only when both positives match and every supplied "
+        "contrast is no_match. If a contrast is not proven, revise or abstain. "
         "Insufficient means unknown: change one known structural feature for the contrast, "
         "rather than replacing it with an opaque or dynamic construct. "
-        "Preview runs on masked train Bash; only add_rule checks the original pinned train rows. "
+        "Preview runs on masked train Bash and records nothing. Both submission tools check the original "
+        "pinned train rows through the same gate. "
         "Submit small valid Bash fixtures that differ by the deciding feature. The positive expects the full gold tuple; "
         "the near miss expects only {\"category\":\"other\"}. Copy an exact URL from the top-level sources "
         "into rule.sources. A manual search result is not an authorized citation. "
@@ -474,7 +529,9 @@ def _capture_batch(
             AgentTool("inspect", "Inspect a masked train row or synthetic fixture at a named tree path.",
                       InspectInput, inspect, through_turn=_CAPTURE_EXPLORATION_TURNS),
             AgentTool("preview", "Try a guarded simple argv or AST CEL predicate on masked train rows or fixtures.",
-                      PreviewInput, preview),
+                      PreviewInput, preview, through_turn=_CAPTURE_PREVIEW_TURNS),
+            AgentTool("submit_preview", "Submit the current preview_draft with a rationale and pinned sources.",
+                      _SubmitPreview, submit_preview, available=lambda: draft is not None),
             AgentTool("add_rule", "Evaluate a package and record it only if it passes.", Package, add_rule),
             AgentTool("page_evaluation", "Read a train-only page using a number returned in receipts[].receipt.",
                       PageInput, evidence.page, available=lambda: bool(evidence.receipts)),
