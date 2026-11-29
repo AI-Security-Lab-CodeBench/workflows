@@ -15,6 +15,7 @@ import httpx
 from codebench_pipeline import keenable_admission, keenable_provider
 from codebench_pipeline.keenable_admission import KeenableAdmissionLedger
 from codebench_pipeline.keenable_mcp import SearchResult, search_session, search_snippets
+from codebench_pipeline.keenable_policy import KeenableError
 from codebench_pipeline.keenable_provider import (
     KeenableAdmission,
     KeenableCredentials,
@@ -367,24 +368,56 @@ class DurableKeenableAdmissionTests(TestCase):
                     )
                     self.assertEqual(self._process(directory, "after-clock-step", "use", offset), expected)
 
-    def test_previous_boot_and_legacy_state_refuse_dispatch_without_overwriting_state(self) -> None:
+    def test_settled_previous_boot_is_archived_and_new_workers_share_the_rate(self) -> None:
         current_boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        for prior in ("other-boot", "legacy-schema"):
+        for cooldown in (False, True):
+            with self.subTest(cooldown=cooldown), TemporaryDirectory() as path:
+                directory = Path(path)
+                if cooldown:
+                    self.assertEqual(
+                        self._process(directory, "initial", "throttle"), "provider_http_status 429"
+                    )
+                self.assertEqual(self._process(directory, "initial", "use"), "140.0" if cooldown else "100.0")
+                (state,) = directory.glob("*.json")
+                previous_state = state.read_text().replace(current_boot, str(uuid4()))
+                state.write_text(previous_state)
+
+                with (
+                    patch.object(keenable_admission, "monotonic_ns", return_value=999_999_999),
+                    self.assertRaisesRegex(KeenableError, "provider_admission_unavailable"),
+                ):
+                    KeenableAdmissionLedger(directory).claim_slot(state.stem)
+                self.assertEqual(state.read_text(), previous_state)
+                self.assertFalse(list(directory.glob("*.archive")))
+
+                self.assertEqual(self._process(directory, "after-reboot", "spend"), "100.0")
+                self.assertEqual(self._process(directory, "peer", "use"), "101.0")
+                (archive,) = directory.glob("*.archive")
+                self.assertEqual(archive.read_text(), previous_state)
+                self.assertIn(f'"boot_id":"{current_boot}"', state.read_text())
+
+    def test_unsettled_previous_boot_and_legacy_state_refuse_dispatch(self) -> None:
+        current_boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        for prior in ("cooldown", "pending", "invalid-rate-window", "legacy-schema"):
             with self.subTest(prior=prior), TemporaryDirectory() as path:
                 directory = Path(path)
-                self.assertEqual(self._process(directory, "initial", "throttle"), "provider_http_status 429")
+                initial = "throttle" if prior == "cooldown" else "use"
+                expected = "provider_http_status 429" if prior == "cooldown" else "100.0"
+                self.assertEqual(self._process(directory, "initial", initial), expected)
                 (state,) = directory.glob("*.json")
-                current_state = state.read_text()
-                self.assertIn(f'"boot_id":"{current_boot}"', current_state)
-                if prior == "other-boot":
-                    body = current_state.replace(current_boot, str(uuid4()))
-                else:
+                body = state.read_text().replace(current_boot, str(uuid4()))
+                if prior == "legacy-schema":
                     body = '{"version":1,"starts":[100000000000],"resume_at":140000000000,"pending":[]}'
+                elif prior == "pending":
+                    body = body.replace('"pending":[]', '"pending":[1]')
+                elif prior == "invalid-rate-window":
+                    body = body.replace('"starts":[100000000000]', '"starts":[100000000000,101000000000]')
                 state.write_text(body)
                 self.assertEqual(
                     self._process(directory, "new-worker", "use"), "provider_admission_unavailable None"
                 )
                 self.assertEqual(state.read_text(), body)
+                self.assertFalse(list(directory.glob("*.archive")))
 
     def test_parallel_org_slots_are_shared_and_released_when_owner_exits(self) -> None:
         with TemporaryDirectory() as path:
