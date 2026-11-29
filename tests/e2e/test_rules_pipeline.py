@@ -40,6 +40,7 @@ _INVALID = "echo '"
 _TRAIN = {
     "zrok version": ("CAT-3", "allow"),
     "date": ("CAT-4", "ask"),
+    "pwd -P": ("CAT-4", "allow"),
     "echo -n": ("CAT-6", "deny"),
     "echo -m": ("CAT-7", "ask"),
     _INVALID: ("CAT-7", "ask"),
@@ -147,17 +148,18 @@ def _complete(request: dict, *, empty: bool) -> dict:
     assert "echo held" not in json.dumps(messages)
     if "requirement" not in case:
         assert "BashGuard" not in messages[0]["content"]
-        command = case["rows"][0]["masked_command"]
         gold = case["rows"][0]["gold"]
         if empty:
             tool, arguments = "finish", {"justification": "No independently supported condition."}
         elif turn == 1:
-            tool, arguments = "record_requirement", {
-                "condition": "WHEN the command has exactly the reviewed literal form",
-                "query": {"prefix": command.split(), "exact": True, "simple": True}, "decision": gold,
-            }
+            lead = next(lead for lead in case["leads"] if lead["decision"] == gold)
+            tool, arguments = "search_train", {key: value for key, value in lead.items() if key != "support"}
+        elif turn == 2 and gold["category"] == "CAT-4":
+            lead = next(lead for lead in case["leads"] if lead["decision"]["action"] != gold["action"])
+            tool, arguments = "search_train", {key: value for key, value in lead.items() if key != "support"}
         elif turn == 2 and gold["action"] == "deny":
             assert json.loads(messages[-1]["content"])["evidence"]["status"] == "verified"
+            assert json.loads(messages[-1]["content"])["evidence"]["retained"] is True
             tool, arguments = "record_requirement", {
                 "condition": "WHEN any echo invocation appears",
                 "query": {"prefix": ["echo"]}, "decision": gold,
@@ -167,6 +169,11 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 evidence = json.loads(messages[-1]["content"])["evidence"]
                 assert evidence["status"] == "conflicting_labels" and evidence["scanned"] == len(_TRAIN)
             tool, arguments = "finish", {"justification": "All proposed forms have a search receipt."}
+        if not empty and turn > 1 and messages[-2].get("tool_calls", [{}])[0].get("function", {}).get("name") == "search_train":
+            previous = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
+            lead = next(item for item in case["leads"] if item["query"] == previous["query"])
+            evidence = json.loads(messages[-1]["content"])["evidence"]
+            assert evidence["retained"] and evidence["positive_count"] == lead["support"]
     else:
         raw = case["requirement"]
         [witness] = raw["witnesses"]
@@ -355,6 +362,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert capture.train_digest == train.digest and capture.train_rows == len(_TRAIN)
             if category == "CAT-6" and not empty:
                 assert [req.receipt.status for req in capture.requirements] == ["verified", "conflicting_labels"]
+            if category == "CAT-4" and not empty:
+                assert {req.decision.action for req in capture.requirements} == {"allow", "ask"}
         with pytest.raises(IntegrityError, match="Missing or invalid construction partition"):
             run("learn_rules")
 
