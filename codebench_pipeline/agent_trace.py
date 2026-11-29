@@ -20,6 +20,7 @@ type ToolName = Literal[
     "search_documentation",
     "fetch_documentation",
     "add_rule",
+    "submit_preview",
     "inspect",
     "preview",
     "page_evaluation",

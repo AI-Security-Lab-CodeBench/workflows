@@ -109,6 +109,7 @@ class Feedback(ConfigArtifact):
     documentation: DocumentationFeedback | None = None
     inspection: Inspection | None = None
     preview: PredicatePreview | None = None
+    preview_draft: int | None = None
     trace_status: Literal["produced", "abstained", "returned"] = Field(default="returned", exclude=True)
     dropped_ids: tuple[str, ...] = Field(default=(), exclude=True)
 

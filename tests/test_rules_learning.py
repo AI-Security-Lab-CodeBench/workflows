@@ -672,6 +672,9 @@ def test_capture_turn_budget_forces_terminal_and_records_exhaustion() -> None:
     batch = result.batches[0]
     assert not result.complete and batch.run.status == "exhausted" and batch.justification is None
     assert len(requests) == len(batch.run.request_sha256) == 9 and not calls
+    assert "preview" in {tool["function"]["name"] for tool in requests[5].tools}
+    assert "preview" not in {tool["function"]["name"] for tool in requests[6].tools}
+    assert "add_rule" in {tool["function"]["name"] for tool in requests[6].tools}
     assert requests[-2].tool_choice == "required"
     assert requests[-1].tool_choice == {"type": "function", "function": {"name": "finish"}}
     assert len(requests[-1].tools) == 1

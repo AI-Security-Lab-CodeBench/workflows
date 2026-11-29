@@ -46,16 +46,21 @@ the decision, observed field reads and CEL clause locations. The prompt asks
 the capturer to preview the exact synthetic positive and near-miss commands
 before submitting a rule. Simple preview uses the classifier's literal
 invocation gate; it does not verify learned allow shapes. When available, a
-fourth example is a real train contrast with a different label tuple. When a
-fixture has insufficient evidence, feedback explains how to construct a
+fourth example is a real train contrast with a different label tuple. If both
+positives match and every contrast is false, `submit_preview` can refer to the
+current `preview_draft`. The worker copies the reviewed label, exact predicate,
+scope and fixtures; the capturer still supplies the rationale and pinned
+sources. The same `add_rule` gate checks the package. Drafts last only within
+the current conversation and are replaced by another preview or cleared on
+admission. When a fixture has insufficient evidence, feedback explains how to construct a
 contrast that can be proved false. An opaque starting node does
 not prove that a descendant list is empty. These tools send only validated
 masked Bash for train rows to the pinned service. An unparsed train row has no
 tree to inspect. `add_rule` still gates on the original pinned train rows and
 authored fixtures. Capture offers inspection and documentation fetch during the
 first five authoring turns. Search ends one turn earlier to leave time for fetch.
-Two subsequent authoring turns keep preview, submission, and receipt-based
-repair available before closure. The capture Data tab shows labels, gate identity
+The sixth turn ends preview, leaving the seventh for submission or
+receipt-based repair before closure. The capture Data tab shows labels, gate identity
 and counts and, when available, structural evidence for one matching fixture
 and a near miss. Model-authored predicates can contain arbitrary local names and remain
 in the private rule package, along with train commands and fixture source.
