@@ -261,7 +261,10 @@ def require_filename_invariance(
     if not probes:
         return
     results = client.evaluate(Bundle(rules=(package.rule,)), probes)
-    if any(row.error is not None or row.result.rule_ids != (package.rule.id,) for row in results):
+    for row in results:
+        if row.error is not None:
+            raise EvaluationError(row.error)
+    if any(row.result.rule_ids != (package.rule.id,) for row in results):
         raise EvaluationError(Diagnostic(
             code="filename_overfit", phase="gate", rule_id=package.rule.id, field="when",
             message="Matching behavior changed after replacing a masked filename with a benign filename.",

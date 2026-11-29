@@ -112,7 +112,7 @@ def _check_rule(
         receipt = evaluate_package(client, package, train)
         hit_ids = tuple(row.id for row in receipt.rows if rule.id in row.rule_ids)
         wrong_ids = tuple(row.id for row in receipt.rows if row.rule_ids and (not row.passed or row.id not in support))
-        error_ids = _replay_errors(receipt, input_errors)
+        error_ids = _replay_errors(receipt, input_errors) + tuple(row.id for row in receipt.fixtures if row.error)
         if not receipt.fixtures_passed:
             raise EvaluationError(Diagnostic(code="fixture_mismatch", message="A native classification fixture failed"))
         if wrong_ids or error_ids or not hit_ids:
