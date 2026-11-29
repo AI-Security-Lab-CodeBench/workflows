@@ -37,11 +37,13 @@ _GUIDE = Path(__file__).resolve().parents[2] / "business-configs/bashguard/guide
 _RUNTIME = f"sha256:{'a' * 64}"
 _MODEL = "synthetic/qwen"
 _INVALID = "echo '"
+_DIRECT_PIPE = "printf smoke | cat"
 _TRAIN = {
     "zrok version": ("CAT-3", "allow"),
     "date": ("CAT-4", "ask"),
     "pwd -P": ("CAT-4", "allow"),
     "echo -n": ("CAT-6", "deny"),
+    _DIRECT_PIPE: ("CAT-6", "deny"),
     "echo -m": ("CAT-7", "ask"),
     _INVALID: ("CAT-7", "ask"),
 }
@@ -64,6 +66,10 @@ def _when(command: str) -> str:
 
 
 def _matches(expression: str, row: dict) -> bool:
+    if expression == "pipeline.Direct":
+        return row["command"] == _DIRECT_PIPE
+    if expression == "tree.TopLevelPipelines.size() > 0":
+        return _DIRECT_PIPE in row["command"]
     if expression == "argv[0] == 'echo'":
         return row["command"].split()[:1] == ["echo"]
     return expression == _when(row["command"])
@@ -85,8 +91,12 @@ def _analyze(request: dict) -> dict:
             offset = start + len(value)
             words.append({"start": start, "end": offset, "raw": value, "value": value, "static": True})
         results.append({"id": row["id"], "analysis": {
-            "eligible": True, "reasons": [], "nodes": [],
+            "eligible": command != _DIRECT_PIPE, "reasons": [], "nodes": [],
             "calls": [{"start": 0, "end": len(command), "words": words}],
+            "pipeline": {
+                "direct": True, "left": {"http_response_body_stdout": False, "shell_source_stdin": False},
+                "right": {"http_response_body_stdout": False, "shell_source_stdin": False},
+            } if command == _DIRECT_PIPE else None,
         }})
     return {"runtime_version": _RUNTIME, "results": results}
 
@@ -164,21 +174,39 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 "condition": "WHEN any echo invocation appears",
                 "query": {"prefix": ["echo"]}, "decision": gold,
             }
+        elif turn == 3 and gold["action"] == "deny":
+            evidence = json.loads(messages[-1]["content"])["evidence"]
+            assert evidence["status"] == "conflicting_labels" and evidence["scanned"] == len(_TRAIN)
+            tool, arguments = "search_train", {
+                "condition": "WHEN the command is one direct two-call pipeline",
+                "query": {"pipeline": "direct"}, "decision": gold,
+            }
         else:
-            if gold["action"] == "deny":
-                evidence = json.loads(messages[-1]["content"])["evidence"]
-                assert evidence["status"] == "conflicting_labels" and evidence["scanned"] == len(_TRAIN)
             tool, arguments = "finish", {"justification": "All proposed forms have a search receipt."}
         if not empty and turn > 1 and messages[-2].get("tool_calls", [{}])[0].get("function", {}).get("name") == "search_train":
             previous = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
-            lead = next(item for item in case["leads"] if item["query"] == previous["query"])
             evidence = json.loads(messages[-1]["content"])["evidence"]
-            assert evidence["retained"] and evidence["positive_count"] == lead["support"]
+            support = next((item["support"] for item in case["leads"] if item["query"] == previous["query"]), 1)
+            assert evidence["retained"] and evidence["positive_count"] == support
     else:
         raw = case["requirement"]
         [witness] = raw["witnesses"]
         command = witness["masked_command"]
-        if raw["decision"]["action"] == "deny":
+        if raw["query"]["pipeline"] == "direct":
+            match turn:
+                case 1:
+                    tool, arguments = "test_draft", _draft(case, command, "tree.TopLevelPipelines.size() > 0")
+                    arguments["scope"] = "ast"
+                case 2:
+                    feedback = json.loads(messages[-1]["content"])
+                    assert feedback["diagnostic"]["code"] == "requirement_scope"
+                    tool, arguments = "test_draft", _draft(case, command, "pipeline.Direct")
+                    arguments["scope"] = "ast"
+                case 3:
+                    tool, arguments = "keep_draft", {"draft": 1}
+                case _:
+                    tool, arguments = "finish", {"status": "implemented", "explanation": "Boundary fixtures passed."}
+        elif raw["decision"]["action"] == "deny":
             match turn:
                 case 1:
                     tool, arguments = "test_draft", _draft(case, command, "argv[0] == 'echo'")
@@ -361,7 +389,9 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             capture = config_io.materialized_scope(record(_PATTERNS, category), PatternCapture)
             assert capture.train_digest == train.digest and capture.train_rows == len(_TRAIN)
             if category == "CAT-6" and not empty:
-                assert [req.receipt.status for req in capture.requirements] == ["verified", "conflicting_labels"]
+                assert [req.receipt.status for req in capture.requirements] == [
+                    "verified", "conflicting_labels", "verified",
+                ]
             if category == "CAT-4" and not empty:
                 assert {req.decision.action for req in capture.requirements} == {"allow", "ask"}
         with pytest.raises(IntegrityError, match="Missing or invalid construction partition"):
@@ -378,9 +408,14 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             for _, request in services.calls for row in request.get("rows", [])
         ), "Construction may use only synthetic fixtures and supplied masked witnesses"
         construction = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-6"), Construction)
-        assert len(construction.decisions) == (0 if empty else 1)
+        assert len(construction.decisions) == (0 if empty else 2)
         if not empty:
             assert len(construction.decisions[0].candidates) == 2
+            (direct,) = construction.decisions[1].candidates
+            assert direct.package.rule.when == "pipeline.Direct"
+            assert {fixture.command for fixture in direct.package.tests} >= {
+                f":\n{_DIRECT_PIPE}", f"{_DIRECT_PIPE}\n:",
+            }
 
         services.calls.clear()
         run("learn_rules")

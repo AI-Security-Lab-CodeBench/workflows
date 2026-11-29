@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from codebench_pipeline.rules_capture_facts import AnalysisRow, allow_shape
-from codebench_pipeline.rules_construction import Construction
+from codebench_pipeline.rules_construction import Construction, direct_pipeline_contrasts
 from codebench_pipeline.rules_contracts import (
     Diagnostic,
     EvaluatedRow,
@@ -98,6 +98,13 @@ def _check_rule(
             or not any(test.expected == _OTHER for test in package.tests)
         ):
             raise EvaluationError(Diagnostic(code="requirement_contract", message="Package differs from its requirement"))
+        if requirement.query.pipeline is not None:
+            positive = next(test.command for test in package.tests if test.expected == rule.labels)
+            negative = {test.command for test in package.tests if test.expected == _OTHER}
+            if not set(direct_pipeline_contrasts(positive)).issubset(negative):
+                raise EvaluationError(Diagnostic(
+                    code="requirement_contract", message="Direct pipeline package lacks statement-boundary fixtures",
+                ))
         if rule.labels.action == "allow":
             seen = {
                 allow_shape(analyses[row_id]) for row_id in support if row_id in analyses

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Final, Literal
 
 from pydantic import Field
@@ -39,7 +40,10 @@ CONSTRUCTION_PROMPT: Final = (
     "Example type repair: tree.TopLevelPipelines.exists(p, p.Direct) is invalid: p is a LogicalNode. "
     "For a direct two-call top-level pipeline use pipeline.Direct; for logical node structure select fields "
     "such as p.Stages or p.LastStage. These are different receivers. "
-    "A direct-pipeline near miss can change a single pipe to a conditional operator. "
+    "A direct pipeline requires exactly one statement. An existential check on tree.TopLevelPipelines can match "
+    "even when an unrelated statement runs first or last. For the documented HTTP-body-to-shell condition use "
+    "pipeline.Direct && pipeline.Left.HttpResponseBodyStdout && pipeline.Right.ShellSourceStdin. "
+    "The workbench checks unrelated preceding and following statements as automatic direct-pipeline near misses. "
     "Example vocabulary failure: argv == ['docker','compose','up','-d'] parses as CEL but an unsupported "
     "public token remains unsupported even if -d alone is public. Do not substitute raw source or argv regex. "
     "Example simple allow: argv == ['pwd','-P'] with positive `pwd -P` and near miss `pwd -L`. For a supported "
@@ -49,6 +53,7 @@ CONSTRUCTION_PROMPT: Final = (
     "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
     "Use an observable near miss, and narrow the predicate if both forms match."
 )
+CONSTRUCTION_PROMPT_DIGEST: Final = sha256(CONSTRUCTION_PROMPT.encode()).hexdigest()
 
 
 class DraftInput(ConfigArtifact):
@@ -86,6 +91,7 @@ class Construction(ConfigArtifact):
     capture_digest: Digest
     runtime_version: str
     guide_sha256: Digest
+    authoring_sha256: Digest | None = None
     inference_digest: Digest
     decisions: tuple[ConstructionDecision, ...]
 
@@ -93,6 +99,10 @@ class Construction(ConfigArtifact):
 class _WorkItem(ConfigArtifact):
     requirement: Requirement
     sources: tuple[CorpusSource, ...]
+
+
+def direct_pipeline_contrasts(command: str) -> tuple[str, str]:
+    return f":\n{command}", f"{command}\n:"
 
 
 @dataclass(slots=True)
@@ -147,8 +157,16 @@ class _Workbench:
         matches = len(draft.matches)
         rows = tuple(EvaluationInput(id=f"draft:{i}", command=command) for i, command in enumerate(commands))
         shapes: tuple[tuple[str, ...], ...] = ()
+        positives = self.client.analyze(rows[:matches])
+        for analyzed in positives:
+            if analyzed.error is not None:
+                raise EvaluationError(analyzed.error)
+            if analyzed.analysis is None or self.requirement.query.matches(analyzed.analysis) is not True:
+                raise EvaluationError(Diagnostic(
+                    code="requirement_scope", message="Every positive fixture must satisfy the checked requirement.",
+                ))
         if labels.action == "allow":
-            supported = {allow_shape(analysis) for analysis in self.client.analyze(rows[:matches])}
+            supported = {allow_shape(analysis) for analysis in positives}
             if draft.scope != "simple" or None in supported:
                 raise EvaluationError(Diagnostic(
                     code="unsupported_allow_shape",
@@ -166,6 +184,19 @@ class _Workbench:
                     code="fixture_mismatch", message="First rows must match; every near miss must return no_match.",
                 ),
             )
+        contrasts = (
+            tuple(command for command in direct_pipeline_contrasts(draft.matches[0]) if command not in commands)
+            if self.requirement.query.pipeline is not None else ()
+        )
+        if contrasts:
+            contrast_preview = self._preview(draft.when, tuple(
+                EvaluationInput(id=f"boundary:{i}", command=command) for i, command in enumerate(contrasts)
+            ), draft.scope)
+            if any(row.result is None or row.result.status != "no_match" for row in contrast_preview.results):
+                return Feedback(preview=contrast_preview, diagnostic=Diagnostic(
+                    code="requirement_scope",
+                    message="A single direct pipeline must stop matching with an unrelated statement before or after it.",
+                ))
         rule = NativeRule(
             id=f"{self.requirement.id}-{len(self.tested) + 1:02d}", scope=draft.scope,
             when=draft.when, labels=labels, rationale=draft.rationale, sources=(draft.source,),
@@ -173,7 +204,7 @@ class _Workbench:
         )
         package = Package(
             rule=rule, tests=tuple(Fixture(command=text, expected=labels if i < matches else Other())
-                                   for i, text in enumerate(commands)),
+                                   for i, text in enumerate(commands + contrasts)),
         )
         self.tested.append(Candidate(package=package, preview=preview))
         return Feedback(preview=preview, preview_draft=len(self.tested))
@@ -227,5 +258,6 @@ def construct_rules(
         ))
     return Construction(
         capture=capture, capture_digest=capture_digest, runtime_version=client.runtime_version,
-        guide_sha256=agent.guide_sha256, inference_digest=inference_digest, decisions=tuple(decisions),
+        guide_sha256=agent.guide_sha256, authoring_sha256=CONSTRUCTION_PROMPT_DIGEST,
+        inference_digest=inference_digest, decisions=tuple(decisions),
     )

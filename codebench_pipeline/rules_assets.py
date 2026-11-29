@@ -44,7 +44,7 @@ from codebench_pipeline.rules_artifacts import (
     record_rules_evidence,
 )
 from codebench_pipeline.rules_capture_grounding import CaptureGrounding
-from codebench_pipeline.rules_construction import Construction, construct_rules
+from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Construction, construct_rules
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
 from codebench_pipeline.rules_finalization import verify_rules
@@ -365,6 +365,7 @@ def rules_finalize(
             build.capture.category != category or build.capture.train_digest != train.digest
             or build.capture.train_rows != len(train.rows) or build.runtime_version != settings.runtime.version
             or build.capture.parser_version != settings.runtime.version or build.guide_sha256 != settings.policy.guide_sha256
+            or build.authoring_sha256 != CONSTRUCTION_PROMPT_DIGEST
             or build.capture.guide_sha256 != PATTERN_GUIDE_DIGEST or build.capture.selection != settings.policy.sample
             or build.capture.inference_digest != settings.inference_digest
             or build.inference_digest != settings.inference_digest
