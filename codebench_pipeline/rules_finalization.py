@@ -168,12 +168,19 @@ def verify_rules(client: BashguardClient, train: Corpus, constructions: tuple[Co
             if not decision.candidates:
                 ledger.append(RequirementCheck(requirement_id=requirement.id, status="unimplemented"))
                 continue
+            packages = tuple(candidate.package for candidate in decision.candidates)
+            if requirement.query.simple and requirement.decision.action != "allow":
+                # Native simple scope shares the query's eligibility gate. Allow drafts already require it.
+                packages = tuple(
+                    package.model_copy(update={"rule": package.rule.model_copy(update={"scope": "simple"})})
+                    for package in packages
+                )
             checks = tuple(
-                _check_rule(candidate.package, requirement, train, client, analyses, input_errors)
-                for candidate in decision.candidates
+                _check_rule(package, requirement, train, client, analyses, input_errors)
+                for package in packages
             )
             passed = tuple(
-                (candidate.package, check) for candidate, check in zip(decision.candidates, checks, strict=True)
+                (package, check) for package, check in zip(packages, checks, strict=True)
                 if check.diagnostic is None
             )
             covered = {row_id for _, check in passed for row_id in check.hit_ids}
