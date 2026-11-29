@@ -54,7 +54,7 @@ def sample_input(split: Split, *, for_capture: bool = False) -> AssetIn:
     )
 
 
-def _sources_digest(sources: MergeSettings) -> str:
+def sources_digest(sources: MergeSettings) -> str:
     return fingerprint([[key, digest] for key, digest in sorted(sources.category_digests.items())])
 
 
@@ -62,7 +62,7 @@ def _categories_digest(categories: tuple[Category, ...]) -> str:
     return fingerprint([str(category) for category in sorted(categories)])
 
 
-def _current_merge_digest(instance: DagsterInstance, split: Split) -> str:
+def current_merge_digest(instance: DagsterInstance, split: Split) -> str:
     record = current_materialization(instance, AssetKey([split, "merged_rows"]), CODEBENCH_DATASET_ID)
     if record is None:
         raise IntegrityError(f"No current {split} merge; materialize it before sampling")
@@ -77,7 +77,7 @@ def require_sample(
         sample.corpus.split != split or sample.version != SAMPLING_VERSION or sample.selection != selection
         or sample.required_categories != tuple(sorted(required_categories))
         or sample.corpus.category_sources_digests != sources.category_digests
-        or sample.source_digest != _current_merge_digest(instance, split)
+        or sample.source_digest != current_merge_digest(instance, split)
     ):
         raise IntegrityError(f"The {split} sample is stale or belongs to another split; rematerialize it")
     return sample.pin
@@ -92,12 +92,12 @@ def require_frozen_train_source(
     if materialization is None:
         raise IntegrityError("Train sample has no materialization evidence")
     metadata = materialization.metadata
-    source = _current_merge_digest(instance, "train")
+    source = current_merge_digest(instance, "train")
     if (
         metadata.get(_SAMPLE_DIGEST) != TextMetadataValue(pin.digest)
         or metadata.get(_SAMPLE_ROWS) != IntMetadataValue(pin.row_count)
         or metadata.get(_MERGE_DIGEST) != TextMetadataValue(source)
-        or metadata.get(_SOURCES_DIGEST) != TextMetadataValue(_sources_digest(sources))
+        or metadata.get(_SOURCES_DIGEST) != TextMetadataValue(sources_digest(sources))
         or metadata.get(_SAMPLE_VERSION) != TextMetadataValue(SAMPLING_VERSION)
         or metadata.get(_SAMPLE_CATEGORIES) != TextMetadataValue(_categories_digest(categories))
     ):
@@ -131,7 +131,7 @@ def _sample_asset(split: Split) -> AssetsDefinition:
         pin = sample.pin
         return Output(sample, data_version=DataVersion(pin.digest), metadata={
             _MERGE_DIGEST: MetadataValue.text(sample.source_digest),
-            _SOURCES_DIGEST: MetadataValue.text(_sources_digest(settings.sources)),
+            _SOURCES_DIGEST: MetadataValue.text(sources_digest(settings.sources)),
             _SAMPLE_DIGEST: MetadataValue.text(pin.digest),
             _SAMPLE_ROWS: MetadataValue.int(pin.row_count),
             _SAMPLE_VERSION: MetadataValue.text(sample.version),

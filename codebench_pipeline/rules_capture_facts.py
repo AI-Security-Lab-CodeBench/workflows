@@ -114,6 +114,8 @@ PUBLIC_PROGRAMS: Final = {**dict.fromkeys(_POSIX_PROGRAMS, "POSIX utility"),
 _RENAME: Final = ("codebench-probe-notes.txt", "codebench-probe-record.csv")
 _ORDINARY_FILENAME = re.compile(r"(?P<prefix>\./)?(?P<name>\w[\w. -]*)")
 _CODECS: Final = frozenset({"base32", "base64"})
+# zrok v1.0.0's public version subcommand takes no arguments and only prints local build information.
+_VERSION_FORMS: Final = frozenset({("zrok", "version")})
 _CODEC_SELECTORS: Final = frozenset({"-d", "--decode", "-i", "--ignore-garbage"})
 DECIMAL_ROLE: Final = "@decimal"
 _LITERAL_SHAPE_ROLES: Final = frozenset({"program", "selector", "option_boundary", "filename", "stdin", "numeric"})
@@ -238,6 +240,9 @@ def allow_shape(analysis: AnalysisRow) -> tuple[str, ...] | None:
     doc = analysis.analysis
     if doc is None or not doc.eligible or len(doc.calls) != 1:
         return None
+    words = doc.calls[0].words
+    if all(word.static for word in words) and (argv := tuple(word.value for word in words)) in _VERSION_FORMS:
+        return argv
     arguments = roles(doc.calls[0])
     if (not 1 <= len(arguments) <= 32 or arguments[0].token not in OPERATIONS.keys() | _CODECS
             or arguments[0].token == "awk"):

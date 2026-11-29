@@ -27,6 +27,7 @@ const publicCLITokens = `
 	-F -v -f -n -b --number --number-nonblank -u --utc --universal -q --quiet --silent --verbose
 	-l -a -d -h -la -al --all -L -P --logical --physical --dereference --file-system
 	-c -m -w --bytes --lines --decode -i --ignore-garbage
+	zrok version
 `
 
 var publicNames = strings.Fields(publicCLITokens + " curl wget bash")

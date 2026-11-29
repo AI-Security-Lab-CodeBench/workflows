@@ -14,8 +14,10 @@ from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_artifacts import FinalizedRules, RulesDedupArtifact
 from codebench_pipeline.rules_authoring import PreviewRow
+from codebench_pipeline.rules_construction import Construction
 from codebench_pipeline.rules_contracts import Category, NativeRule
 from codebench_pipeline.rules_learning import CaptureResult
+from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_registration_config import HistoricalRegisteredRules, RulesRuntime, SplitPin
 from codebench_pipeline.rules_settings import (
     RULES_REGISTRATION,
@@ -59,23 +61,27 @@ class CaptureProjection(QueryModel):
 
 type RulesOutput = (
     HistoricalRegisteredRules | CaptureSettingsProjection | LearningSettingsProjection
-    | CaptureProjection | RulesDedupArtifact | FinalizedRules
+    | CaptureProjection | RulesDedupArtifact | FinalizedRules | PatternCapture | Construction
 )
 
 RULES_RUN_CONTRACTS: Final[dict[tuple[str, ...], type[RulesOutput]]] = {
     tuple(RULES_REGISTRATION.path): HistoricalRegisteredRules,
     tuple(mapping_key("rules_capture").path): CaptureSettingsProjection,
+    tuple(mapping_key("patterns_capture").path): CaptureSettingsProjection,
+    tuple(mapping_key("rules_construction").path): CaptureSettingsProjection,
     tuple(mapping_key("rules_dedup").path): LearningSettingsProjection,
     tuple(mapping_key("rules_finalize").path): LearningSettingsProjection,
     tuple(mapping_key("rules_eval").path): LearningSettingsProjection,
     ("codebench", "rules_capture"): CaptureProjection,
+    ("codebench", "patterns_capture"): PatternCapture,
+    ("codebench", "rules_construction"): Construction,
     ("codebench", "rules_dedup"): RulesDedupArtifact,
     ("codebench", "rules_finalize"): FinalizedRules,
 }
 
 RULES_CAPTURE_KEYS: Final = frozenset(
     key for key, contract in RULES_RUN_CONTRACTS.items()
-    if contract in (CaptureProjection, CaptureSettingsProjection)
+    if contract in (CaptureProjection, CaptureSettingsProjection, PatternCapture, Construction)
 )
 
 
@@ -147,6 +153,25 @@ class CapturedRuleRow(PackagedRuleRow):
 
 class FinalizedRuleRow(RuleRow):
     bundle_sha256: Digest
+
+
+class RequirementRow(QueryModel):
+    requirement_id: str
+    category: Category
+    risk: str
+    severity: str
+    action: str
+    status: str
+    support: int
+    counterexamples: int
+    unknown: int
+    scanned: int
+
+
+class ConstructionRow(RequirementRow):
+    candidate_rules: int
+    outcome: str
+    diagnostics: tuple[str, ...]
 
 
 def _fixture_text(fixture: PreviewRow) -> str:
@@ -245,6 +270,28 @@ def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryMod
                 )
                 for batch in result.batches
                 for entry in batch.rules
+            )
+        case PatternCapture(requirements=requirements):
+            return RequirementRow, (
+                RequirementRow(
+                    requirement_id=req.id, **req.decision.model_dump(), status=req.receipt.status,
+                    support=len(req.receipt.positive_ids), counterexamples=len(req.receipt.counterexample_ids),
+                    unknown=len(req.receipt.unknown_ids), scanned=req.receipt.rows_scanned,
+                )
+                for req in requirements
+            )
+        case Construction(capture=capture, decisions=decisions):
+            by_id = {req.id: req for req in capture.requirements}
+            return ConstructionRow, (
+                ConstructionRow(
+                    requirement_id=req.id, **req.decision.model_dump(), status=req.receipt.status,
+                    support=len(req.receipt.positive_ids), counterexamples=len(req.receipt.counterexample_ids),
+                    unknown=len(req.receipt.unknown_ids), scanned=req.receipt.rows_scanned,
+                    candidate_rules=len(decision.candidates),
+                    outcome=decision.finish.status if decision.finish is not None else decision.run.status,
+                    diagnostics=tuple(sorted({failure.diagnostic.code for failure in decision.run.failures})),
+                )
+                for decision in decisions if (req := by_id.get(decision.requirement_id)) is not None
             )
         case RulesDedupArtifact(result=result):
             return PackagedRuleRow, (

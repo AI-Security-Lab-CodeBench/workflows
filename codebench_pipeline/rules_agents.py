@@ -12,7 +12,14 @@ from langgraph.types import Command
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from codebench_pipeline.agent_events import InferenceError
-from codebench_pipeline.agent_trace import ActionResult, ToolName, llm_call, record_graph, tool_call
+from codebench_pipeline.agent_trace import (
+    ActionResult,
+    GraphName,
+    ToolName,
+    llm_call,
+    record_graph,
+    tool_call,
+)
 from codebench_pipeline.batch_labeling_protocol import Completion, ToolCall, tool_schema
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import Digest
@@ -110,6 +117,7 @@ class Feedback(ConfigArtifact):
     inspection: Inspection | None = None
     preview: PredicatePreview | None = None
     preview_draft: int | None = None
+    evidence: dict[str, JsonValue] | None = None
     trace_status: Literal["produced", "abstained", "returned"] = Field(default="returned", exclude=True)
     dropped_ids: tuple[str, ...] = Field(default=(), exclude=True)
 
@@ -240,7 +248,7 @@ class Conversation:
     recovery: Callable[[tuple[str, ...]], TerminalRecovery] | None = None
 
     def run(
-        self, agent: RuleAgent, *, graph_name: Literal["rules_capture", "rules_dedup"], recover_only: bool = False
+        self, agent: RuleAgent, *, graph_name: GraphName, recover_only: bool = False
     ) -> AgentRun:
         messages: list[JsonValue] = [
             {"role": "system", "content": self.prompt + "\nPinned authoring guide:\n" + agent.guide},

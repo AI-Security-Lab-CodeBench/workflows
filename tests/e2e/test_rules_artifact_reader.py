@@ -17,9 +17,11 @@ from codebench_pipeline.dataset_storage_io import dataset_storage_io
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.object_store import StorageConfig, sha256
 from codebench_pipeline.rules_artifacts import FinalizedRules, RulesCaptureArtifact, RulesDedupArtifact
+from codebench_pipeline.rules_construction import Construction, ConstructionDecision, ConstructionFinish
 from codebench_pipeline.rules_contracts import Bundle, EvaluationReceipt, Fixture, Labels, NativeRule, Package
 from codebench_pipeline.rules_learning import CaptureResult
 from codebench_pipeline.rules_metrics import TrainFingerprint
+from codebench_pipeline.rules_patterns import PatternCapture, PatternQuery, Requirement, SearchReceipt
 from codebench_pipeline.rules_registration_config import (
     GuidePin,
     HistoricalRegisteredRules,
@@ -35,9 +37,11 @@ from codebench_pipeline.rules_settings import (
     LearningPins,
     LearningPolicy,
     RulesCaptureSettings,
+    RulesConstructionSettings,
     RulesDedupSettings,
     RulesEvalSettings,
     RulesFinalizeSettings,
+    RulesPatternSettings,
     RulesSampleSettings,
 )
 from codebench_pipeline.rules_similarity import AgentRun, CaptureDecision, CapturedRule, DedupResult
@@ -141,8 +145,36 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         ))
         for category in settings.categories
     ]
+    patterns = PatternCapture(
+        category="CAT-3", train_digest=pins.train.digest, train_rows=pins.train.row_count,
+        seeds=pins.train, selection=policy.sample, parser_version=runtime.version, guide_sha256=pins.guide_sha256,
+        inference_digest=agent.inference_digest, sources=(), runs=(run,),
+        requirements=(Requirement(
+            id="cat-3.req-" + "a" * 20, condition="WHEN " + _PRIVATE, query=PatternQuery(prefix=("pwd",)),
+            decision=labels, witnesses=(), receipt=SearchReceipt(
+                train_digest=pins.train.digest, rows_scanned=17, positive_ids=(_PRIVATE + "_ROW",),
+                counterexample_ids=(), unknown_ids=(),
+            ),
+        ),),
+    )
     return (
         *captures,
+        _Example(("codebench", "patterns_capture"), "CAT-3", patterns),
+        _Example(("codebench", "rules_construction"), "CAT-3", Construction(
+            capture=patterns, capture_digest=sha256(patterns.model_dump_json().encode()),
+            runtime_version=runtime.version, guide_sha256=pins.guide_sha256, inference_digest=agent.inference_digest,
+            decisions=(ConstructionDecision(
+                requirement_id=patterns.requirements[0].id, candidates=(), run=run,
+                finish=ConstructionFinish(status="runtime_gap", explanation=_PRIVATE + "_BLOCKER"),
+            ),),
+        )),
+        _Example(("datasets", "map_patterns_capture_config"), "CAT-3", RulesPatternSettings(
+            category="CAT-3", runtime=runtime, agent=agent,
+            train_sample=RulesSampleSettings(selection=policy.sample, sources=manifests),
+        )),
+        _Example(("datasets", "map_rules_construction_config"), "CAT-3", RulesConstructionSettings(
+            category="CAT-3", runtime=runtime, agent=agent, guide_sha256=pins.guide_sha256,
+        )),
         *(
             _Example(tuple(key.path), "codebench", RulesSampleSettings(selection=policy.sample, sources=manifests))
             for key in (
@@ -277,6 +309,10 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 (("datasets", "map_rules_finalize_config"), "codebench", "guide_sha256", sha256(guide)),
                 (("datasets", "map_rules_eval_config"), "codebench", "sources_digest", sha256(b"CAT-3")),
                 (("codebench", "rules_capture"), "CAT-3", "batch_id", "cat-3.capture-0001"),
+                (("codebench", "patterns_capture"), "CAT-3", "scanned", 17),
+                (("codebench", "rules_construction"), "CAT-3", "outcome", "runtime_gap"),
+                (("datasets", "map_patterns_capture_config"), "CAT-3", "category", "CAT-3"),
+                (("datasets", "map_rules_construction_config"), "CAT-3", "guide_sha256", sha256(guide)),
                 (("codebench", "rules_dedup"), "codebench", "rule_id", _RULE),
                 (("codebench", "rules_finalize"), "codebench", "bundle_sha256", _BUNDLE_SHA),
                 (("codebench", "rules_finalize"), "codebench", "scope", "default"),

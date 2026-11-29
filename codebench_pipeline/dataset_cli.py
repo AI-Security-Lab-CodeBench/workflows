@@ -171,14 +171,18 @@ def main() -> None:
         "rules-sample-train": "sample_rules_train",
         "rules-sample-test": "sample_rules_test",
         "rules-capture": "capture_rules",
+        "patterns-capture": "capture_patterns",
+        "rules-construct": "construct_rules",
+        "rules-finalize": "learn_rules",
         "rules-learn": "learn_rules",
         "rules-eval": "evaluate_rules",
     }
     for name in rules_jobs:
         command = subcommands.add_parser(name, help="Run a manual Bashguard rules job.")
         command.add_argument("--home", type=Path, default=DEFAULT_HOME)
-        if name == "rules-capture":
+        if name in {"rules-capture", "patterns-capture", "rules-construct"}:
             command.add_argument("--category", required=True, help="Selected train category partition.")
+        if name == "rules-capture":
             command.add_argument("--resume-run", type=UUID, help="Resume a specific failed capture run UUID.")
     split_commands = {
         "configure-splits": splits,
@@ -258,7 +262,7 @@ def main() -> None:
         return
     if args.action in rules_jobs:
         job_name = rules_jobs[args.action]
-        partition = args.category if args.action == "rules-capture" else CODEBENCH_DATASET_ID
+        partition = getattr(args, "category", CODEBENCH_DATASET_ID)
         job = build_definitions(args.home).resolve_job_def(job_name)
         run_config: dict[str, object] = {}
         if args.action == "rules-capture" and args.resume_run is not None:

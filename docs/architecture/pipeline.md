@@ -95,29 +95,38 @@ require collection, relabeling, or approval of an existing review queue.
 
 | Stage | Data available | Decision |
 | --- | --- | --- |
-| `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize one private, stratified sample per split. Store only aggregate lineage metadata in Dagster. |
-| `rules_capture` | Masked evidence from one category projection of `rules_train_sample` | Use `inspect` and `preview` to explore masked examples. Submit model-authored packages through `add_rule`, which requires a correct hit, passing fixtures and no wrong matches or evaluator errors on the original projection. A batch may finish without a rule. |
-| `rules_dedup` | Selected category captures and `rules_train_sample` | Replay every captured package on the global train sample before nominating similar rules and rules sharing hits. A failed replay blocks learning. The judge can inspect sampled train evidence and submit a justified add/drop diff. A rewrite is a fresh rule, not an in-place change. |
-| `rules_finalize` | Deduplicated packages and `rules_train_sample` | Replay the complete surviving bundle on the global train sample and freeze it without consulting the holdout. |
-| `rules_eval` | Frozen bundle, train sample lineage metadata, and `rules_test_sample` | Score only the holdout sample. Measure wrong predictions, abstentions, failures, coverage and exact-label accuracy. An uncovered category or an undefined metric is not evidence of perfect precision. |
+| `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize private, stratified discovery seeds and a fixed holdout. |
+| `patterns_capture` | Category seeds, plus the complete pinned `train/merged_rows` across categories | Record `WHEN` requirements and exact reviewed `allow`, `ask`, or `deny` tuples. Search parsed invocation words and structure over every train row. Persist separate support, contradictions, and unknowns. No CEL or BashGuard field names enter this agent's prompt or tools. |
+| `rules_construction` | Persisted requirements, authorized sources, and a few masked witnesses | Use a LangGraph session per verified requirement. Inspect native fields, preview under guarded CEL, test synthetic positives and near misses, and retain exact checked drafts. Record unsupported forms instead of inferring a broader label. |
+| `rules_finalize` | Selected construction partitions, their capture lineage, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Deduplicate exact package duplicates only. |
+| `rules_eval` | Frozen bundle, full train lineage metadata, and `rules_test_sample` | Score the fixed holdout only, using the entire train set to identify exact command overlap. Measure wrong predictions, abstentions, failures, coverage and exact-label accuracy. |
 | `rules_eval_report` | Held-out aggregate metrics only | Publish an interactive HTML summary without model calls or row-level data. |
 
 The trained cohort includes every selected training category, even if no
 learned rule survived for that category.
 
-The rule-authoring guide and the evaluator executable are independently pinned:
-the former determines what the agents see; the latter determines what their
-rules do. A successful batch response must match both the requested evaluator
+The pattern guide, construction guide, and evaluator are pinned. A successful batch response must match both the requested evaluator
 identity and the submitted bundle digest. The pipeline owns the data and scoring;
 [the internal Bashguard service](../../bashguard/HTTP.md) only parses and
 classifies the commands sent to it. Errors, including CEL syntax diagnostics,
 are learning feedback, not negative matches. A fixture expecting `other` means
-the rule must decline to label that example. The judge can justify removing a
-retired rule's tests; every addition is evaluated anew. None of these decisions
+the rule must decline to label that example. Full train replay counts parser
+rejects separately when the pinned analyzer and every evaluator replay agree
+that the row is invalid and unclassified. Unexplained errors, wrong predictions,
+conflicts, and loss of evidenced hits block bundle publication. Those parser
+rejects remain in the full row count and the private receipt. No authoring stage
 may consult the held-out report.
 
 Run these manual jobs with `python -m codebench_pipeline.dataset_cli` in the
-worker. They do not enable a sensor.
+worker: `rules-sample-train`, `patterns-capture --category CAT-N`,
+`rules-construct --category CAT-N`, `rules-finalize`, `rules-sample-test`, then
+`rules-eval`. Capture and construction can be rerun independently per category.
+The original `rules_capture` and `rules_dedup` artifacts remain readable for
+comparison; full-train finalization takes only construction outputs.
+
+For packaged QA before rollout, run an affected scenario with
+`scripts/stack.py e2e <pytest-node> --image codebench/app:<git-sha>`. The harness
+uses a one-off worker and a disposable review database.
 
 1. On an existing deployment, run
    `rules-register --migrate --runtime-version "$RUNTIME_VERSION" --guide-sha256 "$GUIDE_SHA256"`.
@@ -126,9 +135,7 @@ worker. They do not enable a sensor.
    new evaluator and packaged guide identities. Use the evaluator executable's
    SHA-256 with its `sha256:` prefix and the plain SHA-256 of
    `business-configs/bashguard/guide.json`. Omit an override only when its
-   identity is unchanged. Direct-only capture changes the packaged guide;
-   approve its new SHA-256 even if the evaluator version is unchanged.
-   Migration refuses to overwrite a different approved
+   identity is unchanged. Migration refuses to overwrite a different approved
    policy. For initial setup or intentional changes use
    `rules-register --config - --sha256 <digest>` with private JSON on standard
    input; hash the exact file bytes you send. The policy supplies `categories`,
@@ -143,11 +150,12 @@ worker. They do not enable a sensor.
    (for CAT-6-only train: `train-load --category CAT-6`), then `train-merge`,
    then `rules-sample-train`. These commands use the same `--home`. The merge
    and sample both use the singleton `codebench` partition. Run
-   `rules-capture --category <category>` for each approved learning category
-   and then `rules-learn`. Each capture category partition maps to the **same**
-   singleton train sample and receives only its category's rows and source URLs.
-   Dedup and finalization receive the global sampled train corpus, including
-   any sampled rows from non-capture categories. No learning job reads test.
+   `patterns-capture --category <category>` and
+   `rules-construct --category <category>` for each approved learning category,
+   then `rules-finalize`. Capture starts from its category's seeds but tests
+   each requirement on the full train merge. Construction sees only persisted
+   requirements and bounded evidence from capture. Finalization replays all
+   candidates on the full train merge. No learning job reads test.
 3. Run `test-load --category <category>` for **every** configured holdout
    category, then `test-merge`, `rules-sample-test`, and `rules-eval`.
    The merge, sample, evaluation and report use the `codebench` partition.
@@ -170,7 +178,7 @@ Each sample is pinned to its source merge, selection policy, sampler version
 and selected row IDs; train also pins the approved capture categories.
 A changed merge, budget, sampler version or train capture category list requires rematerializing
 the affected sample; a changed train sample also requires recapturing approved
-categories and rerunning `rules-learn` before evaluation. Changing only the
+categories, reconstructing rules and rerunning `rules-finalize` before evaluation. Changing only the
 test merge does not invalidate learning. Old captures and failed capture runs
 from before sampling cannot be reused. These are manual jobs: downstream jobs
 do not silently resample or fall back to full merges.

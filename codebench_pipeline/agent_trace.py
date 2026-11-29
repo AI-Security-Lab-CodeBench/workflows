@@ -11,7 +11,9 @@ from uuid import uuid4
 
 from codebench_pipeline.trace_payloads import PAYLOAD_DIR, save_payload
 
-type GraphName = Literal["labeler", "rules_capture", "rules_dedup", "keenable_planner"]
+type GraphName = Literal[
+    "labeler", "rules_capture", "rules_dedup", "keenable_planner", "patterns_capture", "rules_construction"
+]
 type LlmName = Literal["chat_completions"]
 type ToolName = Literal[
     "query",
@@ -31,6 +33,10 @@ type ToolName = Literal[
     "evaluate_rule",
     "keep_rules",
     "search",
+    "search_train",
+    "record_requirement",
+    "test_draft",
+    "keep_draft",
 ]
 type _NodeName = Literal["complete", "tools", "choose", "search"]
 type _Status = Literal["ok", "error"]
