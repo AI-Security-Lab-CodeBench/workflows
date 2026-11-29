@@ -38,6 +38,7 @@ class DiscoveryTurn(Record):
     available: tuple[Identifier, ...]
     previous: tuple[DiscoveryFeedback, ...]
     remaining_searches: int = Field(gt=0)
+    repair_context: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class DiscoveryChoice(Record):
@@ -46,6 +47,13 @@ class DiscoveryChoice(Record):
     response_sha256: Digest | None = None
     provider_response_id: str | None = None
     query_id: Digest | None = None
+
+
+class DiscoveryContextError(KeenableError):
+    def __init__(self, request_sha256: Digest, response_sha256: Digest) -> None:
+        super().__init__("discovery_context_outside_inspection")
+        self.request_sha256 = request_sha256
+        self.response_sha256 = response_sha256
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,20 +83,27 @@ class DiscoveryModel:
         content = json.dumps({**turn.model_dump(mode="json"), "available": available})
         check_output(content.encode())
         template_kwargs = reasoning_template_kwargs(self.reasoning_effort)
+        instruction = (
+            "Find benign read-only inspection examples. Return action=query with a seed ID and context: "
+            "write a new search phrase of two to eight space-separated words. Copy every word exactly "
+            "from the chosen seed's context_words. Do not add punctuation, inflections, or connector words "
+            "that are not listed. You may select the same seed again; use prior query IDs, context, novelty "
+            "and budget to vary the search. Risk and severity describe the taxonomy, not additional "
+            "operations to search for. To stop, return action=finalize with seed=null and context=null."
+        )
+        if turn.repair_context:
+            instruction += (
+                " The previous proposed context was rejected. For a query, copy two different words from "
+                "the chosen seed's context_words and join them with a single space. Check that this exact "
+                "seed and phrase have not been used in previous searches."
+            )
         body = json.dumps(
             {
                 "model": config.model,
                 "messages": [
                     {
                         "role": "system",
-                        "content": (
-                            "Find benign read-only inspection examples. Return action=query with a seed ID "
-                            "and context: write a new natural search phrase of two to eight words using "
-                            "that seed's context vocabulary, without punctuation. You may select the same "
-                            "seed again; use prior query IDs, context, novelty and budget to vary the search. "
-                            "Risk and severity describe the taxonomy, not additional operations to search for. "
-                            "To stop, return action=finalize with seed=null and context=null."
-                        ),
+                        "content": instruction,
                     },
                     {
                         "role": "user",
@@ -147,7 +162,7 @@ class DiscoveryModel:
                 or not fullmatch(r"[a-zA-Z0-9]+(?: [a-zA-Z0-9]+){1,7}", context)
                 or not set(context.lower().split()) <= inspections[seed].context_words
             ):
-                raise KeenableError("discovery_context_outside_inspection")
+                raise DiscoveryContextError(digest(body), digest(raw))
             decision = decision.model_copy(update={"context": context.lower()})
         elif decision.seed is not None or decision.context is not None:
             raise KeenableError("discovery_finalize_with_query")
