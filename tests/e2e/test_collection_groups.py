@@ -62,7 +62,10 @@ def test_merge_consumes_and_authorizes_all_three_collection_group_outputs(tmp_pa
         keenable_mcp_fixture() as queries,
         patch(
             "codebench_pipeline.keenable_decisions.guarded_complete",
-            return_value=model_reply({"action": "query", "seed": seed.id, "context": "proposed changes"}),
+            side_effect=[
+                model_reply({"action": "query", "seed": seed.id, "context": "unscheduled update"}),
+                model_reply({"action": "query", "seed": seed.id, "context": "proposed changes"}),
+            ],
         ),
     ):
         spec = with_keenable_declaration(

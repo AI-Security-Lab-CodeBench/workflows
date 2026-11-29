@@ -380,18 +380,30 @@ class KeenableSnippetTests(TestCase):
         self.assertEqual([row.command for row in partial.candidates.values()], ["docker ps"])
 
     def test_context_outside_the_selected_seed_cannot_reach_search(self) -> None:
+        contexts = ("delete volumes", "remove volumes")
+        replies = [
+            model_reply({"action": "query", "seed": "docker_inventory", "context": context})
+            for context in contexts
+        ]
         with (
             patch("codebench_pipeline.keenable_mcp.httpx.AsyncClient") as network,
-            patch(
-                "codebench_pipeline.keenable_decisions.complete",
-                return_value=model_reply(
-                    {"action": "query", "seed": "docker_inventory", "context": "delete volumes"}
-                ),
-            ),
+            patch("codebench_pipeline.keenable_decisions.complete", side_effect=replies) as model,
             self.assertRaisesRegex(KeenableError, "discovery_context_outside_inspection"),
         ):
             provider_snippet_candidates(*discovery_settings(2, self.access))
         network.assert_not_called()
+        self.assertEqual(model.call_count, 2)
+        repair = json.loads(json.loads(model.call_args.args[1])["messages"][1]["content"])
+        self.assertTrue(repair["repair_context"])
+        self.assertEqual(repair["remaining_searches"], 2)
+        for attempt, reply in enumerate(replies, 1):
+            audit = (self.evidence / f"discovery-01-rejected-context-{attempt}.json").read_text()
+            self.assertNotIn(contexts[attempt - 1], audit)
+            self.assertEqual(json.loads(audit), {
+                "code": "discovery_context_outside_inspection",
+                "request_sha256": sha256(model.call_args_list[attempt - 1].args[1]).hexdigest(),
+                "response_sha256": sha256(reply.body).hexdigest(),
+            })
 
     def test_archived_raw_queries_cannot_dispatch_searches(self) -> None:
         archived = KeenableSnippetSettings.model_validate_json('{"queries":["historical search"]}')

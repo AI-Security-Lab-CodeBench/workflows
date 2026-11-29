@@ -12,6 +12,7 @@ from .dataframe_io import frame_bytes
 from .dataframe_schemas import CommandCandidatesTable, frame_records, validated_frame
 from .keenable_decisions import (
     DiscoveryChoice,
+    DiscoveryContextError,
     DiscoveryDecision,
     DiscoveryFeedback,
     DiscoveryModel,
@@ -156,6 +157,25 @@ class DiscoveryRun:
         self.check_output(body)
         path.write_bytes(body)
 
+    async def choose(self, model: DiscoveryModel, turn: DiscoveryTurn) -> DiscoveryChoice:
+        turn_number = len(turn.previous) + 1
+        while True:
+            try:
+                return await to_thread.run_sync(model.choose, turn, self.evidence, self.check_output)
+            except DiscoveryContextError as error:
+                attempt = 2 if turn.repair_context else 1
+                self.write_output(
+                    self.evidence / f"discovery-{turn_number:02}-rejected-context-{attempt}.json",
+                    _JSON.dump_json({
+                        "code": str(error),
+                        "request_sha256": error.request_sha256,
+                        "response_sha256": error.response_sha256,
+                    }),
+                )
+                if turn.repair_context:
+                    raise
+                turn = turn.model_copy(update={"repair_context": True})
+
     async def search(self, query: str, limits: tuple[int, int], turn: int) -> SearchResult:
         async def operation(key: str) -> SearchResult:
             async with search_session(key) as session:
@@ -200,7 +220,7 @@ async def _collect(
             available=seeds, previous=tuple(feedback), remaining_searches=limit - len(searches)
         )
         choice = (
-            await to_thread.run_sync(model.choose, turn, access.evidence, access.check_output)
+            await access.choose(model, turn)
             if model is not None
             else DiscoveryChoice(decision=DiscoveryDecision(action="query", seed=seeds[len(searches)]))
         )
