@@ -12,7 +12,7 @@ const redirectOwner = `tree.TopLevelPipelines.exists(pipe,
     call.Program == 'wc' && call.Redirects.exists(r, r.DefaultStdinRead)))`
 
 func TestLogicalPreviewAndEvaluationAgree(t *testing.T) {
-	preview, err := CompilePreview(redirectOwner)
+	preview, err := CompilePreview(redirectOwner, "ast")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestLogicalNamedChildrenAndBoundaries(t *testing.T) {
 		t.Fatalf("unexpected inspection data: %s, %v", encoded, err)
 	}
 	program, err := CompilePreview(`tree.TopLevelPipelines.exists(p,
-		p.descendants(4).exists(n, n.Kind == 'Call' && n.Program == 'wc'))`)
+		p.descendants(4).exists(n, n.Kind == 'Call' && n.Program == 'wc'))`, "ast")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestLogicalNamedChildrenAndBoundaries(t *testing.T) {
 }
 
 func TestUnknownAndShortCircuit(t *testing.T) {
-	preview, err := CompilePreview(`false && tree.Statements[999].Opaque`)
+	preview, err := CompilePreview(`false && tree.Statements[999].Opaque`, "ast")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestUnknownAndShortCircuit(t *testing.T) {
 		!slices.ContainsFunc(result.Clauses, func(c Clause) bool { return c.Result == "not_evaluated" }) {
 		t.Fatalf("short circuit = %+v, %v", result, err)
 	}
-	_, err = CompilePreview(`tree.Statements.exists(s, s.Redirections.size() > 0)`)
+	_, err = CompilePreview(`tree.Statements.exists(s, s.Redirections.size() > 0)`, "ast")
 	if err == nil || !strings.Contains(err.Error(), "LogicalNode fields:") ||
 		!strings.Contains(err.Error(), "Redirects") {
 		t.Fatalf("field diagnostic = %v", err)
@@ -122,7 +122,7 @@ func TestLogicalWordAndBranchScopes(t *testing.T) {
 		s.Then.exists(c, c.Program == 'printf' && c.Args.exists(a,
 			a.Parts.exists(q, q.Kind == 'DoubleQuoted' && q.Parts.exists(p,
 				p.Kind == 'CommandSubstitution' && p.Body.exists(inner, inner.Program == 'pwd'))))))`
-	preview, err := CompilePreview(when)
+	preview, err := CompilePreview(when, "ast")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestLogicalWordAndBranchScopes(t *testing.T) {
 }
 
 func TestTruncatedDescendantsAreNotEmpty(t *testing.T) {
-	preview, err := CompilePreview(`tree.Statements[0].descendants(1).size() == 0`)
+	preview, err := CompilePreview(`tree.Statements[0].descendants(1).size() == 0`, "ast")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestPreviewKeepsNativeCostLimit(t *testing.T) {
 		!strings.Contains(err.Error(), "cost limit") {
 		t.Fatalf("native cost limit = %v", err)
 	}
-	preview, err := CompilePreview(when)
+	preview, err := CompilePreview(when, "ast")
 	if err != nil {
 		t.Fatal(err)
 	}

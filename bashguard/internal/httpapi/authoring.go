@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -57,9 +58,10 @@ type previewRow struct {
 
 func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		RequiredRuntimeVersion RuntimeVersion `json:"required_runtime_version"`
-		When                   string         `json:"when"`
-		Rows                   []rowInput     `json:"rows"`
+		RequiredRuntimeVersion RuntimeVersion  `json:"required_runtime_version"`
+		When                   string          `json:"when"`
+		Scope                  json.RawMessage `json:"scope"`
+		Rows                   []rowInput      `json:"rows"`
 	}
 	if !h.authoringRequest(w, r, &input, &input.RequiredRuntimeVersion) {
 		return
@@ -74,7 +76,17 @@ func (h *handler) preview(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	program, err := policy.CompilePreview(input.When)
+	scope := "ast"
+	if input.Scope != nil {
+		scope = ""
+		if err := json.Unmarshal(input.Scope, &scope); err != nil || (scope != "ast" && scope != "simple") {
+			h.fail(w, http.StatusBadRequest, diagnostic{
+				Code: "invalid_request", Phase: "request", Field: "scope", Message: "scope must be simple or ast",
+			})
+			return
+		}
+	}
+	program, err := policy.CompilePreview(input.When, scope)
 	if err != nil {
 		h.fail(w, http.StatusUnprocessableEntity, diagnostic{
 			Code: "invalid_predicate", Phase: "compile", Field: "when", Message: err.Error(),

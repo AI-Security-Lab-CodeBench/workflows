@@ -26,8 +26,11 @@ on the internal `backend` network. It has no published port or credentials.
   Child lists show their full count and paths for their first eight entries.
   Follow a named path or index another child directly. An empty observed
   list has count zero; unavailable fields and absent optional nodes are `null`.
-- `POST /v1/preview` takes `required_runtime_version`, `when`, and up to four
-  evaluation `rows`. It compiles one capture-guarded AST CEL predicate. It
+- `POST /v1/preview` takes `required_runtime_version`, `when`, up to four
+  evaluation `rows`, and optional `scope` (`ast` by default, or `simple`).
+  It compiles one capture-guarded CEL predicate. Simple preview uses the same
+  literal invocation eligibility as classification: compound and dynamic
+  commands return `no_match` without running the predicate. It
   returns ordered per-row results (`match`, `no_match`, or `insufficient`),
   or row errors, plus `same_logical_tree` for a pair with identical logical
   observations. Field reads use inspectable paths; clauses include source
@@ -35,7 +38,8 @@ on the internal `backend` network. It has no published port or credentials.
   For repeated expressions the clause state is the last recorded value.
   Reads are capped and marked when incomplete. Clause traces are optional;
   the cost-limited native evaluation supplies the decision even if tracing
-  times out. A match here is not a policy decision. Pass only the worker's
+  times out. A match here is not a policy decision and does not check learned
+  allow shapes. Pass only the worker's
   validated masked Bash or validated synthetic fixtures to these routes.
 - `POST /v1/evaluate` takes one UTF-8 JSON document:
   `{"required_runtime_version":"sha256:…","bundle":{…},"rows":[{"id":"row-1","command":"pwd -P","context":{"environment":"unknown","approval":"unknown"}}]}`.

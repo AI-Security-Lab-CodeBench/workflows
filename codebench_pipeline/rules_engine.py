@@ -8,7 +8,7 @@ from typing import Final, TypeVar
 import httpx2
 from pydantic import ValidationError
 
-from codebench_pipeline.rules_authoring import Inspection, InspectionResponse, PredicatePreview
+from codebench_pipeline.rules_authoring import Inspection, InspectionResponse, PredicatePreview, PreviewScope
 from codebench_pipeline.rules_capture_facts import AnalysisBatch, AnalysisRow, filename_probes
 from codebench_pipeline.rules_contracts import (
     Bundle,
@@ -139,13 +139,17 @@ class BashguardClient:
             raise EvaluationError(Diagnostic(code="response_rows", message="Inspector returned the wrong row or path"))
         return response.inspection
 
-    def preview(self, when: str, rows: tuple[EvaluationInput, ...]) -> PredicatePreview:
-        body = json.dumps({
+    def preview(
+        self, when: str, rows: tuple[EvaluationInput, ...], *, scope: PreviewScope = "ast",
+    ) -> PredicatePreview:
+        payload = {
             "required_runtime_version": self.runtime_version, "when": when,
             "rows": [row.model_dump(mode="json") for row in rows],
-        }).encode()
+        }
+        if scope != "ast":
+            payload["scope"] = scope
         with self._client() as client:
-            response = self._post(client, "/v1/preview", body, PredicatePreview)
+            response = self._post(client, "/v1/preview", json.dumps(payload).encode(), PredicatePreview)
         self._require_pin(response.runtime_version)
         if tuple(row.id for row in response.results) != tuple(row.id for row in rows):
             raise EvaluationError(Diagnostic(code="response_rows", message="Preview returned the wrong row IDs"))
