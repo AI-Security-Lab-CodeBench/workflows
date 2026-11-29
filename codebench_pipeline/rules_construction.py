@@ -32,7 +32,8 @@ from codebench_pipeline.typed_config import ConfigArtifact
 CONSTRUCTION_PROMPT: Final = (
     "Implement just this verified requirement, with guarded BashGuard CEL. Its exact four label axes are supplied "
     "by the harness. Do not infer a different label, add context, or execute any command. "
-    "Use inspect for logical field names and preview for type checking or experiments. "
+    "Use the first two turns for inspect if needed, then test a draft. Do not inspect a witness repeatedly. "
+    "Use preview for a specific type question, then call test_draft and keep the passing draft. "
     "A checked AST predicate can still be too broad: make the near miss differ in the deciding feature only. "
     "Use test_draft early; it compiles and tests synthetic positive and near-miss fixtures with the pinned runtime. "
     "Retain a successful draft with keep_draft. You can retain multiple drafts for disjoint forms. "
@@ -43,11 +44,14 @@ CONSTRUCTION_PROMPT: Final = (
     "A direct pipeline requires exactly one statement. An existential check on tree.TopLevelPipelines can match "
     "even when an unrelated statement runs first or last. For the documented HTTP-body-to-shell condition use "
     "pipeline.Direct && pipeline.Left.HttpResponseBodyStdout && pipeline.Right.ShellSourceStdin. "
-    "The workbench checks unrelated preceding and following statements as automatic direct-pipeline near misses. "
+    "The workbench checks unrelated preceding and following statements for every positive and applies the native "
+    "pipeline guard to the retained predicate. "
     "Example vocabulary failure: argv == ['docker','compose','up','-d'] parses as CEL but an unsupported "
     "public token remains unsupported even if -d alone is public. Do not substitute raw source or argv regex. "
     "Example simple allow: argv == ['pwd','-P'] with positive `pwd -P` and near miss `pwd -L`. For a supported "
     "filename operand use a size and selector check and leave the filename itself out of CEL. "
+    "For a simple prefix condition with no flag, test argv.size() >= 1 && argv[0] == '<public program>' "
+    "with a synthetic invocation of that program and a different public program as the near miss. "
     "The exact `zrok version` invocation (no other arguments) is also supported by this runtime; "
     "the older coreutils list in the registered guide predates this version-display shape. "
     "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
@@ -101,8 +105,8 @@ class _WorkItem(ConfigArtifact):
     sources: tuple[CorpusSource, ...]
 
 
-def direct_pipeline_contrasts(command: str) -> tuple[str, str]:
-    return f":\n{command}", f"{command}\n:"
+def direct_pipeline_contrasts(commands: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(contrast for command in commands for contrast in (f":\n{command}", f"{command}\n:")))
 
 
 @dataclass(slots=True)
@@ -185,7 +189,7 @@ class _Workbench:
                 ),
             )
         contrasts = (
-            tuple(command for command in direct_pipeline_contrasts(draft.matches[0]) if command not in commands)
+            tuple(command for command in direct_pipeline_contrasts(draft.matches) if command not in commands)
             if self.requirement.query.pipeline is not None else ()
         )
         if contrasts:
@@ -197,9 +201,23 @@ class _Workbench:
                     code="requirement_scope",
                     message="A single direct pipeline must stop matching with an unrelated statement before or after it.",
                 ))
+        when = draft.when
+        if self.requirement.query.pipeline is not None:
+            guard = "pipeline.Direct"
+            if self.requirement.query.pipeline == "http_body_to_shell":
+                guard += " && pipeline.Left.HttpResponseBodyStdout && pipeline.Right.ShellSourceStdin"
+            when = f"{guard} && (\n{when}\n)"
+            preview = self._preview(when, rows, draft.scope)
+            if any(
+                row.result is None or row.result.status != expected
+                for row, expected in zip(preview.results, expectations, strict=True)
+            ):
+                return Feedback(preview=preview, diagnostic=Diagnostic(
+                    code="requirement_scope", message="The required pipeline guard must preserve the fixture outcomes.",
+                ))
         rule = NativeRule(
             id=f"{self.requirement.id}-{len(self.tested) + 1:02d}", scope=draft.scope,
-            when=draft.when, labels=labels, rationale=draft.rationale, sources=(draft.source,),
+            when=when, labels=labels, rationale=draft.rationale, sources=(draft.source,),
             capture_guarded=True, capture_allow_shapes=shapes,
         )
         package = Package(
@@ -244,8 +262,10 @@ def construct_rules(
         run = Conversation(
             prompt=CONSTRUCTION_PROMPT, payload=_WorkItem(requirement=statement, sources=capture.sources),
             tools=(
-                AgentTool("inspect", "List runtime field names, values, and types for a node.", InspectInput, bench.inspect),
-                AgentTool("preview", "Compile guarded CEL and preview up to four inputs.", PreviewInput, bench.preview),
+                AgentTool("inspect", "List runtime field names, values, and types for a node.",
+                          InspectInput, bench.inspect, through_turn=2),
+                AgentTool("preview", "Compile guarded CEL and preview up to four inputs.",
+                          PreviewInput, bench.preview, through_turn=4),
                 AgentTool("test_draft", "Check guarded CEL and the required positive and near-miss fixtures.",
                           DraftInput, bench.test),
                 AgentTool("keep_draft", "Retain the exact tested package by draft number.", DraftSelection, bench.keep),

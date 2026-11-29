@@ -38,12 +38,15 @@ _RUNTIME = f"sha256:{'a' * 64}"
 _MODEL = "synthetic/qwen"
 _INVALID = "echo '"
 _DIRECT_PIPE = "printf smoke | cat"
+_DIRECT_PIPE_OTHER = "printf demo | cat"
+_PIPELINES = (_DIRECT_PIPE, _DIRECT_PIPE_OTHER)
 _TRAIN = {
     "zrok version": ("CAT-3", "allow"),
     "date": ("CAT-4", "ask"),
     "pwd -P": ("CAT-4", "allow"),
     "echo -n": ("CAT-6", "deny"),
     _DIRECT_PIPE: ("CAT-6", "deny"),
+    _DIRECT_PIPE_OTHER: ("CAT-6", "deny"),
     "echo -m": ("CAT-7", "ask"),
     _INVALID: ("CAT-7", "ask"),
 }
@@ -66,10 +69,10 @@ def _when(command: str) -> str:
 
 
 def _matches(expression: str, row: dict) -> bool:
-    if expression == "pipeline.Direct":
-        return row["command"] == _DIRECT_PIPE
+    if expression in {"pipeline.Direct", "pipeline.Direct && (\npipeline.Direct\n)"}:
+        return row["command"] in _PIPELINES
     if expression == "tree.TopLevelPipelines.size() > 0":
-        return _DIRECT_PIPE in row["command"]
+        return any(command in row["command"] for command in _PIPELINES)
     if expression == "argv[0] == 'echo'":
         return row["command"].split()[:1] == ["echo"]
     return expression == _when(row["command"])
@@ -91,12 +94,12 @@ def _analyze(request: dict) -> dict:
             offset = start + len(value)
             words.append({"start": start, "end": offset, "raw": value, "value": value, "static": True})
         results.append({"id": row["id"], "analysis": {
-            "eligible": command != _DIRECT_PIPE, "reasons": [], "nodes": [],
+            "eligible": command not in _PIPELINES, "reasons": [], "nodes": [],
             "calls": [{"start": 0, "end": len(command), "words": words}],
             "pipeline": {
                 "direct": True, "left": {"http_response_body_stdout": False, "shell_source_stdin": False},
                 "right": {"http_response_body_stdout": False, "shell_source_stdin": False},
-            } if command == _DIRECT_PIPE else None,
+            } if command in _PIPELINES else None,
         }})
     return {"runtime_version": _RUNTIME, "results": results}
 
@@ -162,7 +165,10 @@ def _complete(request: dict, *, empty: bool) -> dict:
         if empty:
             tool, arguments = "finish", {"justification": "No independently supported condition."}
         elif turn == 1:
-            lead = next(lead for lead in case["leads"] if lead["decision"] == gold)
+            lead = next(
+                lead for lead in case["leads"] if lead["decision"] == gold
+                and (gold["action"] != "deny" or lead["query"]["prefix"] == ["echo"])
+            )
             tool, arguments = "search_train", {key: value for key, value in lead.items() if key != "support"}
         elif turn == 2 and gold["category"] == "CAT-4":
             lead = next(lead for lead in case["leads"] if lead["decision"]["action"] != gold["action"])
@@ -186,22 +192,25 @@ def _complete(request: dict, *, empty: bool) -> dict:
         if not empty and turn > 1 and messages[-2].get("tool_calls", [{}])[0].get("function", {}).get("name") == "search_train":
             previous = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
             evidence = json.loads(messages[-1]["content"])["evidence"]
-            support = next((item["support"] for item in case["leads"] if item["query"] == previous["query"]), 1)
+            support = next(
+                (item["support"] for item in case["leads"] if item["query"] == previous["query"]), len(_PIPELINES),
+            )
             assert evidence["retained"] and evidence["positive_count"] == support
     else:
         raw = case["requirement"]
-        [witness] = raw["witnesses"]
-        command = witness["masked_command"]
+        command = raw["witnesses"][0]["masked_command"]
         if raw["query"]["pipeline"] == "direct":
             match turn:
                 case 1:
                     tool, arguments = "test_draft", _draft(case, command, "tree.TopLevelPipelines.size() > 0")
                     arguments["scope"] = "ast"
+                    arguments["matches"] = list(_PIPELINES)
                 case 2:
                     feedback = json.loads(messages[-1]["content"])
                     assert feedback["diagnostic"]["code"] == "requirement_scope"
                     tool, arguments = "test_draft", _draft(case, command, "pipeline.Direct")
                     arguments["scope"] = "ast"
+                    arguments["matches"] = list(_PIPELINES)
                 case 3:
                     tool, arguments = "keep_draft", {"draft": 1}
                 case _:
@@ -412,10 +421,9 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         if not empty:
             assert len(construction.decisions[0].candidates) == 2
             (direct,) = construction.decisions[1].candidates
-            assert direct.package.rule.when == "pipeline.Direct"
-            assert {fixture.command for fixture in direct.package.tests} >= {
-                f":\n{_DIRECT_PIPE}", f"{_DIRECT_PIPE}\n:",
-            }
+            assert direct.package.rule.when == "pipeline.Direct && (\npipeline.Direct\n)"
+            boundary = {command for text in _PIPELINES for command in (f":\n{text}", f"{text}\n:")}
+            assert {fixture.command for fixture in direct.package.tests} >= boundary
 
         services.calls.clear()
         run("learn_rules")
@@ -434,6 +442,12 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             allow = next(rule for rule in finalized.bundle.rules if rule.labels.action == "allow")
             assert allow.capture_allow_shapes == (("zrok", "version"),)
             assert all(rule.when != "argv[0] == 'echo'" for rule in finalized.bundle.rules)
+            assert direct.package.rule in finalized.bundle.rules
+            assert any(
+                boundary <= {row["command"] for row in request["rows"]}
+                for path, request in services.calls if path == "/v1/evaluate"
+                and request["bundle"]["rules"] == [direct.package.rule.model_dump(mode="json")]
+            )
 
         services.calls.clear()
         run("evaluate_rules")

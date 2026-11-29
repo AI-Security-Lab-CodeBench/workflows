@@ -399,6 +399,7 @@ def rules_finalize(
             pins=pins, bundle=bundle, bundle_sha256=receipt.bundle_sha256, train_scope="full",
             training=TrainFingerprint.from_corpus(train, categories=pins.categories),
             train_sources_digest=sources_digest(settings.train_sources),
+            pattern_guide_sha256=PATTERN_GUIDE_DIGEST, construction_prompt_sha256=CONSTRUCTION_PROMPT_DIGEST,
         ),
         metadata={
             "rules": len(bundle.rules), "bundle digest": receipt.bundle_sha256, "Train digest": pins.train.digest,
@@ -448,8 +449,10 @@ def rules_eval(
         if (
             finalized.pins.train.digest != train_source
             or finalized.train_sources_digest != sources_digest(settings.train_sources)
+            or finalized.pattern_guide_sha256 != PATTERN_GUIDE_DIGEST
+            or finalized.construction_prompt_sha256 != CONSTRUCTION_PROMPT_DIGEST
         ):
-            raise IntegrityError("Frozen bundle does not match the current full train")
+            raise IntegrityError("Frozen bundle does not match the current full train or authoring policy")
     if train_source == sample.source_digest or finalized.pins.train.digest == test_pin.digest:
         raise IntegrityError("Holdout evaluation requires distinct train and test snapshots")
     receipt = evaluate_corpus(

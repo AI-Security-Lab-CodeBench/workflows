@@ -68,6 +68,8 @@ class FinalizedRules(ConfigArtifact):
     training: TrainFingerprint
     train_scope: Literal["sample", "full"] = "sample"
     train_sources_digest: Digest | None = None
+    pattern_guide_sha256: Digest | None = None
+    construction_prompt_sha256: Digest | None = None
 
 
 @input_manager(required_resource_keys={TRAIN_TABLE_IO})
