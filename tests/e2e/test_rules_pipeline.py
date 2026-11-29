@@ -37,6 +37,7 @@ _GUIDE = Path(__file__).resolve().parents[2] / "business-configs/bashguard/guide
 _RUNTIME = f"sha256:{'a' * 64}"
 _MODEL = "synthetic/qwen"
 _INVALID = "echo '"
+_REDIRECTED_DATE = "date >example.txt"
 _DIRECT_PIPE = "printf smoke | cat"
 _DIRECT_PIPE_OTHER = "printf demo | cat"
 _PIPELINES = (_DIRECT_PIPE, _DIRECT_PIPE_OTHER)
@@ -54,6 +55,7 @@ _TEST = {
     "echo held": ("CAT-5", "allow"),
     "zrok version": ("CAT-3", "allow"),
     "echo -n": ("CAT-6", "deny"),
+    _REDIRECTED_DATE: ("CAT-5", "allow"),
 }
 _PATTERNS = AssetKey(["codebench", "patterns_capture"])
 _CONSTRUCTION = AssetKey(["codebench", "rules_construction"])
@@ -68,7 +70,9 @@ def _when(command: str) -> str:
     return f"argv == {command.split()!r}"
 
 
-def _matches(expression: str, row: dict) -> bool:
+def _matches(expression: str, scope: str, row: dict) -> bool:
+    if row["command"] == _REDIRECTED_DATE:
+        return scope == "ast" and expression == _when("date")
     if expression in {"pipeline.Direct", "pipeline.Direct && (\npipeline.Direct\n)"}:
         return row["command"] in _PIPELINES
     if expression == "tree.TopLevelPipelines.size() > 0":
@@ -107,7 +111,7 @@ def _analyze(request: dict) -> dict:
 def _preview(request: dict) -> dict:
     return {"runtime_version": _RUNTIME, "same_logical_tree": False, "results": [
         {"id": row["id"], "result": {
-            "status": "match" if _matches(request["when"], row) else "no_match",
+            "status": "match" if _matches(request["when"], request.get("scope", "ast"), row) else "no_match",
             "reads": [], "clauses": [], "reads_truncated": False,
         }} for row in request["rows"]
     ]}
@@ -121,7 +125,7 @@ def _evaluate(request: dict, failures: set[str]) -> dict:
     results = []
     for row in request["rows"]:
         invalid = row["command"] == _INVALID
-        hits = [] if invalid else [rule for rule in bundle["rules"] if _matches(rule["when"], row)]
+        hits = [] if invalid else [rule for rule in bundle["rules"] if _matches(rule["when"], rule["scope"], row)]
         result = {"id": row["id"], "result": {
             "status": "matched" if hits else "abstain",
             "basis": "literal_cli_form", "bundle_sha256": digest,
@@ -159,6 +163,7 @@ def _complete(request: dict, *, empty: bool) -> dict:
     case = json.loads(messages[1]["content"])
     turn = len(messages) // 2
     assert "echo held" not in json.dumps(messages)
+    assert _REDIRECTED_DATE not in json.dumps(messages)
     if "requirement" not in case:
         assert "BashGuard" not in messages[0]["content"]
         gold = case["rows"][0]["gold"]
@@ -231,6 +236,9 @@ def _complete(request: dict, *, empty: bool) -> dict:
             match turn:
                 case 1:
                     tool, arguments = "test_draft", _draft(case, command, _when(command))
+                    if raw["decision"]["action"] == "ask":
+                        assert raw["query"]["simple"]
+                        arguments["scope"] = "ast"
                 case 2:
                     feedback = json.loads(messages[-1]["content"])
                     assert feedback["preview_draft"] == 1
@@ -424,6 +432,13 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert direct.package.rule.when == "pipeline.Direct && (\npipeline.Direct\n)"
             boundary = {command for text in _PIPELINES for command in (f":\n{text}", f"{text}\n:")}
             assert {fixture.command for fixture in direct.package.tests} >= boundary
+            cat4 = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-4"), Construction)
+            (drafted_ask,) = (
+                candidate.package.rule
+                for decision in cat4.decisions for candidate in decision.candidates
+                if candidate.package.rule.labels.action == "ask"
+            )
+            assert drafted_ask.scope == "ast"
 
         services.calls.clear()
         run("learn_rules")
@@ -443,6 +458,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert allow.capture_allow_shapes == (("zrok", "version"),)
             assert all(rule.when != "argv[0] == 'echo'" for rule in finalized.bundle.rules)
             assert direct.package.rule in finalized.bundle.rules
+            (ask,) = (rule for rule in finalized.bundle.rules if rule.labels.action == "ask")
+            assert ask == drafted_ask.model_copy(update={"scope": "simple"})
             assert any(
                 boundary <= {row["command"] for row in request["rows"]}
                 for path, request in services.calls if path == "/v1/evaluate"
