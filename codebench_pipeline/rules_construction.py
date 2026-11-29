@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Final, Literal
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_agents import AgentTool, Conversation, Feedback, RuleAgent
@@ -36,8 +36,13 @@ CONSTRUCTION_PROMPT: Final = (
     "Use preview for a specific type question, then call test_draft and keep the passing draft. "
     "A checked AST predicate can still be too broad: make the near miss differ in the deciding feature only. "
     "Use test_draft early; it compiles and tests synthetic positive and near-miss fixtures with the pinned runtime. "
-    "Retain a successful draft with keep_draft. You can retain multiple drafts for disjoint forms. "
-    "Finish as soon as complete or report a specific blocker. Do not try to work around the runtime guards.\n"
+    "Retain each successful draft with keep_draft. One requirement may need several rules: after the first "
+    "retention, look for an uncovered witness or a distinct reviewed form and test a focused sibling rule. "
+    "For example, if a requirement covers the same option with and without an operand and one safe predicate "
+    "does not cover both, test one rule per argument shape, using the other form as a near miss. "
+    "Do not split an already covered form or vary a predicate only to increase the count. "
+    "Witness feedback is from masked examples, not full-train proof. Finish once the distinct supported forms "
+    "are covered, or explain what remains unsupported. Do not try to work around the runtime guards.\n"
     "Example type repair: tree.TopLevelPipelines.exists(p, p.Direct) is invalid: p is a LogicalNode. "
     "For a direct two-call top-level pipeline use pipeline.Direct; for logical node structure select fields "
     "such as p.Stages or p.LastStage. These are different receivers. "
@@ -81,6 +86,7 @@ class ConstructionFinish(ConfigArtifact):
 class Candidate(ConfigArtifact):
     package: Package
     preview: PredicatePreview
+    matched_witness_ids: tuple[str, ...] = ()
 
 
 class ConstructionDecision(ConfigArtifact):
@@ -103,6 +109,7 @@ class Construction(ConfigArtifact):
 class _WorkItem(ConfigArtifact):
     requirement: Requirement
     sources: tuple[CorpusSource, ...]
+    reviewed_support_count: int
 
 
 def direct_pipeline_contrasts(commands: tuple[str, ...]) -> tuple[str, ...]:
@@ -224,7 +231,15 @@ class _Workbench:
             rule=rule, tests=tuple(Fixture(command=text, expected=labels if i < matches else Other())
                                    for i, text in enumerate(commands + contrasts)),
         )
-        self.tested.append(Candidate(package=package, preview=preview))
+        witnesses = tuple(
+            EvaluationInput(id=witness.id, command=witness.masked_command)
+            for witness in self.requirement.witnesses if witness.masked_command
+        )
+        witness_preview = self._preview(when, witnesses, draft.scope) if witnesses else None
+        matched = tuple(
+            row.id for row in witness_preview.results if row.result is not None and row.result.status == "match"
+        ) if witness_preview is not None else ()
+        self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched))
         return Feedback(preview=preview, preview_draft=len(self.tested))
 
     def keep(self, arguments: str) -> Feedback:
@@ -233,7 +248,16 @@ class _Workbench:
             raise EvaluationError(Diagnostic(code="draft_selection", message="Keep up to four tested draft numbers"))
         item = self.tested[selection.draft - 1]
         self.retained[item.package.rule.id] = item
-        return Feedback(recorded=(item.package.rule.id,), trace_status="produced")
+        covered = {row_id for draft in self.retained.values() for row_id in draft.matched_witness_ids}
+        evidence: dict[str, JsonValue] = {
+            "retained_draft_count": len(self.retained),
+            "matched_masked_witness_ids": [row_id for row_id in sorted(covered)],
+            "unmatched_masked_witness_ids": [
+                witness.id for witness in self.requirement.witnesses
+                if witness.masked_command and witness.id not in covered
+            ],
+        }
+        return Feedback(recorded=(item.package.rule.id,), trace_status="produced", evidence=evidence)
 
     def finish(self, arguments: str) -> Feedback:
         closed = ConstructionFinish.model_validate_json(arguments)
@@ -260,7 +284,10 @@ def construct_rules(
             }),
         })
         run = Conversation(
-            prompt=CONSTRUCTION_PROMPT, payload=_WorkItem(requirement=statement, sources=capture.sources),
+            prompt=CONSTRUCTION_PROMPT, payload=_WorkItem(
+                requirement=statement, sources=capture.sources,
+                reviewed_support_count=len(requirement.receipt.positive_ids),
+            ),
             tools=(
                 AgentTool("inspect", "List runtime field names, values, and types for a node.",
                           InspectInput, bench.inspect, through_turn=2),
@@ -268,7 +295,8 @@ def construct_rules(
                           PreviewInput, bench.preview, through_turn=4),
                 AgentTool("test_draft", "Check guarded CEL and the required positive and near-miss fixtures.",
                           DraftInput, bench.test),
-                AgentTool("keep_draft", "Retain the exact tested package by draft number.", DraftSelection, bench.keep),
+                AgentTool("keep_draft", "Retain a tested package and report uncovered masked witnesses.",
+                          DraftSelection, bench.keep),
                 AgentTool("finish", "Report implemented, runtime_gap, or no_valid_draft.", ConstructionFinish, bench.finish),
             ),
             terminal="finish", turns=11, closing_task="Report the outcome of the retained drafts, if any.",

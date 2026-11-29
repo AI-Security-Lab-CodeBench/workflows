@@ -40,6 +40,9 @@ _MODEL = "synthetic/qwen"
 _INVALID = "echo '"
 _REDIRECTED_DATE = "date >example.txt"
 _DATE_PREDICATE = "tree.Statements.exists(s, s.Program == 'date')"
+_ECHO_NO_OPERAND = "echo -n"
+_ECHO_ONE_OPERAND = "echo -n hello"
+_ECHO_OPERAND_PREDICATE = "argv.size() == 3 && argv[0] == 'echo' && argv[1] == '-n'"
 _DIRECT_PIPE = "printf smoke | cat"
 _DIRECT_PIPE_OTHER = "printf demo | cat"
 _PIPELINES = (_DIRECT_PIPE, _DIRECT_PIPE_OTHER)
@@ -47,7 +50,8 @@ _TRAIN = {
     "zrok version": ("CAT-3", "allow"),
     "date": ("CAT-4", "ask"),
     "pwd -P": ("CAT-4", "allow"),
-    "echo -n": ("CAT-6", "deny"),
+    _ECHO_NO_OPERAND: ("CAT-6", "deny"),
+    _ECHO_ONE_OPERAND: ("CAT-6", "deny"),
     _DIRECT_PIPE: ("CAT-6", "deny"),
     _DIRECT_PIPE_OTHER: ("CAT-6", "deny"),
     "echo -m": ("CAT-7", "ask"),
@@ -55,7 +59,7 @@ _TRAIN = {
 }
 _TEST = {
     "zrok version": ("CAT-3", "allow"),
-    "echo -n": ("CAT-6", "deny"),
+    _ECHO_NO_OPERAND: ("CAT-6", "deny"),
     _REDIRECTED_DATE: ("CAT-5", "allow"),
 }
 _PATTERNS = AssetKey(["codebench", "patterns_capture"])
@@ -80,6 +84,9 @@ def _matches(expression: str, scope: str, row: dict) -> bool:
         return any(command in row["command"] for command in _PIPELINES)
     if expression == "argv[0] == 'echo'":
         return row["command"].split()[:1] == ["echo"]
+    if expression == _ECHO_OPERAND_PREDICATE:
+        words = row["command"].split()
+        return len(words) == 3 and words[:2] == ["echo", "-n"]
     return expression == _when(row["command"])
 
 
@@ -200,7 +207,7 @@ def _complete(request: dict, *, empty: bool) -> dict:
             support = next(
                 (item["support"] for item in case["leads"] if item["query"] == previous["query"]), len(_PIPELINES),
             )
-            assert evidence["retained"] and evidence["positive_count"] == support
+            assert evidence["retained"] and evidence["positive_count"] == evidence["new_positive_count"] == support
     else:
         raw = case["requirement"]
         command = raw["witnesses"][0]["masked_command"]
@@ -221,15 +228,28 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 case _:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Boundary fixtures passed."}
         elif raw["decision"]["action"] == "deny":
+            assert case["reviewed_support_count"] == 2
             match turn:
                 case 1:
-                    tool, arguments = "test_draft", _draft(case, command, "argv[0] == 'echo'")
+                    tool, arguments = "test_draft", _draft(case, _ECHO_NO_OPERAND, _when(_ECHO_NO_OPERAND))
+                    arguments["near_misses"] = [_ECHO_ONE_OPERAND]
                 case 2:
                     tool, arguments = "keep_draft", {"draft": 1}
                 case 3:
-                    tool, arguments = "test_draft", _draft(case, command, _when(command))
+                    feedback = json.loads(messages[-1]["content"])["evidence"]
+                    assert feedback["retained_draft_count"] == 1
+                    assert len(feedback["matched_masked_witness_ids"]) == len(feedback["unmatched_masked_witness_ids"]) == 1
+                    tool, arguments = "test_draft", _draft(case, _ECHO_ONE_OPERAND, _ECHO_OPERAND_PREDICATE)
+                    arguments["near_misses"] = [_ECHO_NO_OPERAND]
                 case 4:
                     tool, arguments = "keep_draft", {"draft": 2}
+                case 5:
+                    feedback = json.loads(messages[-1]["content"])["evidence"]
+                    assert feedback["retained_draft_count"] == len(feedback["matched_masked_witness_ids"]) == 2
+                    assert feedback["unmatched_masked_witness_ids"] == []
+                    tool, arguments = "test_draft", _draft(case, command, "argv[0] == 'echo'")
+                case 6:
+                    tool, arguments = "keep_draft", {"draft": 3}
                 case _:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Drafts await train replay."}
         else:
@@ -402,15 +422,22 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         train = manager.reference_at(["train", "merged_rows"], "codebench")
         seeds = config_io.materialized_scope(record(sample_key("train")), RulesSample)
         assert seeds.pin.row_count == 3 and seeds.source_digest == train.digest
+        masked_witnesses = {}
         for category in categories:
             run("capture_patterns", category)
             capture = config_io.materialized_scope(record(_PATTERNS, category), PatternCapture)
             assert capture.train_digest == train.digest and capture.train_rows == len(_TRAIN)
+            masked_witnesses.update(
+                (row.id, row.masked_command)
+                for req in capture.requirements if req.receipt.status == "verified" for row in req.witnesses
+            )
             if category == "CAT-6" and not empty:
+                assert len(capture.runs) == 1
                 assert [req.receipt.status for req in capture.requirements] == [
                     "verified", "conflicting_labels", "verified",
                 ]
             if category == "CAT-4" and not empty:
+                assert len(capture.runs) == 1
                 assert {req.decision.action for req in capture.requirements} == {"allow", "ask"}
         with pytest.raises(IntegrityError, match="Missing or invalid construction partition"):
             run("learn_rules")
@@ -422,13 +449,15 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         run("construct_rules", "CAT-3")
         assert record(_PATTERNS, "CAT-3").run_id == capture_run
         assert all(
-            not row["id"].startswith("train:")
+            not row["id"].startswith("train:") or row["command"] == masked_witnesses[row["id"]]
             for _, request in services.calls for row in request.get("rows", [])
         ), "Construction may use only synthetic fixtures and supplied masked witnesses"
         construction = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-6"), Construction)
         assert len(construction.decisions) == (0 if empty else 2)
         if not empty:
-            assert len(construction.decisions[0].candidates) == 2
+            no_operand, one_operand, broad = construction.decisions[0].candidates
+            assert no_operand.matched_witness_ids and one_operand.matched_witness_ids
+            assert set(no_operand.matched_witness_ids).isdisjoint(one_operand.matched_witness_ids)
             (direct,) = construction.decisions[1].candidates
             assert direct.package.rule.when == "pipeline.Direct && (\npipeline.Direct\n)"
             boundary = {command for text in _PIPELINES for command in (f":\n{text}", f"{text}\n:")}
@@ -458,7 +487,9 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         if not empty:
             allow = next(rule for rule in finalized.bundle.rules if rule.labels.action == "allow")
             assert allow.capture_allow_shapes == (("zrok", "version"),)
-            assert all(rule.when != "argv[0] == 'echo'" for rule in finalized.bundle.rules)
+            assert no_operand.package.rule in finalized.bundle.rules
+            assert one_operand.package.rule in finalized.bundle.rules
+            assert broad.package.rule not in finalized.bundle.rules
             assert direct.package.rule in finalized.bundle.rules
             (ask,) = (rule for rule in finalized.bundle.rules if rule.labels.action == "ask")
             assert ask == drafted_ask.model_copy(update={"scope": "simple"})
