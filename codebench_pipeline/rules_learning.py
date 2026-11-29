@@ -320,7 +320,7 @@ def _capture_batch(
     def preview(arguments: str) -> Feedback:
         params = PreviewInput.model_validate_json(arguments)
         inputs = tuple(authoring_row(row, i) for i, row in enumerate(params.rows))
-        return Feedback(preview=train.client.preview(params.when, inputs))
+        return Feedback(preview=train.client.preview(params.when, inputs, scope=params.scope))
 
     def add_rule(arguments: str) -> Feedback:
         package = Package.model_validate_json(arguments)
@@ -438,9 +438,14 @@ def _capture_batch(
         "Do not use source, .Raw, .Value, .Text, positions, private arguments, paths, or placeholders. "
         "For example, s.Redirects.exists(r, r.DefaultStdinRead) tests a redirect on the selected owner s. "
         "Use bounded selectors and guard list indices with size checks. "
-        "For AST rules, preview the positive train row and both exact synthetic fixture commands you will submit. "
-        "When the train row and positive fixture match and the near-miss fixture is no_match, submit add_rule next "
-        "with the same predicate and exact fixtures. No rule is recorded by preview. "
+        "Start with scope simple and an argv predicate when ordinary literal command form proves an ask or deny; "
+        "it needs no AST inspection. Use AST scope for compound structure. Preview with the same scope and "
+        "predicate you will submit, on a positive train row and both exact synthetic fixture commands. "
+        "Use the fourth slot for a similar train row with a different full label when available. "
+        "Submit add_rule next only when the train positive and positive fixture match, the near-miss fixture is "
+        "no_match, and the differently labeled train row is also no_match if included. "
+        "Use the same scope, predicate and exact fixtures in add_rule. If a contrast is not proven, revise or "
+        "abstain. No rule is recorded by preview. "
         "Insufficient means unknown: change one known structural feature for the contrast, "
         "rather than replacing it with an opaque or dynamic construct. "
         "Preview runs on masked train Bash; only add_rule checks the original pinned train rows. "
@@ -468,7 +473,7 @@ def _capture_batch(
         tools=(
             AgentTool("inspect", "Inspect a masked train row or synthetic fixture at a named tree path.",
                       InspectInput, inspect, through_turn=_CAPTURE_EXPLORATION_TURNS),
-            AgentTool("preview", "Try a guarded AST CEL predicate on masked train rows or synthetic fixtures.",
+            AgentTool("preview", "Try a guarded simple argv or AST CEL predicate on masked train rows or fixtures.",
                       PreviewInput, preview),
             AgentTool("add_rule", "Evaluate a package and record it only if it passes.", Package, add_rule),
             AgentTool("page_evaluation", "Read a train-only page using a number returned in receipts[].receipt.",

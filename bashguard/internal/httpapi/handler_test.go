@@ -27,6 +27,39 @@ func requestBody(version RuntimeVersion, bundle, rows string) string {
 	return fmt.Sprintf(`{"required_runtime_version":%q, "bundle": %s , "rows":%s}`, version, bundle, rows)
 }
 
+func TestPreviewScopeDefaultsOnlyWhenOmitted(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope, decision string
+	}{
+		{"omitted", "", "match"},
+		{"ast", `,"scope":"ast"`, "match"},
+		{"simple", `,"scope":"simple"`, "no_match"},
+		{"empty", `,"scope":""`, ""},
+		{"null", `,"scope":null`, ""},
+		{"unknown", `,"scope":"other"`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"required_runtime_version":%q,"when":"true","rows":[{"id":"row","command":"pwd | wc"}]%s}`,
+				testVersion, tc.scope)
+			rec := httptest.NewRecorder()
+			New(testVersion).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/preview", strings.NewReader(body)))
+			if tc.decision == "" {
+				var got failure
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusBadRequest ||
+					got.Error.Code != "invalid_request" || got.Error.Field != "scope" {
+					t.Fatalf("expected invalid scope response: %d %s (%v)", rec.Code, rec.Body, err)
+				}
+				return
+			}
+			var got struct{ Results []previewRow }
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK ||
+				len(got.Results) != 1 || got.Results[0].Result == nil || got.Results[0].Result.Status != tc.decision {
+				t.Fatalf("expected %s: %d %s (%v)", tc.decision, rec.Code, rec.Body, err)
+			}
+		})
+	}
+}
+
 func TestEvaluateReturnsExactBundleHashAndOrderedNativeResults(t *testing.T) {
 	bundle := fmt.Sprintf(bundleTemplate, "argv == ['pwd', '-P']")
 	rows := `[{"id":"match","command":"pwd -P"},{"id":"near-miss","command":"pwd -L"},{"id":"parse","command":"pwd |"},{"id":"context","command":"pwd","context":{"approval":"invalid"}}]`

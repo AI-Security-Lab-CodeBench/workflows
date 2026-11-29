@@ -14,7 +14,7 @@ from codebench_pipeline.config_assets import ConfigRunIOManager
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
 from codebench_pipeline.rules_artifacts import RulesCaptureArtifact
-from codebench_pipeline.rules_authoring import Inspection, PredicatePreview
+from codebench_pipeline.rules_authoring import Inspection, PredicatePreview, PreviewScope
 from codebench_pipeline.rules_contracts import (
     Bundle,
     EvaluationError,
@@ -59,9 +59,14 @@ class _CheckedClient(BashguardClient):
             assert row.command == _MASKED
         return super().inspect(row, path)
 
-    def preview(self, when: str, rows: tuple[EvaluationInput, ...]) -> PredicatePreview:
+    def preview(
+        self, when: str, rows: tuple[EvaluationInput, ...], *, scope: PreviewScope = "ast",
+    ) -> PredicatePreview:
         assert all(_PRIVATE not in row.command for row in rows)
-        return super().preview(when, rows)
+        for row in rows:
+            if row.id == "simple":
+                assert row.command == _MASKED
+        return super().preview(when, rows, scope=scope)
 
 
 @pytest.mark.parametrize("fixture_case", ["syntax", "unknown_positive", "unknown_near_miss"])
@@ -83,6 +88,7 @@ def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str) -> Non
             client = _CheckedClient(f"http://{address}", pin)
             _capture_and_review(client, tmp_path, fixture_case)
             if fixture_case == "unknown_near_miss":
+                _check_simple_preview(client)
                 _check_shipped_guide(client)
         finally:
             server.terminate()
@@ -220,6 +226,50 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: s
     )
     assert same_tree.same_logical_tree
     assert all(row.result is not None and row.result.status == "match" for row in same_tree.results)
+
+
+def _check_simple_preview(client: BashguardClient) -> None:
+    train = Corpus(
+        split="train", digest=_DIGEST,
+        rows=(CorpusRow(id="simple", command=f"cat -n -- {_PRIVATE}", gold=_LABEL),),
+        sources=(CorpusSource(category="CAT-3", url=SOURCE, sha256=_DIGEST),),
+    )
+    predicate = "argv.size() == 4 && argv[0] == 'cat' && argv[1] == '-n' && argv[2] == '--'"
+    fixtures = (
+        Fixture(command="cat -n -- sample", expected=_LABEL),
+        Fixture(command="cat -b -- sample", expected=Other()),
+    )
+    requests: list[ModelRequest] = []
+
+    def steps() -> Iterator[Step]:
+        yield "preview", {
+            "scope": "simple", "when": predicate,
+            "rows": [{"row_id": "simple"}, *({"fixture": fixture.command} for fixture in fixtures)],
+        }
+        preview = feedback(requests[-1]).preview
+        assert preview is not None
+        assert [row.result.status for row in preview.results if row.result] == ["match", "match", "no_match"]
+        assert _PRIVATE not in preview.model_dump_json()
+        yield "add_rule", Package(
+            rule=NativeRule(
+                id="cat-3.capture-0001-01", scope="simple", when=predicate, labels=_LABEL, sources=(SOURCE,),
+                rationale="Synthetic test of an ordinary literal command form.",
+            ),
+            tests=fixtures,
+        )
+        assert feedback(requests[-1]).recorded == ("cat-3.capture-0001-01",)
+        yield "finish", {"justification": "The selected ordinary command form was covered."}
+
+    result = capture_rules(scripted_agent(steps(), requests), train, client)
+    assert result.complete and len(result.packages) == 1
+    # The same zero-length argv is visible to AST scope, but simple scope skips
+    # compound invocations before evaluating even an otherwise true expression.
+    compound = (EvaluationInput(id="pipe", command="cat -n -- sample | wc"),)
+    for scope, expected in (("ast", "match"), ("simple", "no_match")):
+        row, = client.preview("argv.size() == 0", compound, scope=scope).results
+        assert row.result is not None and row.result.status == expected
+    with pytest.raises(EvaluationError, match="not raw literals"):
+        client.preview("argv[1] == 'private-canary.txt'", compound, scope="simple")
 
 
 def _check_shipped_guide(client: BashguardClient) -> None:

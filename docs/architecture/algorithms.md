@@ -40,12 +40,15 @@ Matched rows also replay with two sets of benign names at the same confirmed
 filename positions, without changing other syntax or collapsing distinct names.
 
 Capture can call `inspect` on a known train row or inert synthetic fixture and
-follow the returned named CEL paths. `preview` compiles a guarded AST predicate
-without labels and evaluates at most four examples, returning the decision,
-observed field reads and CEL clause locations. The prompt asks the capturer to
-preview the exact synthetic positive and near-miss commands before submitting
-an AST rule. When a fixture has insufficient evidence, feedback explains how
-to construct a contrast that can be proved false. An opaque starting node does
+follow the returned named CEL paths. `preview` compiles a guarded AST or simple
+CEL predicate without labels and evaluates at most four examples, returning
+the decision, observed field reads and CEL clause locations. The prompt asks
+the capturer to preview the exact synthetic positive and near-miss commands
+before submitting a rule. Simple preview uses the classifier's literal
+invocation gate; it does not verify learned allow shapes. When available, a
+fourth example is a real train contrast with a different label tuple. When a
+fixture has insufficient evidence, feedback explains how to construct a
+contrast that can be proved false. An opaque starting node does
 not prove that a descendant list is empty. These tools send only validated
 masked Bash for train rows to the pinned service. An unparsed train row has no
 tree to inspect. `add_rule` still gates on the original pinned train rows and

@@ -22,7 +22,11 @@ class InspectInput(ConfigArtifact):
     path: str = Field(default="tree", max_length=1024)
 
 
+type PreviewScope = Literal["ast", "simple"]
+
+
 class PreviewInput(ConfigArtifact):
+    scope: PreviewScope = "ast"
     when: str = Field(min_length=1, max_length=8192)
     rows: tuple[AuthoringRow, ...] = Field(min_length=1, max_length=4)
 

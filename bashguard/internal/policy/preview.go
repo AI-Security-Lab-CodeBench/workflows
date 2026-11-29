@@ -14,7 +14,7 @@ import (
 )
 
 type Preview struct {
-	program      cel.Program
+	compiled     compiledRule
 	traceProgram cel.Program
 	checked      *cel.Ast
 }
@@ -40,12 +40,12 @@ type PreviewResult struct {
 	Digest         string     `json:"-"`
 }
 
-func CompilePreview(when string) (*Preview, error) {
+func CompilePreview(when, scope string) (*Preview, error) {
 	env, err := predicateEnv()
 	if err != nil {
 		return nil, err
 	}
-	rule := Rule{ID: "preview", Scope: "ast", When: when, CaptureGuarded: true}
+	rule := Rule{ID: "preview", Scope: scope, When: when, CaptureGuarded: true}
 	compiled, checked, err := compilePredicate(env, rule)
 	if err != nil {
 		if ruleError, ok := err.(*RuleError); ok && strings.Contains(ruleError.Detail, "undefined field") {
@@ -62,7 +62,7 @@ func CompilePreview(when string) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Preview{compiled.program, trace, checked}, nil
+	return &Preview{compiled, trace, checked}, nil
 }
 
 func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (PreviewResult, error) {
@@ -75,6 +75,10 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 		return result, fmt.Errorf("native parser could not preview this command")
 	}
 	tree := logicalTree(doc)
+	if p.compiled.rule.Scope != "ast" && !doc.Eligible {
+		result.Digest = logicalDigest(tree)
+		return result, nil
+	}
 	recordReads := true
 	tree.Observe(func(path, name string, v any) {
 		if !recordReads {
@@ -88,7 +92,7 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 	})
 	input := activation(doc, facts)
 	input["tree"] = tree
-	value, _, err := p.program.ContextEval(ctx, input)
+	value, _, err := p.compiled.program.ContextEval(ctx, input)
 	switch {
 	case err != nil || types.IsError(value):
 		var canceled interpreter.EvalCancelledError
