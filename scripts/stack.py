@@ -20,6 +20,7 @@ class Options(argparse.Namespace):
     dataset: str
     stage: str
     node: str
+    image: str | None
     manifest: Path
     category: str
     stats_only: bool
@@ -65,9 +66,14 @@ def build_missing_images(compose: list[str], services: list[str]) -> None:
         run(*compose, "build", *services)
 
 
-def e2e(compose: list[str], node: str) -> None:
+def e2e(compose: list[str], node: str, image: str | None = None) -> None:
     if not re.fullmatch(r"tests/e2e/[\w/]+\.py::(?:\w+::)*\w+(?:\[[^\r\n]+\])?", node):
         raise SystemExit("Select one pytest node: tests/e2e/test_file.py::test_name")
+    if image is not None:
+        if not re.fullmatch(r"codebench/app:[0-9a-f]{40}", image):
+            raise SystemExit("Use a local immutable codebench/app:<git sha> image.")
+        run("docker", "image", "inspect", "--format", "{{.Id}}", image, timeout=5)
+        os.environ["CODEBENCH_APP_IMAGE"] = image
     db = f"codebench_e2e_{uuid4().hex}"
     deadline = monotonic() + 300
     admin = [*compose, "exec", "-T", "review-db", "timeout", "15s"]
@@ -76,14 +82,17 @@ def e2e(compose: list[str], node: str) -> None:
         budget = int(deadline - monotonic()) - 25
         run(
             *compose,
-            "exec",
+            *(("run", "--rm", "--no-deps", "--pull", "never", "--entrypoint", "timeout")
+              if image else ("exec",)),
             "-T",
             "-e",
             f"CODEBENCH_E2E_DATABASE={db}",
             "-e",
             "PYTHONPATH=.:tests",
+            "-e",
+            "CODEBENCH_TRACE_PAYLOAD_DIR=",
             "webserver",
-            "timeout",
+            *(("timeout",) if image is None else ()),
             "--kill-after=5s",
             f"{budget - 7}s",
             "python",
@@ -131,9 +140,9 @@ def main() -> None:
     )
     for action in (through, unsynced):
         action.add_argument("--dataset", default=CODEBENCH_DATASET_ID)
-    commands.add_parser("e2e", help="Run one affected pytest node using a disposable database").add_argument(
-        "node"
-    )
+    e2e_command = commands.add_parser("e2e", help="Run one affected pytest node using a disposable database")
+    e2e_command.add_argument("node")
+    e2e_command.add_argument("--image", help="Run a local immutable app image as a one-off QA container")
     configure = commands.add_parser(
         "configure-splits", help="Register pinned train and test inputs from private JSON"
     )
@@ -191,7 +200,7 @@ def main() -> None:
         run(*cli, "build", "--dataset", args.dataset)
         run(*sensor, "start", "-w", WORKSPACE, "dataset_build_requests")
     elif args.action == "e2e":
-        e2e(compose, args.node)
+        e2e(compose, args.node, args.image)
     elif args.action == "configure-splits":
         with args.manifest.open("rb") as manifest:
             subprocess.run([*cli, "configure-splits", "--dataset", args.dataset], stdin=manifest, check=True)

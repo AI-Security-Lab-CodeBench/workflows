@@ -1,4 +1,4 @@
-from typing import Final
+from typing import Final, Literal
 from uuid import UUID
 
 import pandas as pd
@@ -29,6 +29,7 @@ from codebench_pipeline.input_provenance import (
 )
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
+from codebench_pipeline.rules_construction import Construction
 from codebench_pipeline.rules_contracts import LearnedBundle
 from codebench_pipeline.rules_corpus import Corpus, build_corpus
 from codebench_pipeline.rules_learning import CaptureResult, DedupResult
@@ -65,6 +66,8 @@ class FinalizedRules(ConfigArtifact):
     bundle: LearnedBundle
     bundle_sha256: Digest
     training: TrainFingerprint
+    train_scope: Literal["sample", "full"] = "sample"
+    train_sources_digest: Digest | None = None
 
 
 @input_manager(required_resource_keys={TRAIN_TABLE_IO})
@@ -97,17 +100,26 @@ def rules_corpus_input(context: InputContext) -> Corpus:
 
 @input_manager(required_resource_keys={RULES_CONFIG_IO})
 def rules_capture_inputs(context: InputContext) -> dict[str, RulesCaptureArtifact | None]:
+    return _category_artifacts(context, RulesCaptureArtifact)
+
+
+@input_manager(required_resource_keys={RULES_CONFIG_IO})
+def rules_construction_inputs(context: InputContext) -> dict[str, Construction | None]:
+    return _category_artifacts(context, Construction)
+
+
+def _category_artifacts[T: ConfigArtifact](context: InputContext, contract: type[T]) -> dict[str, T | None]:
     manager = context.resources.config_run_io_manager
     if not isinstance(manager, ConfigRunIOManager):
         raise IntegrityError("Capture fan-in requires private run storage")
-    captures: dict[str, RulesCaptureArtifact | None] = {}
+    captures: dict[str, T | None] = {}
     for category in context.asset_partition_keys:
         record = current_materialization(context.instance, context.asset_key, category)
         if record is not None and materialization_attempt_succeeded(
             context.instance, record, output_name="result", retry_number="native"
         ):
             try:
-                captures[category] = manager.materialized_scope(record, RulesCaptureArtifact)
+                captures[category] = manager.materialized_scope(record, contract)
             except (IntegrityError, FileNotFoundError, ValueError):
                 captures[category] = None
     return captures

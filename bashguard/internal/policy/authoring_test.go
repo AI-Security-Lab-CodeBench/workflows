@@ -9,7 +9,51 @@ import (
 
 const redirectOwner = `tree.TopLevelPipelines.exists(pipe,
   pipe.LastStage.BodyCalls.exists(call,
-    call.Program == 'wc' && call.Redirects.exists(r, r.DefaultStdinRead)))`
+	    call.Program == 'wc' && call.Redirects.exists(r, r.DefaultStdinRead)))`
+
+func TestLearnedVersionAllowRequiresExactSimpleShape(t *testing.T) {
+	if _, err := CompilePreview(`argv == ['zrok', 'version']`, "simple"); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := json.Marshal(Bundle{Version: 1, Rules: []Rule{{
+		ID: "zrok-version", Scope: "simple", When: `argv[0] == 'zrok'`, CaptureGuarded: true,
+		CaptureAllowShapes: [][]string{{"zrok", "version"}},
+		Labels:             Labels{Category: "CAT-3", Risk: "CAT-3.1", Severity: "low", Action: "allow"},
+		Rationale:          "Recognize only the exact local version display.",
+		Sources:            []string{"https://example.test/version"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := Compile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{
+		"zrok version", "zrok version --help", "zrok status", "zrok \"$mode\"", "zrok version > log",
+	} {
+		got, err := engine.ClassifyWithDiagnostics(t.Context(), command, Context{})
+		if err != nil || (got.Status == "matched") != (command == "zrok version") {
+			t.Errorf("%s: got %+v, %v", command, got, err)
+		}
+	}
+}
+
+func TestDirectPipelineFieldBelongsToNativePipeline(t *testing.T) {
+	if _, err := CompilePreview(`tree.TopLevelPipelines.exists(p, p.Direct)`, "ast"); err == nil {
+		t.Fatal("the logical node accepted a field from the native pipeline")
+	}
+	preview, err := CompilePreview(`pipeline.Direct`, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for command, expected := range map[string]string{"cat | wc -l": "match", "cat && wc -l": "no_match"} {
+		got, err := preview.Evaluate(t.Context(), command, Context{})
+		if err != nil || got.Status != expected {
+			t.Errorf("%s: got %+v, %v; want %s", command, got, err, expected)
+		}
+	}
+}
 
 func TestLogicalPreviewAndEvaluationAgree(t *testing.T) {
 	preview, err := CompilePreview(redirectOwner, "ast")

@@ -14,7 +14,9 @@ _GRAPH_ID: Final = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
 type _EpochNs = Annotated[int, Field(ge=1, le=2**63 - 1)]
 type _Count = Annotated[int, Field(ge=0, le=2**31 - 1)]
 type _ReceiptNumber = Annotated[int, Field(ge=1, le=2**31 - 1)]
-type _RuleId = Annotated[str, Field(pattern=r"^cat-[1-9][0-9]{0,8}\.(capture|judge)-[0-9]{4,9}-[0-9]{2,9}$")]
+type _RuleId = Annotated[
+    str, Field(pattern=r"^cat-[1-9][0-9]{0,8}\.((capture|judge)-[0-9]{4,9}|req-[a-f0-9]{20})-[0-9]{2,9}$")
+]
 type _BusinessOutcome = Literal["produced", "rejected", "abstained", "returned"]
 type _Execution = Literal["ok", "error"]
 type _TraceAction = LlmName | _RecordedToolName

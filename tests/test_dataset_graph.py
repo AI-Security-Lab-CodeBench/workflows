@@ -39,13 +39,13 @@ class DatasetGraphTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             graph = build_definitions(Path(temporary)).resolve_asset_graph()
         self.assertNotIn(RULES_REGISTRATION, graph.materializable_asset_keys)
-        capture_rows = AssetKey(["train", "category_rows"])
+        sample = AssetKey(["codebench", "rules_train_sample"])
         train, test = (AssetKey([split, "merged_rows"]) for split in ("train", "test"))
         stages = {
-            "rules_capture": {capture_rows},
-            "rules_dedup": {AssetKey(["codebench", "rules_capture"]), train},
-            "rules_finalize": {AssetKey(["codebench", "rules_dedup"]), train},
-            "rules_eval": {AssetKey(["codebench", "rules_finalize"]), test},
+            "patterns_capture": {sample, train},
+            "rules_construction": {AssetKey(["codebench", "patterns_capture"])},
+            "rules_finalize": {AssetKey(["codebench", "rules_construction"]), train},
+            "rules_eval": {AssetKey(["codebench", "rules_finalize"]), AssetKey(["codebench", "rules_test_sample"]), train},
         }
         for name, parents in stages.items():
             with self.subTest(stage=name):

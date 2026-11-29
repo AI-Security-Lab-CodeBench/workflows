@@ -25,6 +25,7 @@ from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_contracts import Category
+from codebench_pipeline.rules_patterns import PATTERN_GUIDE
 from codebench_pipeline.rules_registration_config import (
     DEFAULT_SAMPLE,
     RegisteredRules,
@@ -97,6 +98,20 @@ class RulesCaptureSettings(ConfigArtifact):
     grounding: LiveGroundingConfig
 
 
+class RulesPatternSettings(ConfigArtifact):
+    category: Category
+    train_sample: RulesSampleSettings
+    runtime: RulesRuntime
+    agent: AgentSettings
+
+
+class RulesConstructionSettings(ConfigArtifact):
+    category: Category
+    runtime: RulesRuntime
+    guide_sha256: Digest
+    agent: AgentSettings
+
+
 class RulesFinalizeSettings(ConfigArtifact):
     policy: LearningPolicy
     train_sources: MergeSettings
@@ -105,6 +120,10 @@ class RulesFinalizeSettings(ConfigArtifact):
 
 class RulesDedupSettings(RulesFinalizeSettings):
     agent: AgentSettings
+
+
+class RulesFullFinalizeSettings(RulesFinalizeSettings):
+    inference_digest: Digest
 
 
 class RulesEvalSettings(ConfigArtifact):
@@ -212,6 +231,52 @@ def rules_mappings() -> list[AssetsDefinition]:
         ))
 
     @asset(
+        key=mapping_key("patterns_capture"),
+        group_name=RULES_GROUP,
+        tags={"stage": "patterns_capture"},
+        partitions_def=CAPTURE_PARTITIONS,
+        io_manager_key=RULES_CONFIG_IO,
+        dagster_type=mapping_type(RulesPatternSettings),
+        ins=inputs,
+    )
+    def patterns_settings(context: AssetExecutionContext, global_config: RegisteredConfig) -> Output[RulesPatternSettings]:
+        approved = _approved(global_config)
+        rules = approved.registration
+        category = context.partition_key
+        sources = _split_sources(global_config.train, "train")
+        if category not in rules.categories or category not in sources.category_digests:
+            raise IntegrityError("Pattern partition must have approved train sources")
+        return _output(RulesPatternSettings(
+            category=category,
+            train_sample=RulesSampleSettings(
+                selection=rules.sample, sources=sources, required_categories=tuple(sorted(rules.categories)),
+            ),
+            runtime=rules.runtime,
+            agent=_agent(global_config, approved).model_copy(update={"guide": PATTERN_GUIDE}),
+        ))
+
+    @asset(
+        key=mapping_key("rules_construction"),
+        group_name=RULES_GROUP,
+        tags={"stage": "rules_construction"},
+        partitions_def=CAPTURE_PARTITIONS,
+        io_manager_key=RULES_CONFIG_IO,
+        dagster_type=mapping_type(RulesConstructionSettings),
+        ins=inputs,
+    )
+    def construction_settings(
+        context: AssetExecutionContext, global_config: RegisteredConfig,
+    ) -> Output[RulesConstructionSettings]:
+        approved = _approved(global_config)
+        rules = approved.registration
+        if context.partition_key not in rules.categories:
+            raise IntegrityError("Construction partition is not selected by the approved rules policy")
+        return _output(RulesConstructionSettings(
+            category=context.partition_key, runtime=rules.runtime, guide_sha256=rules.prompt_guide.sha256,
+            agent=_agent(global_config, approved),
+        ))
+
+    @asset(
         key=mapping_key("rules_dedup"),
         group_name=RULES_GROUP,
         tags={"stage": "rules_dedup"},
@@ -234,14 +299,16 @@ def rules_mappings() -> list[AssetsDefinition]:
         tags={"stage": "rules_finalize"},
         partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
-        dagster_type=mapping_type(RulesFinalizeSettings),
+        dagster_type=mapping_type(RulesFullFinalizeSettings),
         ins=inputs,
     )
-    def finalize_settings(global_config: RegisteredConfig) -> Output[RulesFinalizeSettings]:
-        rules = _approved(global_config).registration
-        return _output(RulesFinalizeSettings(
+    def finalize_settings(global_config: RegisteredConfig) -> Output[RulesFullFinalizeSettings]:
+        approved = _approved(global_config)
+        rules = approved.registration
+        return _output(RulesFullFinalizeSettings(
             policy=LearningPolicy.project(rules), train_sources=_split_sources(global_config.train, "train"),
             runtime=rules.runtime,
+            inference_digest=_agent(global_config, approved).inference_digest,
         ))
 
     @asset(
@@ -261,4 +328,7 @@ def rules_mappings() -> list[AssetsDefinition]:
             runtime=rules.runtime,
         ))
 
-    return [train_sample_settings, test_sample_settings, capture_settings, dedup_settings, finalize_settings, eval_settings]
+    return [
+        train_sample_settings, test_sample_settings, patterns_settings, construction_settings,
+        capture_settings, dedup_settings, finalize_settings, eval_settings,
+    ]

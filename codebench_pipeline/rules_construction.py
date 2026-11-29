@@ -1,0 +1,231 @@
+from dataclasses import dataclass, field
+from typing import Final, Literal
+
+from pydantic import Field
+
+from codebench_pipeline.models import Digest
+from codebench_pipeline.rules_agents import AgentTool, Conversation, Feedback, RuleAgent
+from codebench_pipeline.rules_authoring import (
+    AuthoringRow,
+    InspectInput,
+    PredicatePreview,
+    PreviewInput,
+    PreviewScope,
+)
+from codebench_pipeline.rules_capture_facts import allow_shape, require_bash_syntax
+from codebench_pipeline.rules_contracts import (
+    Diagnostic,
+    EvaluationError,
+    EvaluationInput,
+    Fixture,
+    NativeRule,
+    Other,
+    Package,
+)
+from codebench_pipeline.rules_corpus import CorpusSource
+from codebench_pipeline.rules_engine import BashguardClient
+from codebench_pipeline.rules_patterns import PatternCapture, Requirement
+from codebench_pipeline.rules_similarity import AgentRun
+from codebench_pipeline.typed_config import ConfigArtifact
+
+CONSTRUCTION_PROMPT: Final = (
+    "Implement just this verified requirement, with guarded BashGuard CEL. Its exact four label axes are supplied "
+    "by the harness. Do not infer a different label, add context, or execute any command. "
+    "Use inspect for logical field names and preview for type checking or experiments. "
+    "A checked AST predicate can still be too broad: make the near miss differ in the deciding feature only. "
+    "Use test_draft early; it compiles and tests synthetic positive and near-miss fixtures with the pinned runtime. "
+    "Retain a successful draft with keep_draft. You can retain multiple drafts for disjoint forms. "
+    "Finish as soon as complete or report a specific blocker. Do not try to work around the runtime guards.\n"
+    "Example type repair: tree.TopLevelPipelines.exists(p, p.Direct) is invalid: p is a LogicalNode. "
+    "For a direct two-call top-level pipeline use pipeline.Direct; for logical node structure select fields "
+    "such as p.Stages or p.LastStage. These are different receivers. "
+    "A direct-pipeline near miss can change a single pipe to a conditional operator. "
+    "Example vocabulary failure: argv == ['docker','compose','up','-d'] parses as CEL but an unsupported "
+    "public token remains unsupported even if -d alone is public. Do not substitute raw source or argv regex. "
+    "Example simple allow: argv == ['pwd','-P'] with positive `pwd -P` and near miss `pwd -L`. For a supported "
+    "filename operand use a size and selector check and leave the filename itself out of CEL. "
+    "The exact `zrok version` invocation (no other arguments) is also supported by this runtime; "
+    "the older coreutils list in the registered guide predates this version-display shape. "
+    "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
+    "Use an observable near miss, and narrow the predicate if both forms match."
+)
+
+
+class DraftInput(ConfigArtifact):
+    scope: PreviewScope
+    when: str = Field(min_length=1, max_length=8192)
+    matches: tuple[str, ...] = Field(min_length=1, max_length=2)
+    near_misses: tuple[str, ...] = Field(min_length=1, max_length=2)
+    rationale: str = Field(pattern=r"\S", max_length=500)
+    source: str
+
+
+class DraftSelection(ConfigArtifact):
+    draft: int = Field(ge=1)
+
+
+class ConstructionFinish(ConfigArtifact):
+    status: Literal["implemented", "runtime_gap", "no_valid_draft"]
+    explanation: str = Field(pattern=r"\S", max_length=500)
+
+
+class Candidate(ConfigArtifact):
+    package: Package
+    preview: PredicatePreview
+
+
+class ConstructionDecision(ConfigArtifact):
+    requirement_id: str
+    candidates: tuple[Candidate, ...]
+    finish: ConstructionFinish | None
+    run: AgentRun
+
+
+class Construction(ConfigArtifact):
+    capture: PatternCapture
+    capture_digest: Digest
+    runtime_version: str
+    guide_sha256: Digest
+    inference_digest: Digest
+    decisions: tuple[ConstructionDecision, ...]
+
+
+class _WorkItem(ConfigArtifact):
+    requirement: Requirement
+    sources: tuple[CorpusSource, ...]
+
+
+@dataclass(slots=True)
+class _Workbench:
+    requirement: Requirement
+    sources: frozenset[str]
+    client: BashguardClient
+    tested: list[Candidate] = field(default_factory=list)
+    retained: dict[str, Candidate] = field(default_factory=dict)
+    closed: ConstructionFinish | None = None
+
+    def _row(self, row: AuthoringRow, index: int) -> EvaluationInput:
+        if row.fixture is not None:
+            return EvaluationInput(id=f"draft:{index}", command=row.fixture)
+        for witness in self.requirement.witnesses:
+            if witness.id == row.row_id and witness.masked_command:
+                return EvaluationInput(id=witness.id, command=witness.masked_command)
+        raise EvaluationError(Diagnostic(code="unknown_witness", message="Use an available witness ID or a fixture"))
+
+    def inspect(self, arguments: str) -> Feedback:
+        request = InspectInput.model_validate_json(arguments)
+        return Feedback(inspection=self.client.inspect(self._row(request.row, 0), request.path))
+
+    def preview(self, arguments: str) -> Feedback:
+        request = PreviewInput.model_validate_json(arguments)
+        rows = tuple(self._row(row, i) for i, row in enumerate(request.rows))
+        return Feedback(preview=self._preview(request.when, rows, request.scope))
+
+    def _preview(self, when: str, rows: tuple[EvaluationInput, ...], scope: PreviewScope) -> PredicatePreview:
+        try:
+            return self.client.preview(when, rows, scope=scope)
+        except EvaluationError as error:
+            diagnostic = error.diagnostic
+            if diagnostic.code == "invalid_predicate":
+                message = diagnostic.message
+                if "public tokens" in message:
+                    diagnostic = diagnostic.model_copy(update={"code": "guarded_literal"})
+                elif "undefined field" in message:
+                    diagnostic = diagnostic.model_copy(update={"code": "unknown_cel_field"})
+            raise EvaluationError(diagnostic) from error
+
+    def test(self, arguments: str) -> Feedback:
+        draft = DraftInput.model_validate_json(arguments)
+        if draft.source not in self.sources:
+            raise EvaluationError(Diagnostic(code="unauthorized_source", message="Copy a pinned source URL"))
+        commands = draft.matches + draft.near_misses
+        if len(set(commands)) != len(commands) or any(not 1 <= len(text.encode()) <= 4096 for text in commands):
+            raise EvaluationError(Diagnostic(code="fixtures", message="Provide distinct fixtures of 1..4096 bytes"))
+        for command in commands:
+            require_bash_syntax(command, "construction", synthetic=True)
+        labels = self.requirement.decision
+        matches = len(draft.matches)
+        rows = tuple(EvaluationInput(id=f"draft:{i}", command=command) for i, command in enumerate(commands))
+        shapes: tuple[tuple[str, ...], ...] = ()
+        if labels.action == "allow":
+            supported = {allow_shape(analysis) for analysis in self.client.analyze(rows[:matches])}
+            if draft.scope != "simple" or None in supported:
+                raise EvaluationError(Diagnostic(
+                    code="unsupported_allow_shape",
+                    message="Every positive allow fixture must be a supported simple invocation. See the allow guide.",
+                ))
+            shapes = tuple(sorted(shape for shape in supported if shape is not None))
+        preview = self._preview(draft.when, rows, draft.scope)
+        expectations = ("match",) * matches + ("no_match",) * len(draft.near_misses)
+        if any(
+            row.result is None or row.result.status != expected
+            for row, expected in zip(preview.results, expectations, strict=True)
+        ):
+            return Feedback(
+                preview=preview, diagnostic=Diagnostic(
+                    code="fixture_mismatch", message="First rows must match; every near miss must return no_match.",
+                ),
+            )
+        rule = NativeRule(
+            id=f"{self.requirement.id}-{len(self.tested) + 1:02d}", scope=draft.scope,
+            when=draft.when, labels=labels, rationale=draft.rationale, sources=(draft.source,),
+            capture_guarded=True, capture_allow_shapes=shapes,
+        )
+        package = Package(
+            rule=rule, tests=tuple(Fixture(command=text, expected=labels if i < matches else Other())
+                                   for i, text in enumerate(commands)),
+        )
+        self.tested.append(Candidate(package=package, preview=preview))
+        return Feedback(preview=preview, preview_draft=len(self.tested))
+
+    def keep(self, arguments: str) -> Feedback:
+        selection = DraftSelection.model_validate_json(arguments)
+        if selection.draft > len(self.tested) or len(self.retained) >= 4:
+            raise EvaluationError(Diagnostic(code="draft_selection", message="Keep up to four tested draft numbers"))
+        item = self.tested[selection.draft - 1]
+        self.retained[item.package.rule.id] = item
+        return Feedback(recorded=(item.package.rule.id,), trace_status="produced")
+
+    def finish(self, arguments: str) -> Feedback:
+        closed = ConstructionFinish.model_validate_json(arguments)
+        if (closed.status == "implemented") != bool(self.retained):
+            raise EvaluationError(Diagnostic(code="closure", message="Finish as implemented only after keeping a draft"))
+        self.closed = closed
+        return Feedback(trace_status="returned" if self.retained else "abstained")
+
+
+def construct_rules(
+    capture: PatternCapture, capture_digest: Digest, client: BashguardClient, agent: RuleAgent,
+    inference_digest: Digest,
+) -> Construction:
+    decisions: list[ConstructionDecision] = []
+    for requirement in capture.requirements:
+        if requirement.receipt.status != "verified":
+            continue
+        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client)
+        # Full receipt stays private. The agent sees just the requirement and a few masked witnesses.
+        statement = requirement.model_copy(update={
+            "receipt": requirement.receipt.model_copy(update={
+                "positive_ids": tuple(row.id for row in requirement.witnesses),
+                "unknown_ids": (),
+            }),
+        })
+        run = Conversation(
+            prompt=CONSTRUCTION_PROMPT, payload=_WorkItem(requirement=statement, sources=capture.sources),
+            tools=(
+                AgentTool("inspect", "List runtime field names, values, and types for a node.", InspectInput, bench.inspect),
+                AgentTool("preview", "Compile guarded CEL and preview up to four inputs.", PreviewInput, bench.preview),
+                AgentTool("test_draft", "Check guarded CEL and the required positive and near-miss fixtures.",
+                          DraftInput, bench.test),
+                AgentTool("keep_draft", "Retain the exact tested package by draft number.", DraftSelection, bench.keep),
+                AgentTool("finish", "Report implemented, runtime_gap, or no_valid_draft.", ConstructionFinish, bench.finish),
+            ),
+            terminal="finish", turns=11, closing_task="Report the outcome of the retained drafts, if any.",
+        ).run(agent, graph_name="rules_construction")
+        decisions.append(ConstructionDecision(
+            requirement_id=requirement.id, candidates=tuple(bench.retained.values()), finish=bench.closed, run=run,
+        ))
+    return Construction(
+        capture=capture, capture_digest=capture_digest, runtime_version=client.runtime_version,
+        guide_sha256=agent.guide_sha256, inference_digest=inference_digest, decisions=tuple(decisions),
+    )
