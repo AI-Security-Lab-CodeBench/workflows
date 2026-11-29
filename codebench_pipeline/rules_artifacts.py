@@ -70,6 +70,7 @@ class FinalizedRules(ConfigArtifact):
     train_sources_digest: Digest | None = None
     pattern_guide_sha256: Digest | None = None
     construction_prompt_sha256: Digest | None = None
+    finalization_policy_version: int | None = None
 
 
 @input_manager(required_resource_keys={TRAIN_TABLE_IO})
