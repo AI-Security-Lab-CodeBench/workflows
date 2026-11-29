@@ -39,6 +39,7 @@ class _State(Record):
         if (
             self.starts != tuple(sorted(self.starts))
             or any(start < 0 for start in self.starts)
+            or (self.starts and self.starts[-1] - self.starts[0] >= _SECOND)
             or len(self.starts) + len(self.pending) > ORG_RATE
             or len(set(self.pending)) != len(self.pending)
             or any(not 0 <= slot < ORG_PARALLEL for slot in self.pending)
@@ -75,6 +76,7 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def _read(directory: int, name: str, now: int) -> _State:
+    """Read or archive prior-boot state while holding the organization lock."""
     boot_id = _BOOT_ID_PATH.read_text(encoding="ascii").strip()
     if not fullmatch(_BOOT_ID_PATTERN, boot_id):
         raise IntegrityError("Invalid Linux boot identity")
@@ -93,11 +95,15 @@ def _read(directory: int, name: str, now: int) -> _State:
         loads(body, object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
         raise IntegrityError("Invalid Keenable admission state JSON") from None
-    if (
-        state.boot_id != boot_id
-        or (state.starts and state.starts[-1] > now)
-        or state.resume_at > now + _MAX_RETRY_AFTER_NS
-    ):
+    if state.boot_id != boot_id:
+        # Only timestamps from the old boot can prove its cooldown ended.
+        if state.pending or state.resume_at > max(state.starts, default=0) or now < _SECOND:
+            raise IntegrityError("Unresolved Keenable admission state from a previous boot")
+        archive = f".{name}.{state.boot_id}.{uuid4().hex}.archive"
+        os.rename(name, archive, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+        return _State(version=2, boot_id=boot_id, starts=(), resume_at=0, pending=())
+    if (state.starts and state.starts[-1] > now) or state.resume_at > now + _MAX_RETRY_AFTER_NS:
         raise IntegrityError("Keenable admission state belongs to a different clock epoch")
     return state
 

@@ -1,6 +1,9 @@
+import json
+from hashlib import sha256
 from pathlib import Path
 from typing import Final
 from unittest.mock import patch
+from uuid import uuid4
 
 import pandas as pd
 import pytest
@@ -27,6 +30,7 @@ from codebench_pipeline.keenable_inspection import INSPECTIONS, AuthoredInspecti
 from codebench_pipeline.keenable_policy import KeenableSnippetSettings
 from codebench_pipeline.keenable_snippets import SnippetCollectionReceipt
 from codebench_pipeline.keenable_tables import PROVIDER_RECEIPT
+from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.source_evidence import SOURCE_RECEIPT
 from codebench_pipeline.stage_configuration import DeclaredGlobalConfig
@@ -69,10 +73,21 @@ def test_merge_consumes_and_authorizes_all_three_collection_group_outputs(tmp_pa
         )
         DatasetRegistry(tmp_path).register(spec)
         instance.add_dynamic_partitions("dataset_builds", [spec.dataset_id])
+        ledger = LabelingRuntime.for_home(tmp_path).keenable_admission.directory
+        ledger.mkdir()
+        ledger_state = ledger / f"{sha256(b'key:fixture-key').hexdigest()}.json"
+        prior_boot = json.dumps({
+            "version": 2, "boot_id": str(uuid4()), "starts": [1], "resume_at": 0, "pending": [],
+        })
+        ledger_state.write_text(prior_boot, encoding="utf-8")
+
         definitions = build_definitions(tmp_path)
         run = materialize_collection_outputs(definitions, instance, spec.dataset_id)
         assert run.success
         assert queries == [f"{seed.inspection.query} Focus: proposed changes."]
+        (archive,) = ledger.glob("*.archive")
+        assert archive.read_text(encoding="utf-8") == prior_boot
+        assert ledger_state.read_text(encoding="utf-8") != prior_boot
 
         data = DatasetDataService(tmp_path, instance)
         merged = data.read_current(spec.dataset_id, "merged_command_candidates")
