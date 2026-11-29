@@ -99,9 +99,9 @@ def _check_rule(
         ):
             raise EvaluationError(Diagnostic(code="requirement_contract", message="Package differs from its requirement"))
         if requirement.query.pipeline is not None:
-            positive = next(test.command for test in package.tests if test.expected == rule.labels)
+            positives = tuple(test.command for test in package.tests if test.expected == rule.labels)
             negative = {test.command for test in package.tests if test.expected == _OTHER}
-            if not set(direct_pipeline_contrasts(positive)).issubset(negative):
+            if not set(direct_pipeline_contrasts(positives)).issubset(negative):
                 raise EvaluationError(Diagnostic(
                     code="requirement_contract", message="Direct pipeline package lacks statement-boundary fixtures",
                 ))
