@@ -105,7 +105,10 @@ require collection, relabeling, or approval of an existing review queue.
 The trained cohort includes every selected training category, even if no
 learned rule survived for that category.
 
-The pattern guide, construction guide, and evaluator are pinned. A successful batch response must match both the requested evaluator
+The pattern guide, construction guide, finalization policy, and evaluator are pinned.
+After a finalization-policy change, rerun `rules-finalize` before scoring; the existing
+construction can be reused if its train and authoring pins still match.
+A successful batch response must match both the requested evaluator
 identity and the submitted bundle digest. The pipeline owns the data and scoring;
 [the internal Bashguard service](../../bashguard/HTTP.md) only parses and
 classifies the commands sent to it. Errors, including CEL syntax diagnostics,

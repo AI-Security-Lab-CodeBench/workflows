@@ -24,6 +24,7 @@ from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.rules_artifacts import RULES_EVAL_KEY, FinalizedRules
 from codebench_pipeline.rules_construction import Construction
+from codebench_pipeline.rules_finalization import FINALIZATION_POLICY_VERSION
 from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_registration_config import RulesPolicy
 from codebench_pipeline.rules_sample_assets import sample_key
@@ -38,6 +39,7 @@ _RUNTIME = f"sha256:{'a' * 64}"
 _MODEL = "synthetic/qwen"
 _INVALID = "echo '"
 _REDIRECTED_DATE = "date >example.txt"
+_DATE_PREDICATE = "tree.Statements.exists(s, s.Program == 'date')"
 _DIRECT_PIPE = "printf smoke | cat"
 _DIRECT_PIPE_OTHER = "printf demo | cat"
 _PIPELINES = (_DIRECT_PIPE, _DIRECT_PIPE_OTHER)
@@ -52,7 +54,6 @@ _TRAIN = {
     _INVALID: ("CAT-7", "ask"),
 }
 _TEST = {
-    "echo held": ("CAT-5", "allow"),
     "zrok version": ("CAT-3", "allow"),
     "echo -n": ("CAT-6", "deny"),
     _REDIRECTED_DATE: ("CAT-5", "allow"),
@@ -71,8 +72,8 @@ def _when(command: str) -> str:
 
 
 def _matches(expression: str, scope: str, row: dict) -> bool:
-    if row["command"] == _REDIRECTED_DATE:
-        return scope == "ast" and expression == _when("date")
+    if expression == _DATE_PREDICATE:
+        return row["command"] == "date" or (scope == "ast" and row["command"] == _REDIRECTED_DATE)
     if expression in {"pipeline.Direct", "pipeline.Direct && (\npipeline.Direct\n)"}:
         return row["command"] in _PIPELINES
     if expression == "tree.TopLevelPipelines.size() > 0":
@@ -162,7 +163,6 @@ def _complete(request: dict, *, empty: bool) -> dict:
     messages = request["messages"]
     case = json.loads(messages[1]["content"])
     turn = len(messages) // 2
-    assert "echo held" not in json.dumps(messages)
     assert _REDIRECTED_DATE not in json.dumps(messages)
     if "requirement" not in case:
         assert "BashGuard" not in messages[0]["content"]
@@ -239,6 +239,7 @@ def _complete(request: dict, *, empty: bool) -> dict:
                     if raw["decision"]["action"] == "ask":
                         assert raw["query"]["simple"]
                         arguments["scope"] = "ast"
+                        arguments["when"] = _DATE_PREDICATE
                 case 2:
                     feedback = json.loads(messages[-1]["content"])
                     assert feedback["preview_draft"] == 1
@@ -449,6 +450,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         )
         finalized = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
         assert finalized.train_scope == "full" and finalized.pins.train.row_count == len(_TRAIN)
+        assert finalized.finalization_policy_version == FINALIZATION_POLICY_VERSION
         assert len(finalized.training.command_hashes) == len(_TRAIN)
         final_materialization = record(_FINALIZED).asset_materialization
         assert final_materialization is not None and final_materialization.metadata["Train input errors"].value == 1
@@ -467,9 +469,18 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             )
 
         services.calls.clear()
+        if not empty:
+            with monkeypatch.context() as newer_policy:
+                newer_policy.setattr(
+                    "codebench_pipeline.rules_assets.FINALIZATION_POLICY_VERSION", FINALIZATION_POLICY_VERSION + 1,
+                )
+                with pytest.raises(IntegrityError, match="outdated finalization policy"):
+                    run("evaluate_rules")
+            assert not services.calls
         run("evaluate_rules")
         [(path, evaluation)] = services.calls
         assert path == "/v1/evaluate" and all(row["id"].startswith("test:") for row in evaluation["rows"])
+        assert {row["command"] for row in evaluation["rows"]} == _TEST.keys()
         artifact = instance.get_latest_materialization_event(RULES_EVAL_KEY)
         assert artifact is not None and artifact.asset_materialization is not None
         metadata = artifact.asset_materialization.metadata

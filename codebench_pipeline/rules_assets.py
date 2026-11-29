@@ -47,7 +47,7 @@ from codebench_pipeline.rules_capture_grounding import CaptureGrounding
 from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Construction, construct_rules
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
-from codebench_pipeline.rules_finalization import verify_rules
+from codebench_pipeline.rules_finalization import FINALIZATION_POLICY_VERSION, verify_rules
 from codebench_pipeline.rules_learning import capture_rules, deduplicate_rules
 from codebench_pipeline.rules_metrics import TrainFingerprint, score_holdout
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE_DIGEST, PatternCapture, capture_patterns
@@ -400,6 +400,7 @@ def rules_finalize(
             training=TrainFingerprint.from_corpus(train, categories=pins.categories),
             train_sources_digest=sources_digest(settings.train_sources),
             pattern_guide_sha256=PATTERN_GUIDE_DIGEST, construction_prompt_sha256=CONSTRUCTION_PROMPT_DIGEST,
+            finalization_policy_version=FINALIZATION_POLICY_VERSION,
         ),
         metadata={
             "rules": len(bundle.rules), "bundle digest": receipt.bundle_sha256, "Train digest": pins.train.digest,
@@ -445,6 +446,8 @@ def rules_eval(
             context.instance, finalized.pins.train, settings.train_sources, settings.policy.categories,
         )
     else:
+        if finalized.finalization_policy_version != FINALIZATION_POLICY_VERSION:
+            raise IntegrityError("Frozen bundle uses an outdated finalization policy; rerun rules-finalize")
         train_source = current_merge_digest(context.instance, "train")
         if (
             finalized.pins.train.digest != train_source

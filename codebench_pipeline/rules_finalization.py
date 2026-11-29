@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 from codebench_pipeline.rules_capture_facts import AnalysisRow, allow_shape
 from codebench_pipeline.rules_construction import Construction, direct_pipeline_contrasts
@@ -23,6 +23,7 @@ from codebench_pipeline.rules_patterns import Requirement, analyze_train, verify
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import ConfigArtifact
 
+FINALIZATION_POLICY_VERSION: Final = 1
 _OTHER = Other()
 
 class RuleCheck(ConfigArtifact):
