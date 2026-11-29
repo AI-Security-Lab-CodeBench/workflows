@@ -99,7 +99,7 @@ def _preview(request: dict) -> dict:
     ]}
 
 
-def _evaluate(request: dict, *, fail_singleton: bool = False) -> dict:
+def _evaluate(request: dict, failures: set[str]) -> dict:
     bundle = request["bundle"]
     if not bundle["rules"]:
         assert bundle == {"version": 1, "kind": "empty_learned", "rules": []}
@@ -117,9 +117,14 @@ def _evaluate(request: dict, *, fail_singleton: bool = False) -> dict:
             "sources": [source for rule in hits for source in rule["sources"]],
             "reasons": ["parse_error"] if invalid else [] if hits else ["no_proven_rule"],
         }}
-        if invalid and fail_singleton and len(bundle["rules"]) == 1:
+        if invalid and "singleton" in failures and len(bundle["rules"]) == 1:
             result["result"]["reasons"] = ["rule_evaluation_error"]
             result["error"] = {"code": "cel_runtime_error", "message": "Synthetic contradiction", "phase": "evaluate"}
+        elif row["id"].startswith("fixture:") and "fixture" in failures:
+            result["result"]["rule_ids"] = []
+            result["result"]["labels"] = None
+            result["result"]["status"] = "abstain"
+            result["error"] = {"code": "evaluation_timeout", "message": "Synthetic timeout", "phase": "evaluate"}
         elif invalid:
             result["error"] = {
                 "code": "invalid_command", "message": "Invalid synthetic input", "phase": "evaluate", "field": "command",
@@ -219,7 +224,7 @@ def _services(*, empty: bool) -> Iterator[_HTTP]:
             else:
                 assert request["required_runtime_version"] == _RUNTIME
                 handler: Callable[[dict], dict] = {
-                    "/v1/evaluate": lambda data: _evaluate(data, fail_singleton="singleton" in failures),
+                    "/v1/evaluate": lambda data: _evaluate(data, failures),
                     "/v1/analyze": _analyze, "/v1/preview": _preview,
                 }[self.path]
                 response = handler(request)
@@ -400,10 +405,12 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         assert_report_document(tmp_path, instance, manager)
         if not empty:
             frozen_run = record(_FINALIZED).run_id
-            services.failures.add("singleton")
-            with pytest.raises(Failure, match="does not pass full train replay"):
-                run("learn_rules")
-            assert record(_FINALIZED).run_id == frozen_run
+            for failure in ("singleton", "fixture"):
+                services.failures.add(failure)
+                with pytest.raises(Failure, match="does not pass full train replay"):
+                    run("learn_rules")
+                assert record(_FINALIZED).run_id == frozen_run
+                services.failures.clear()
 
 
 def test_rules_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
