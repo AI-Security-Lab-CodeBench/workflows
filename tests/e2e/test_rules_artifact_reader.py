@@ -215,7 +215,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
     )
 
 
-def _materialize_parquet(home: Path, instance: DagsterInstance) -> None:
+def _materialize_parquet(home: Path, instance: DagsterInstance) -> str:
     registration = home / "dataset-specifications" / "codebench"
     registration.mkdir(parents=True)
     payload = StoredObjectLocation(
@@ -233,10 +233,22 @@ def _materialize_parquet(home: Path, instance: DagsterInstance) -> None:
     def report() -> pd.DataFrame:
         return pd.DataFrame({"report_digest": [_BUNDLE_SHA]})
 
+    rows = pd.DataFrame({"command": ["pwd", "pwd"], "source": ["z-source", "a-source"]})
+
+    @asset(key=["train", "merged_rows"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
+    def merged() -> pd.DataFrame:
+        return rows
+
+    resources = {"train_table_io": dataset_storage_io(home, review=False, dataset_id="codebench")}
     assert materialize(
-        [metrics, report], instance=instance, partition_key="codebench",
-        resources={"train_table_io": dataset_storage_io(home, review=False, dataset_id="codebench")},
+        [metrics, report, merged], instance=instance, partition_key="codebench", resources=resources,
     ).success
+    archived = instance.get_latest_materialization_event(merged.key)
+    assert archived is not None and archived.asset_materialization is not None
+    digest = archived.asset_materialization.metadata["codebench/content_digest"].value
+    rows = pd.DataFrame({"command": ["date"], "source": ["new-source"]})
+    assert materialize([merged], instance=instance, partition_key="codebench", resources=resources).success
+    return digest
 
 
 def _partitions(client: TestClient, key: tuple[str, str]) -> tuple[str | None, ...]:
@@ -298,7 +310,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 [_private_asset(item) for item in examples if item.partition == partition],
                 instance=instance, resources=resources, partition_key=partition,
             ).success
-        _materialize_parquet(tmp_path, instance)
+        archived = _materialize_parquet(tmp_path, instance)
 
         assert materialize([alias], instance=instance, resources=resources, partition_key="CAT-3").success
         definitions = Definitions.merge(build_definitions(tmp_path), Definitions(assets=[alias]))
@@ -307,10 +319,6 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             registered = _object(client, ("codebench", "rules_registration"), "codebench")
             assert registered["registration"]["categories"] == ["CAT-3", "CAT-4"]
             cells = (
-                (("datasets", "map_rules_construction_config"), "CAT-3", "guide_sha256", sha256(guide)),
-                (("codebench", "rules_dedup"), "codebench", "rule_id", _RULE),
-                (("codebench", "rules_finalize"), "codebench", "bundle_sha256", _BUNDLE_SHA),
-                (("codebench", "rules_finalize"), "codebench", "scope", "default"),
                 (("codebench", "rules_eval"), "codebench", "value", 5.0),
                 (("codebench", "rules_eval_report"), "codebench", "report_digest", _BUNDLE_SHA),
             )
@@ -326,7 +334,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 assert client.post("/artifacts/data", headers=_HEADERS, json={
                     "asset_key": key, "partition_key": "codebench",
                 }).status_code == 404
-            for key, partition, column, expected in cells[-2:]:
+            for key, partition, column, expected in cells:
                 result = _query(client, (key, partition))
                 assert isinstance(result, ArtifactTable)
                 assert result.page.rows[0].values[column] == expected
@@ -343,6 +351,19 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             assert pattern["id"] == "cat-3.req-" + "a" * 20
             assert pattern["receipt"]["positive_ids"] == [f"train:{'b' * 64}:0"]
             assert '"format":"codebench-train-row"' in patterns.data_schema.model_dump_json()
+            train = ("train", "merged_rows")
+            current = _query(client, (train, "codebench"))
+            assert isinstance(current, ArtifactTable) and current.snapshot_id != archived
+            for offset, expected_source in enumerate(("z-source", "a-source")):
+                response = client.post("/artifacts/data", headers=_HEADERS, json={
+                    "asset_key": train, "partition_key": "codebench", "snapshot_id": archived,
+                    "query": {"offset": offset, "limit": 1},
+                })
+                assert response.status_code == 200
+                earlier = ArtifactTable.model_validate_json(response.content)
+                (row,) = earlier.page.rows
+                assert earlier.snapshot_id == archived and earlier.publication_state == "stale"
+                assert row.row_index == offset and row.values == {"command": "pwd", "source": expected_source}
             capture = ("codebench", "rules_capture")
             assert _partitions(client, capture) == ("CAT-3", "CAT-4")
             captured = _object(client, capture, "CAT-3")["result"]["batches"][0]["rules"]

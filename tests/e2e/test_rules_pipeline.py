@@ -645,7 +645,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                 services.failures.clear()
             old_capture = config_io.materialized_scope(record(_PATTERNS, "CAT-6"), PatternCapture)
             first, *others = old_capture.requirements
-            changed = first.model_copy(update={"condition": "WHEN the persisted condition changes"})
+            assert len(first.witnesses) == 2
+            changed = first.model_copy(update={"witnesses": tuple(reversed(first.witnesses))})
             with monkeypatch.context() as recapture:
                 recapture.setattr(
                     "codebench_pipeline.rules_assets.capture_patterns",
