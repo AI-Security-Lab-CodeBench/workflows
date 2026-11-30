@@ -3,7 +3,7 @@ import json
 from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, NativeCall, NativeWord
 from codebench_pipeline.rules_contracts import Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
-from codebench_pipeline.rules_patterns import _batch_leads, _PatternBatch, _Search
+from codebench_pipeline.rules_patterns import _batch_leads, _lead_pool, _PatternBatch, _Search
 from codebench_pipeline.rules_similarity import CaptureBatch
 
 
@@ -33,25 +33,29 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
     search = _Search(train, "CAT-3", analyses)
-    cache = {}
+    pool = _lead_pool(search)
+    offered = set()
 
     def leads_for(*indices: int):
         batch = CaptureBatch(id="fixture", category="CAT-3", sources=(), next_rule_id="fixture-01",
                              rows=tuple(search.witness(rows[i]) for i in indices))
-        return _batch_leads(batch, search, cache)
+        return _batch_leads(batch, search, pool, offered)
 
     for indices, expected in [((0, 3), {3, 4}), ((5, 8), {5, 6})]:
         leads = leads_for(*indices)
-        (lead,) = leads
-        assert lead.seed_id in {rows[i].id for i in indices} and lead.support == 2
+        lead = leads[0]
+        assert lead.origin == "batch_seed" and lead.evidence_id in {rows[i].id for i in indices} and lead.support == 2
+        if indices == (0, 3):
+            assert len(leads) == 2 and leads[1].origin == "additional_train"
+            assert leads[1].evidence_id in {rows[5].id, rows[6].id}
         session = _PatternBatch(search, len(search.requirements), leads)
         feedback = session.verify_lead("{}")
         assert feedback.evidence and feedback.evidence["counterexample_count"] == 0
         (near_miss,) = [w for w in feedback.evidence["witnesses"] if w["kind"] == "near_miss"]
         assert near_miss["gold"]["action"] == "allow" and near_miss["id"] not in {rows[i].id for i in expected}
-        assert not session.has_leads()
+        assert session.has_leads() == (len(leads) > 1)
         session.submit(json.dumps({"requirement_id": feedback.evidence["requirement_id"]}))
         assert {rows[i].id for i in expected} == set(search.requirements[
             feedback.evidence["requirement_id"]
         ].receipt.positive_ids)
-        assert not leads_for(*indices)
+        assert all(other.origin == "additional_train" for other in leads_for(*indices))
