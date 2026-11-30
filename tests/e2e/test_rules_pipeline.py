@@ -230,7 +230,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             return "submit_requirement", {"requirement_id": prior[8]["evidence"]["requirement_id"]}
         return finish(True)
     candidates = [spec("allow", prefix=["zrok", "version"], exact=True, simple=True)] if category == "CAT-3" else [
-        spec("ask", prefix=["date"], simple=True),
+        spec("ask", prefix=["date"], simple=True, exact=True),
         spec("allow", prefix=["pwd", "-P"], exact=True, simple=True),
     ]
     if step < 2 * len(candidates):
@@ -238,7 +238,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
         if step % 2 == 0:
             if category == "CAT-3":
                 (lead,) = case["leads"]
-                assert lead["seed_id"] in {row["id"] for row in case["rows"]}
+                assert lead["origin"] == "batch_seed" and lead["evidence_id"] in {row["id"] for row in case["rows"]}
                 assert lead["decision"] == candidate["decision"] and lead["support"] == 1
                 return "verify_lead", {}
             return "verify_train", candidate
