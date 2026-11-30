@@ -40,7 +40,11 @@ _ASSETS: Final = {
         ),
         _Asset(
             "rules_dedup",
-            (_RULES, ("judge batches", "judge_batch_count"), _TRAIN_ROWS),
+            (
+                _RULES, ("judge batches", "judge_batch_count"), _TRAIN_ROWS,
+                ("Candidate rules", "candidate_count"), ("Distinct packages", "distinct_package_count"),
+                ("Exact duplicates", "exact_duplicate_count"),
+            ),
             (_TRAIN_DIGEST, _CONFIG_DIGEST),
         ),
         _Asset(

@@ -18,6 +18,7 @@ from codebench_pipeline.bashguard_audit import (
 )
 from codebench_pipeline.dataframe_schemas import CommandCandidatesTable
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
+from codebench_pipeline.dataset_branches import AUDIT_GROUP
 from codebench_pipeline.stage_descriptions import DESCRIPTIONS
 
 AUDIT_IO_MANAGER = "bashguard_audit_io_manager"
@@ -26,7 +27,7 @@ AUDIT_IO_MANAGER = "bashguard_audit_io_manager"
 @asset(
     name=AUDIT_STAGE,
     key_prefix=["datasets"],
-    group_name="dataset_audit",
+    group_name=AUDIT_GROUP,
     description=DESCRIPTIONS[AUDIT_STAGE].strip(),
     compute_kind="BashGuard",
     partitions_def=DATASET_PARTITIONS,

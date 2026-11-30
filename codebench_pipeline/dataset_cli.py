@@ -5,7 +5,6 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, TypedDict, overload
-from uuid import UUID
 
 from dagster import AssetKey, DagsterRunStatus, RunsFilter
 from pydantic import TypeAdapter
@@ -170,7 +169,6 @@ def main() -> None:
     rules_jobs = {
         "rules-sample-train": "sample_rules_train",
         "rules-sample-test": "sample_rules_test",
-        "rules-capture": "capture_rules",
         "patterns-capture": "capture_patterns",
         "rules-construct": "construct_rules",
         "rules-finalize": "learn_rules",
@@ -180,10 +178,8 @@ def main() -> None:
     for name in rules_jobs:
         command = subcommands.add_parser(name, help="Run a manual Bashguard rules job.")
         command.add_argument("--home", type=Path, default=DEFAULT_HOME)
-        if name in {"rules-capture", "patterns-capture", "rules-construct"}:
+        if name in {"patterns-capture", "rules-construct"}:
             command.add_argument("--category", required=True, help="Selected train category partition.")
-        if name == "rules-capture":
-            command.add_argument("--resume-run", type=UUID, help="Resume a specific failed capture run UUID.")
     split_commands = {
         "configure-splits": splits,
         **{name: subcommands.add_parser(name) for name in split_jobs},
@@ -264,11 +260,8 @@ def main() -> None:
         job_name = rules_jobs[args.action]
         partition = getattr(args, "category", CODEBENCH_DATASET_ID)
         job = build_definitions(args.home).resolve_job_def(job_name)
-        run_config: dict[str, object] = {}
-        if args.action == "rules-capture" and args.resume_run is not None:
-            run_config = {"ops": {"codebench__rules_capture": {"config": {"resume_run": str(args.resume_run)}}}}
         with dataset_instance(args.home) as instance:
-            result = job.execute_in_process(instance=instance, partition_key=partition, run_config=run_config)
+            result = job.execute_in_process(instance=instance, partition_key=partition)
         print(json.dumps({"job": job_name, "partition": partition, "run_id": result.run_id}))
         return
     if args.action == "configure-splits":

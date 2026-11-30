@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Final, TypedDict, assert_never
 
 import pandas as pd
-from pydantic import ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import ConfigDict, Field, JsonValue, RootModel, TypeAdapter, ValidationError
 
 from codebench_pipeline.artifact_schemas import ArtifactSchema
 from codebench_pipeline.config_assets import mapping_key
@@ -16,6 +16,7 @@ from codebench_pipeline.rules_artifacts import FinalizedRules, RulesDedupArtifac
 from codebench_pipeline.rules_authoring import PreviewRow
 from codebench_pipeline.rules_construction import Construction
 from codebench_pipeline.rules_contracts import Category, NativeRule
+from codebench_pipeline.rules_finalization import ConstructionDedup
 from codebench_pipeline.rules_learning import CaptureResult
 from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_registration_config import HistoricalRegisteredRules, RulesRuntime, SplitPin
@@ -59,9 +60,13 @@ class CaptureProjection(QueryModel):
     result: CaptureResult
 
 
+class DedupProjection(RootModel[ConstructionDedup | RulesDedupArtifact]):
+    """Decode both the current construction manifest and historical judge output."""
+
+
 type RulesOutput = (
     HistoricalRegisteredRules | CaptureSettingsProjection | LearningSettingsProjection
-    | CaptureProjection | RulesDedupArtifact | FinalizedRules | PatternCapture | Construction
+    | CaptureProjection | DedupProjection | FinalizedRules | PatternCapture | Construction
 )
 
 RULES_RUN_CONTRACTS: Final[dict[tuple[str, ...], type[RulesOutput]]] = {
@@ -75,7 +80,7 @@ RULES_RUN_CONTRACTS: Final[dict[tuple[str, ...], type[RulesOutput]]] = {
     ("codebench", "rules_capture"): CaptureProjection,
     ("codebench", "patterns_capture"): PatternCapture,
     ("codebench", "rules_construction"): Construction,
-    ("codebench", "rules_dedup"): RulesDedupArtifact,
+    ("codebench", "rules_dedup"): DedupProjection,
     ("codebench", "rules_finalize"): FinalizedRules,
 }
 
@@ -138,6 +143,12 @@ class RuleRow(QueryModel):
 
 class PackagedRuleRow(RuleRow):
     fixture_count: int
+
+
+class DedupRuleRow(QueryModel):
+    rule_id: str
+    package_digest: Digest
+    equivalent_candidates: int
 
 
 class CapturedRuleRow(PackagedRuleRow):
@@ -293,10 +304,18 @@ def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryMod
                 )
                 for decision in decisions if (req := by_id.get(decision.requirement_id)) is not None
             )
-        case RulesDedupArtifact(result=result):
-            return PackagedRuleRow, (
-                PackagedRuleRow(**_rule_fields(package.rule), fixture_count=len(package.tests))
-                for package in result.packages
+        case DedupProjection(root=dedup):
+            if isinstance(dedup, RulesDedupArtifact):
+                return PackagedRuleRow, (
+                    PackagedRuleRow(**_rule_fields(package.rule), fixture_count=len(package.tests))
+                    for package in dedup.result.packages
+                )
+            counts: dict[str, int] = {}
+            for digest in dedup.signatures.values():
+                counts[digest] = counts.get(digest, 0) + 1
+            return DedupRuleRow, (
+                DedupRuleRow(rule_id=rule_id, package_digest=digest, equivalent_candidates=counts[digest])
+                for rule_id, digest in dedup.signatures.items()
             )
         case FinalizedRules(bundle=bundle, bundle_sha256=digest):
             return FinalizedRuleRow, (

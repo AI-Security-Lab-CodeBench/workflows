@@ -23,8 +23,8 @@ from codebench_pipeline.dataset_cli import configure_rules
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.rules_artifacts import RULES_EVAL_KEY, FinalizedRules
-from codebench_pipeline.rules_construction import Construction
-from codebench_pipeline.rules_finalization import FINALIZATION_POLICY_VERSION
+from codebench_pipeline.rules_construction import Construction, construct_rules
+from codebench_pipeline.rules_finalization import FINALIZATION_POLICY_VERSION, ConstructionDedup
 from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_registration_config import RulesPolicy
 from codebench_pipeline.rules_sample_assets import sample_key
@@ -64,6 +64,7 @@ _TEST = {
 }
 _PATTERNS = AssetKey(["codebench", "patterns_capture"])
 _CONSTRUCTION = AssetKey(["codebench", "rules_construction"])
+_DEDUP = AssetKey(["codebench", "rules_dedup"])
 _FINALIZED = AssetKey(["codebench", "rules_finalize"])
 
 
@@ -346,7 +347,8 @@ def _assert_data_tabs(
     service = ArtifactDataService(DatasetArtifactCatalog(home, instance), definitions)
     with TestClient(make_dataset_api(None, None, 3000, artifacts=service), base_url=origin) as client:
         for key, expected_partitions in (
-            (_PATTERNS, categories), (_CONSTRUCTION, categories), (_FINALIZED, ("codebench",)),
+            (_PATTERNS, categories), (_CONSTRUCTION, categories), (_DEDUP, ("codebench",)),
+            (_FINALIZED, ("codebench",)),
         ):
             headers = {"Origin": origin}
             discovery = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key.path})
@@ -361,6 +363,8 @@ def _assert_data_tabs(
             assert table.data_schema.source == "declared"
             if empty:
                 assert table.page.total_rows == 0 and not table.page.rows
+            elif key == _DEDUP:
+                assert any(row.values["equivalent_candidates"] == 2 for row in table.page.rows)
             else:
                 assert "allow" in {row.values["action"] for row in table.page.rows}
 
@@ -371,6 +375,22 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
 
     def reply(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, stream=httpx2.ByteStream(blobs[request.url.path]))
+
+    def construct_with_duplicate(*args):
+        build = construct_rules(*args)
+        if build.capture.category != "CAT-6" or empty:
+            return build
+        first, *other = build.decisions
+        original = first.candidates[0]
+        package = original.package
+        duplicate = original.model_copy(update={
+            "package": package.model_copy(update={"rule": package.rule.model_copy(update={
+                "id": f"{package.rule.id}-duplicate",
+            })}),
+        })
+        return build.model_copy(update={
+            "decisions": (first.model_copy(update={"candidates": (*first.candidates, duplicate)}), *other),
+        })
 
     with (
         _services(empty=empty) as services,
@@ -394,6 +414,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         DatasetRegistry(tmp_path).register(spec)
         register_dataset_partitions(instance, spec)
         monkeypatch.setattr("codebench_pipeline.repository_tree._repository_client", lambda: repository)
+        monkeypatch.setattr("codebench_pipeline.rules_assets.construct_rules", construct_with_duplicate)
         policy = RulesPolicy.model_validate({
             "categories": categories, "runtime": {"base_url": services.origin, "version": _RUNTIME},
             "prompt_guide": {"path": "guide.json", "sha256": sha256(_GUIDE.read_bytes()).hexdigest()},
@@ -455,7 +476,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         construction = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-6"), Construction)
         assert len(construction.decisions) == (0 if empty else 2)
         if not empty:
-            no_operand, one_operand, broad = construction.decisions[0].candidates
+            no_operand, one_operand, broad, duplicate = construction.decisions[0].candidates
             assert no_operand.matched_witness_ids and one_operand.matched_witness_ids
             assert set(no_operand.matched_witness_ids).isdisjoint(one_operand.matched_witness_ids)
             (direct,) = construction.decisions[1].candidates
@@ -472,6 +493,10 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
 
         services.calls.clear()
         run("learn_rules")
+        dedup_run = record(_DEDUP)
+        assert dedup_run.run_id == record(_FINALIZED).run_id
+        dedup = config_io.materialized_scope(dedup_run, ConstructionDedup)
+        assert len(dedup.signatures) - len(set(dedup.signatures.values())) == (0 if empty else 1)
         assert not any(path == "/v1/chat/completions" for path, _ in services.calls)
         assert any(
             {row["command"] for row in request["rows"]} == _TRAIN.keys()
@@ -488,6 +513,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             allow = next(rule for rule in finalized.bundle.rules if rule.labels.action == "allow")
             assert allow.capture_allow_shapes == (("zrok", "version"),)
             assert no_operand.package.rule in finalized.bundle.rules
+            assert duplicate.package.rule not in finalized.bundle.rules
             assert one_operand.package.rule in finalized.bundle.rules
             assert broad.package.rule not in finalized.bundle.rules
             assert direct.package.rule in finalized.bundle.rules

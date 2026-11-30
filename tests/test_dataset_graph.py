@@ -41,20 +41,48 @@ class DatasetGraphTests(unittest.TestCase):
         self.assertNotIn(RULES_REGISTRATION, graph.materializable_asset_keys)
         sample = AssetKey(["codebench", "rules_train_sample"])
         train, test = (AssetKey([split, "merged_rows"]) for split in ("train", "test"))
+        construction = AssetKey(["codebench", "rules_construction"])
+        dedup = AssetKey(["codebench", "rules_dedup"])
         stages = {
             "patterns_capture": {sample, train},
             "rules_construction": {AssetKey(["codebench", "patterns_capture"])},
-            "rules_finalize": {AssetKey(["codebench", "rules_construction"]), train},
+            "rules_dedup": {construction},
+            "rules_finalize": {construction, dedup, train},
             "rules_eval": {AssetKey(["codebench", "rules_finalize"]), AssetKey(["codebench", "rules_test_sample"]), train},
         }
         for name, parents in stages.items():
             with self.subTest(stage=name):
-                settings = mapping_key(name)
+                settings = mapping_key("rules_finalize" if name == "rules_dedup" else name)
                 key = AssetKey(["codebench", name])
                 self.assertEqual(graph.get(settings).parent_keys, {GLOBAL_CONFIG})
                 self.assertEqual(graph.get(key).parent_keys, parents | {settings})
+                self.assertEqual(graph.get(key).group_name, graph.get(settings).group_name)
                 if name != "rules_eval":
                     self.assertNotIn(test, AssetSelection.assets(key).upstream().resolve(graph))
+        self.assertNotIn(AssetKey(["codebench", "rules_capture"]), graph.materializable_asset_keys)
+        self.assertNotIn(mapping_key("rules_capture"), graph.materializable_asset_keys)
+        self.assertNotIn(mapping_key("rules_dedup"), graph.materializable_asset_keys)
+        self.assertEqual(
+            {graph.get(key).group_name for key in graph.materializable_asset_keys if key.path[0] == "codebench"},
+            {"dataset_merge", "rules/sampling", "rules/patterns", "rules/construction", "rules/finalization",
+             "rules/evaluation"},
+        )
+
+    def test_crawl_groups_cover_collection_through_release(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            graph = build_definitions(Path(temporary)).resolve_asset_graph()
+        for path, subgroup in (
+            (["command_candidates"], "collection/existing_datasets"),
+            (["documentation", "command_candidates"], "collection/documentation"),
+            (["keenable", "command_candidates"], "collection/keenable"),
+            (["filtered_commands"], "filtering"),
+            (["proposed_annotations"], "labeling"),
+            (["bashguard_syntax_audit"], "audit"),
+            (["human_review_queue"], "finalization"),
+            (["dataset_release"], "finalization"),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(graph.get(AssetKey(["datasets", *path])).group_name, f"test_dataset_crawl/{subgroup}")
 
     def test_selective_collection_and_policy_scopes_have_distinct_taxonomy_lineage(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

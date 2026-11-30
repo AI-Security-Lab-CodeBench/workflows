@@ -60,7 +60,6 @@ from codebench_pipeline.repository_legacy import PreparedCaptureCache
 from codebench_pipeline.review_assets import human_assets
 from codebench_pipeline.review_inputs import REVIEW_INPUT_MANAGER, review_input_manager
 from codebench_pipeline.rules_artifacts import (
-    rules_capture_inputs,
     rules_construction_inputs,
     rules_corpus_input,
 )
@@ -325,7 +324,6 @@ def build_definitions(home: Path) -> Definitions:
             TRAIN_TABLE_IO: dataset_storage_io(home, review=False, dataset_id=CODEBENCH_DATASET_ID),
             "train_partition_inputs": train_partition_inputs,
             "full_dataset_member_input": full_dataset_member_input,
-            "rules_capture_inputs": rules_capture_inputs,
             "rules_construction_inputs": rules_construction_inputs,
             "rules_corpus_input": rules_corpus_input,
             "rules_model_environment": ResourceDefinition(resource_fn=lambda: os.environ.__getitem__, config_schema={}),

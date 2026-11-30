@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Final, Literal
 
+from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_capture_facts import AnalysisRow, allow_shape
 from codebench_pipeline.rules_construction import Construction, direct_pipeline_contrasts
 from codebench_pipeline.rules_contracts import (
+    Category,
     Diagnostic,
     EvaluatedRow,
     EvaluationError,
@@ -47,6 +50,37 @@ class FinalizationEvidence(ConfigArtifact):
     requirements: tuple[RequirementCheck, ...]
     combined: EvaluationReceipt
     missing_rule_ids: tuple[str, ...]
+
+
+class ConstructionDedup(ConfigArtifact):
+    construction_digests: dict[Category, Digest]
+    signatures: dict[str, Digest]
+
+
+def construction_digests(constructions: tuple[Construction, ...]) -> dict[Category, Digest]:
+    return {build.capture.category: sha256(build.model_dump_json().encode()).hexdigest() for build in constructions}
+
+
+def _effective_package(package: Package, requirement: Requirement) -> Package:
+    if requirement.query.simple and requirement.decision.action != "allow":
+        # Allow drafts already require native simple scope.
+        return package.model_copy(update={"rule": package.rule.model_copy(update={"scope": "simple"})})
+    return package
+
+
+def deduplicate_constructions(constructions: tuple[Construction, ...]) -> ConstructionDedup:
+    signatures: dict[str, Digest] = {}
+    for build in constructions:
+        requirements = {req.id: req for req in build.capture.requirements}
+        for decision in build.decisions:
+            for candidate in decision.candidates:
+                package = _effective_package(candidate.package, requirements[decision.requirement_id])
+                # Retain fixture, source and rationale differences. Only the generated ID varies.
+                signature = sha256(package.model_dump_json(exclude={"rule": {"id"}}).encode()).hexdigest()
+                if package.rule.id in signatures:
+                    raise IntegrityError(f"Duplicate constructed rule ID: {package.rule.id}")
+                signatures[package.rule.id] = signature
+    return ConstructionDedup(construction_digests=construction_digests(constructions), signatures=signatures)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,13 +184,17 @@ def _check_combined(
     return receipt, missing
 
 
-def verify_rules(client: BashguardClient, train: Corpus, constructions: tuple[Construction, ...]) -> Finalization:
+def verify_rules(
+    client: BashguardClient, train: Corpus, constructions: tuple[Construction, ...], dedup: ConstructionDedup,
+) -> Finalization:
+    if dedup.construction_digests != construction_digests(constructions):
+        raise IntegrityError("Deduplication does not match the selected constructions; rerun rules-finalize")
     analyses = analyze_train(client, train)
     input_errors = {row_id: row.error for row_id, row in analyses.items() if row.error is not None}
     ledger: list[RequirementCheck] = []
     selected: dict[str, Package] = {}
     hits: dict[str, set[str]] = {}
-    equivalent: dict[str, str] = {}
+    accepted_signatures: set[str] = set()
     for build in constructions:
         decisions = {decision.requirement_id: decision for decision in build.decisions}
         for requirement in build.capture.requirements:
@@ -169,13 +207,7 @@ def verify_rules(client: BashguardClient, train: Corpus, constructions: tuple[Co
             if not decision.candidates:
                 ledger.append(RequirementCheck(requirement_id=requirement.id, status="unimplemented"))
                 continue
-            packages = tuple(candidate.package for candidate in decision.candidates)
-            if requirement.query.simple and requirement.decision.action != "allow":
-                # Native simple scope shares the query's eligibility gate. Allow drafts already require it.
-                packages = tuple(
-                    package.model_copy(update={"rule": package.rule.model_copy(update={"scope": "simple"})})
-                    for package in packages
-                )
+            packages = tuple(_effective_package(candidate.package, requirement) for candidate in decision.candidates)
             checks = tuple(
                 _check_rule(package, requirement, train, client, analyses, input_errors)
                 for package in packages
@@ -194,11 +226,10 @@ def verify_rules(client: BashguardClient, train: Corpus, constructions: tuple[Co
                 continue
             for package, check in passed:
                 rule_id = package.rule.id
-                # Only exact behavior and fixture duplicates may collapse. Different sources and rationale
-                # are provenance and remain distinct as well.
-                signature = package.model_dump_json(exclude={"rule": {"id"}})
-                if signature not in equivalent:
-                    equivalent[signature] = rule_id
+                # Keep the first passing representative; an earlier equivalent draft can fail its own requirement.
+                signature = dedup.signatures[rule_id]
+                if signature not in accepted_signatures:
+                    accepted_signatures.add(signature)
                     selected[rule_id] = package
                     hits[rule_id] = set(check.hit_ids)
     combined, missing = _check_combined(client, train, selected, hits)

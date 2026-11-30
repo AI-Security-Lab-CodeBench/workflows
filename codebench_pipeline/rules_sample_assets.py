@@ -24,8 +24,8 @@ from codebench_pipeline.rules_registration_config import SampleSelection, SplitP
 from codebench_pipeline.rules_sampling import SAMPLING_VERSION, RulesSample, sample_corpus
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
-    RULES_GROUP,
     RULES_PARTITIONS,
+    RULES_SAMPLING_GROUP,
     RulesSampleSettings,
 )
 from codebench_pipeline.storage import IntegrityError, fingerprint
@@ -110,7 +110,7 @@ def _sample_asset(split: Split) -> AssetsDefinition:
 
     @asset(
         key=sample_key(split),
-        group_name=RULES_GROUP,
+        group_name=RULES_SAMPLING_GROUP,
         tags={"stage": scope},
         partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
