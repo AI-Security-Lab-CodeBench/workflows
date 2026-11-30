@@ -236,8 +236,15 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
     if step < 2 * len(candidates):
         candidate = candidates[step // 2]
         if step % 2 == 0:
+            if category == "CAT-3":
+                (lead,) = case["leads"]
+                assert lead["seed_id"] in {row["id"] for row in case["rows"]}
+                assert lead["decision"] == candidate["decision"] and lead["support"] == 1
+                return "verify_lead", {}
             return "verify_train", candidate
         assert prior[-1]["evidence"]["status"] == "verified"
+        if category == "CAT-3":
+            assert prior[-1]["evidence"]["lead_number"] == 1 and not prior[-1]["evidence"]["remaining_leads"]
         return "submit_requirement", {"requirement_id": prior[-1]["evidence"]["requirement_id"]}
     return finish(True)
 
