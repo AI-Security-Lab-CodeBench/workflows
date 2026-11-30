@@ -78,7 +78,7 @@ def _when(command: str) -> str:
 def _matches(expression: str, scope: str, row: dict) -> bool:
     if expression == _DATE_PREDICATE:
         return row["command"] == "date" or (scope == "ast" and row["command"] == _REDIRECTED_DATE)
-    if expression in {"pipeline.Direct", "pipeline.Direct && (\npipeline.Direct\n)"}:
+    if expression in {"has(tree.DirectPipeline)", "has(tree.DirectPipeline) && (\nhas(tree.DirectPipeline)\n)"}:
         return row["command"] in _PIPELINES
     if expression == "tree.TopLevelPipelines.size() > 0":
         return any(command in row["command"] for command in _PIPELINES)
@@ -220,7 +220,7 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 case 2:
                     feedback = json.loads(messages[-1]["content"])
                     assert feedback["diagnostic"]["code"] == "requirement_scope"
-                    tool, arguments = "test_draft", _draft(case, command, "pipeline.Direct")
+                    tool, arguments = "test_draft", _draft(case, command, "has(tree.DirectPipeline)")
                     arguments["scope"] = "ast"
                     arguments["matches"] = list(_PIPELINES)
                 case 3:
@@ -459,7 +459,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert no_operand.matched_witness_ids and one_operand.matched_witness_ids
             assert set(no_operand.matched_witness_ids).isdisjoint(one_operand.matched_witness_ids)
             (direct,) = construction.decisions[1].candidates
-            assert direct.package.rule.when == "pipeline.Direct && (\npipeline.Direct\n)"
+            assert direct.package.rule.when == "has(tree.DirectPipeline) && (\nhas(tree.DirectPipeline)\n)"
             boundary = {command for text in _PIPELINES for command in (f":\n{text}", f"{text}\n:")}
             assert {fixture.command for fixture in direct.package.tests} >= boundary
             cat4 = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-4"), Construction)

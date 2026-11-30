@@ -52,9 +52,6 @@ func (e *Engine) ClassifyWithDiagnostics(ctx context.Context, source string, fac
 			result.Reasons = []string{"canceled"}
 			return result, nil
 		}
-		if compiled.usesTree && input["tree"] == nil {
-			input["tree"] = logicalTree(document)
-		}
 		value, _, err := compiled.program.ContextEval(ctx, input)
 		if err == nil && compiled.usesTree && types.IsUnknown(value) {
 			incomplete = append(incomplete, compiled.rule.Labels)
@@ -122,7 +119,7 @@ func activation(document analyze.Document, facts Context) map[string]any {
 	return map[string]any{
 		navigationVariable: newASTNavigation(document),
 		"ast":              document.Tree, "source": document.Source, "calls": document.Calls, "ast_nodes": document.ASTNodes,
-		"argv": argv, "nodes": document.Nodes, "pipeline": document.Pipeline, "context": facts,
+		"argv": argv, "nodes": document.Nodes, "tree": document.Logical, "pipeline": document.Pipeline, "context": facts,
 	}
 }
 

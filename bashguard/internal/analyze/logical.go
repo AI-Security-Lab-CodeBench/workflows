@@ -9,26 +9,31 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-const LogicalVersion = 1
+const LogicalVersion = 2
 
 type LogicalTree struct {
 	Statements        []*LogicalNode
 	TopLevelPipelines []*LogicalNode
+	DirectPipeline    *LogicalNode
 	read              func(string, string, any)
 }
 
 // Only structural facts and approved program names are exported to CEL.
-// BodyCalls and LastStage are aliases, not additional children.
+// BodyCalls, LastStage, From and To are aliases, not additional children.
 type LogicalNode struct {
-	Kind, Operator, Program, Fd, PublicFlag         string
-	Descriptor                                      int64
-	Static, DefaultStdinRead, Negated, Background   bool
-	Coprocess, Disown, Opaque                       bool
-	HttpResponseBodyStdout, ShellSourceStdin        bool
-	Stages, Links, Body, Args, Parts, Redirects     []*LogicalNode
-	Assignments, Condition, Then, Else, Left, Right []*LogicalNode
-	Target, HereDocument, Head, BodyCalls           []*LogicalNode
-	LastStage                                       *LogicalNode
+	Kind, Operator, Program, Fd, PublicFlag, PublicToken string
+	Descriptor                                           int64
+	Static, DefaultStdinRead, Negated, Background        bool
+	Coprocess, Disown, Opaque                            bool
+	HttpResponseBodyStdout, ShellSourceStdin             bool
+	Direct, ConnectsStdoutToStdin, HttpBodyToShell       bool
+	Append, Postfix                                      bool
+	Stages, Links, Body, Args, Parts, Redirects          []*LogicalNode
+	Assignments, Condition, Then, Else, Left, Right      []*LogicalNode
+	Target, HereDocument, Head, BodyCalls                []*LogicalNode
+	Branches, Patterns, Operands, Index, Elements        []*LogicalNode
+	Init, Update                                         []*LogicalNode
+	LastStage, From, To                                  *LogicalNode
 
 	origin       syntax.Node
 	path         string
@@ -48,25 +53,27 @@ func (t *LogicalTree) ObserveField(field string, value any) {
 	}
 }
 
-func BuildLogical(doc Document, publicToken func(string) bool) *LogicalTree {
+func buildLogical(doc Document) *LogicalTree {
 	calls := make(map[int]Call)
 	for _, call := range doc.Calls {
 		calls[call.Start] = call
 	}
-	b := logicalBuilder{calls, doc.Source, publicToken}
+	b := logicalBuilder{calls, doc.Source}
 	tree := &LogicalTree{Statements: b.statements(doc.Tree.Stmts)}
 	for _, stmt := range tree.Statements {
 		if stmt.Kind == "Pipeline" {
 			tree.TopLevelPipelines = append(tree.TopLevelPipelines, stmt)
 		}
 	}
+	if len(tree.Statements) == 1 && tree.Statements[0].Direct {
+		tree.DirectPipeline = tree.Statements[0]
+	}
 	return tree
 }
 
 type logicalBuilder struct {
-	calls       map[int]Call
-	source      string
-	publicToken func(string) bool
+	calls  map[int]Call
+	source string
 }
 
 func (b logicalBuilder) statements(stmts []*syntax.Stmt) []*LogicalNode {
@@ -105,7 +112,7 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 		}
 		if len(cmd.Args) > 0 {
 			if len(call.Words) > 0 && call.Words[0].Static &&
-				!strings.HasPrefix(call.Words[0].Value, "-") && b.publicToken(call.Words[0].Value) {
+				!strings.HasPrefix(call.Words[0].Value, "-") && PublicToken(call.Words[0].Value) {
 				node.Program = call.Words[0].Value
 			}
 			node.Head = b.wordList(cmd.Args[0])
@@ -113,18 +120,19 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 				node.Args = append(node.Args, b.word(arg, true))
 			}
 		}
-		for _, assign := range cmd.Assigns {
-			a := &LogicalNode{Kind: "Assignment", origin: assign, Parts: b.wordList(assign.Value)}
-			if assign.Array != nil || assign.Index != nil {
-				a.Opaque = true
-			}
-			node.Assignments = append(node.Assignments, a)
-		}
+		node.Assignments = b.assignments(cmd.Assigns)
 	case *syntax.BinaryCmd:
 		if isPipe(cmd) {
 			node.Kind = "Pipeline"
 			b.flatten(node, cmd)
 			node.LastStage = node.Stages[len(node.Stages)-1]
+			for i, link := range node.Links {
+				link.From, link.To = node.Stages[i], node.Stages[i+1]
+				link.ConnectsStdoutToStdin = link.Operator == "|" && link.From.ordinaryCall && link.To.ordinaryCall
+				link.HttpBodyToShell = link.ConnectsStdoutToStdin &&
+					link.From.HttpResponseBodyStdout && link.To.ShellSourceStdin
+			}
+			node.Direct = len(node.Links) == 1 && unmodifiedStatement(stmt) && node.Links[0].ConnectsStdoutToStdin
 		} else {
 			node.Kind, node.Operator = "Conditional", cmd.Op.String()
 			node.Left, node.Right = b.statements([]*syntax.Stmt{cmd.X}), b.statements([]*syntax.Stmt{cmd.Y})
@@ -144,12 +152,37 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 		}
 		node.Condition, node.Body = b.statements(cmd.Cond), b.statements(cmd.Do)
 	case *syntax.ForClause:
-		node.Kind, node.Body, node.Opaque = "For", b.statements(cmd.Do), true
-		if loop, ok := cmd.Loop.(*syntax.WordIter); ok {
-			node.Opaque = false
+		node.Kind, node.Body = "For", b.statements(cmd.Do)
+		switch loop := cmd.Loop.(type) {
+		case *syntax.WordIter:
 			for _, item := range loop.Items {
 				node.Args = append(node.Args, b.word(item, false))
 			}
+		case *syntax.CStyleLoop:
+			node.Init, node.Condition, node.Update = b.expression(loop.Init), b.expression(loop.Cond), b.expression(loop.Post)
+		default:
+			node.Opaque = true
+		}
+	case *syntax.CaseClause:
+		node.Kind, node.Operands = "Case", b.wordList(cmd.Word)
+		for _, item := range cmd.Items {
+			arm := &LogicalNode{Kind: "CaseArm", Operator: item.Op.String(), origin: item, Body: b.statements(item.Stmts)}
+			for _, pattern := range item.Patterns {
+				arm.Patterns = append(arm.Patterns, b.word(pattern, false))
+			}
+			arm.indexBodyCalls()
+			node.Branches = append(node.Branches, arm)
+		}
+	case *syntax.DeclClause:
+		node.Kind, node.Program, node.Assignments = "Declaration", cmd.Variant.Value, b.assignments(cmd.Args)
+	case *syntax.TestClause:
+		node.Kind, node.Condition = "Test", b.expression(cmd.X)
+	case *syntax.ArithmCmd:
+		node.Kind, node.Operands = "Arithmetic", b.expression(cmd.X)
+	case *syntax.LetClause:
+		node.Kind, node.Program = "Arithmetic", "let"
+		for _, arg := range cmd.Exprs {
+			node.Operands = append(node.Operands, b.expression(arg)...)
 		}
 	case *syntax.TimeClause:
 		node.Kind = "Time"
@@ -161,12 +194,16 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 	default:
 		node.Kind, node.Opaque = "Opaque", true
 	}
-	for _, child := range node.Body {
+	node.indexBodyCalls()
+	return node
+}
+
+func (n *LogicalNode) indexBodyCalls() {
+	for _, child := range n.Body {
 		if child.Kind == "Call" {
-			node.BodyCalls = append(node.BodyCalls, child)
+			n.BodyCalls = append(n.BodyCalls, child)
 		}
 	}
-	return node
 }
 
 func (b logicalBuilder) branch(node *LogicalNode, cmd *syntax.IfClause) {
@@ -213,8 +250,11 @@ func (b logicalBuilder) word(word *syntax.Word, argument bool) *LogicalNode {
 	if from <= to && to <= len(b.source) {
 		value, static := staticWord(word, b.source[from:to])
 		node.Static = static
-		if argument && static && strings.HasPrefix(value, "-") && b.publicToken(value) {
-			node.PublicFlag = value
+		if argument && static && PublicToken(value) {
+			node.PublicToken = value
+			if strings.HasPrefix(value, "-") {
+				node.PublicFlag = value
+			}
 		}
 	}
 	return node
@@ -236,12 +276,15 @@ func (b logicalBuilder) parts(parts []syntax.WordPart) []*LogicalNode {
 		case *syntax.ProcSubst:
 			node.Kind, node.Operator, node.Body = "ProcessSubstitution", p.Op.String(), b.statements(p.Stmts)
 		case *syntax.ParamExp:
-			node.Kind, node.Opaque = "ParameterExpansion", true
+			b.parameter(node, p)
 		case *syntax.ArithmExp:
-			node.Kind, node.Opaque = "ArithmeticExpansion", true
+			node.Kind, node.Operands = "ArithmeticExpansion", b.expression(p.X)
+		case *syntax.ExtGlob:
+			node.Kind, node.Operator = "ExtendedGlob", p.Op.String()
 		default:
 			node.Kind, node.Opaque = "Opaque", true
 		}
+		node.indexBodyCalls()
 		nodes = append(nodes, node)
 	}
 	return nodes
@@ -287,13 +330,16 @@ func (n *LogicalNode) FieldKnown(field string) bool {
 		return n.Program != ""
 	case "PublicFlag":
 		return n.PublicFlag != ""
+	case "PublicToken":
+		return n.PublicToken != ""
 	case "HttpResponseBodyStdout":
 		return n.HttpResponseBodyStdout || n.ordinaryCall && n.Program != "" && n.Program != "curl" && n.Program != "wget"
 	case "ShellSourceStdin":
 		return n.ShellSourceStdin || n.ordinaryCall && n.Program != "" && n.Program != "bash"
 	case "Body", "BodyCalls":
 		return !n.Opaque || n.Kind == "For"
-	case "Args", "Parts", "Condition", "Then", "Else", "Left", "Right":
+	case "Args", "Parts", "Condition", "Then", "Else", "Left", "Right",
+		"Branches", "Patterns", "Operands", "Index", "Elements", "Init", "Update":
 		return !n.Opaque
 	default:
 		return true
@@ -301,29 +347,45 @@ func (n *LogicalNode) FieldKnown(field string) bool {
 }
 
 func (n *LogicalNode) Descendants(depth int64) ([]*LogicalNode, bool) {
-	if n.Opaque {
-		return nil, false
-	}
+	return walkOwned(n, depth, false, 128)
+}
+
+func (n *LogicalNode) Walk(depth int64, crossScopes bool) ([]*LogicalNode, bool) {
+	return walkOwned(n, depth, crossScopes, 512)
+}
+
+func (t *LogicalTree) Walk(depth int64, crossScopes bool) ([]*LogicalNode, bool) {
+	return walkOwned(t, depth, crossScopes, 512)
+}
+
+func walkOwned(root any, depth int64, crossScopes bool, limit int) ([]*LogicalNode, bool) {
 	var result []*LogicalNode
 	complete := true
-	var visit func(*LogicalNode, int64)
-	visit = func(node *LogicalNode, left int64) {
-		if left == 0 || !complete {
+	var visit func(any, int64)
+	visit = func(node any, left int64) {
+		if !complete {
+			return
+		}
+		if n, ok := node.(*LogicalNode); ok && n.Opaque {
+			complete = false
+			return
+		}
+		if left == 0 {
 			return
 		}
 		LogicalChildren(node, func(_ string, children []*LogicalNode) {
 			for _, child := range children {
-				if !complete || len(result) >= 128 || child.Opaque {
+				if !complete || len(result) >= limit {
 					complete = false
 					return
 				}
 				result = append(result, child)
-				if !slices.Contains([]string{"Subshell", "Function", "CommandSubstitution", "ProcessSubstitution", "Coproc"}, child.Kind) {
+				if crossScopes || !slices.Contains([]string{"Subshell", "Function", "CommandSubstitution", "ProcessSubstitution", "Coproc"}, child.Kind) {
 					visit(child, left-1)
 				}
 			}
 		})
 	}
-	visit(n, depth)
+	visit(root, depth)
 	return result, complete
 }

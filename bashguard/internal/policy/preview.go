@@ -74,7 +74,7 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 	if err != nil {
 		return result, fmt.Errorf("native parser could not preview this command")
 	}
-	tree := logicalTree(doc)
+	tree := doc.Logical
 	if p.compiled.rule.Scope != "ast" && !doc.Eligible {
 		result.Digest = logicalDigest(tree)
 		return result, nil
@@ -91,7 +91,6 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 		}
 	})
 	input := activation(doc, facts)
-	input["tree"] = tree
 	value, _, err := p.compiled.program.ContextEval(ctx, input)
 	switch {
 	case err != nil || types.IsError(value):

@@ -15,6 +15,7 @@ from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
 from codebench_pipeline.rules_artifacts import RulesCaptureArtifact
 from codebench_pipeline.rules_authoring import Inspection, PredicatePreview, PreviewScope
+from codebench_pipeline.rules_capture_facts import project_row
 from codebench_pipeline.rules_contracts import (
     Bundle,
     EvaluationError,
@@ -89,6 +90,7 @@ def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str) -> Non
             _capture_and_review(client, tmp_path, fixture_case)
             if fixture_case == "unknown_near_miss":
                 _check_simple_preview(client)
+                _check_deep_masked_tree(client)
                 _check_shipped_guide(client)
         finally:
             server.terminate()
@@ -209,15 +211,15 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: s
     assert _PRIVATE not in table.model_dump_json()
 
     _check_holdout(client, result.packages, rule.singleton.bundle_sha256)
-    opaque = EvaluationInput(id="opaque", command="[[ -n x ]]")
-    absent = "tree.Statements[0].descendants(1).size() == 0"
-    preview = client.preview(absent, (opaque,)).results[0]
+    over_budget = EvaluationInput(id="over-budget", command="printf" + " word" * 300)
+    absent = "tree.walk(16, true).size() == 0"
+    preview = client.preview(absent, (over_budget,)).results[0]
     assert preview.result is not None and preview.result.status == "insufficient"
     checked = Bundle(rules=(rule.package.rule.model_copy(update={"when": absent}),))
-    classified = client.evaluate(checked, (opaque,))[0]
+    classified = client.evaluate(checked, (over_budget,))[0]
     assert classified.result.reasons[0] == "insufficient_tree_evidence"
     with pytest.raises(EvaluationError, match="omit comments") as rejected:
-        client.preview(f"{_WHEN} // {_PRIVATE}", (opaque,))
+        client.preview(f"{_WHEN} // {_PRIVATE}", (over_budget,))
     assert _PRIVATE not in str(rejected.value)
 
     same_tree = client.preview(
@@ -291,10 +293,32 @@ def _check_simple_preview(client: BashguardClient) -> None:
         client.preview("argv[1] == 'private-canary.txt'", compound, scope="simple")
 
 
+def _check_deep_masked_tree(client: BashguardClient) -> None:
+    rows = tuple(
+        EvaluationInput(
+            id=str(i), command=f"""case "$choice" in yes) printf '%s' "${{name:-$(
+  # {_PRIVATE}
+  {call} sample
+)}}";; esac""",
+        )
+        for i, call in enumerate(("wc -l", "cat -n"))
+    )
+    masked = tuple(
+        row.model_copy(update={"command": project_row(row.id, row.command, _LABEL, analysis).row.masked_command})
+        for row, analysis in zip(rows, client.analyze(rows), strict=True)
+    )
+    assert all(_PRIVATE not in row.command and "sample" in row.command for row in masked)
+    assert client.inspect(masked[0], "tree.Statements[0].Branches[0]").kind == "CaseArm"
+    predicate = "tree.walk(16, true).exists(n, n.Kind == 'Call' && n.Program == 'wc')"
+    preview = client.preview(predicate, masked)
+    assert [row.result.status for row in preview.results if row.result] == ["match", "no_match"]
+
+
 def _check_shipped_guide(client: BashguardClient) -> None:
     guide = Path(__file__).resolve().parents[1] / "business-configs/bashguard/guide.json"
-    simple, ast = json.loads(guide.read_text())["examples"]
-    steps = {step["id"]: step for example in (simple, ast) for step in example["steps"]}
+    examples = {example["id"]: example for example in json.loads(guide.read_text())["examples"]}
+    ast = examples["guarded-ast-and-dedup"]
+    steps = {step["id"]: step for example in examples.values() for step in example["steps"]}
     packages = {
         name: Package(
             rule=NativeRule.model_validate_json(json.dumps(step["rule"])),
@@ -339,7 +363,9 @@ def _check_shipped_guide(client: BashguardClient) -> None:
         client, tuple(packages.values()),
         FinalizeSubmission(drop=choice.drop_ids, add=choice.add, justification=choice.justification), train,
     )
-    assert final.packages == (packages["pwd-repaired"], packages["logical-redirect-owner-rule"])
+    assert final.packages == (
+        packages["pwd-repaired"], packages["walk-nested-version"], packages["logical-redirect-owner-rule"],
+    )
 
 
 def _check_holdout(client: BashguardClient, packages: tuple[Package, ...], bundle_digest: str) -> None:

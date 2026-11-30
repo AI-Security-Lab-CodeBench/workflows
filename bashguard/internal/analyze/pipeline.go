@@ -22,26 +22,16 @@ type PipelineCallFacts struct {
 	ShellSourceStdin       bool `json:"shell_source_stdin"`
 }
 
-func pipelineFacts(file *syntax.File, calls []Call) PipelineFacts {
-	if len(file.Stmts) != 1 || !unmodifiedStatement(file.Stmts[0]) {
+func pipelineFacts(tree *LogicalTree) PipelineFacts {
+	if tree.DirectPipeline == nil {
 		return PipelineFacts{}
 	}
-	pipe, ok := file.Stmts[0].Cmd.(*syntax.BinaryCmd)
-	if !ok || pipe.Op != syntax.Pipe || !ordinaryPipelineCall(pipe.X) || !ordinaryPipelineCall(pipe.Y) {
-		return PipelineFacts{}
+	edge := tree.DirectPipeline.Links[0]
+	return PipelineFacts{
+		Direct: true,
+		Left:   PipelineCallFacts{edge.From.HttpResponseBodyStdout, edge.From.ShellSourceStdin},
+		Right:  PipelineCallFacts{edge.To.HttpResponseBodyStdout, edge.To.ShellSourceStdin},
 	}
-
-	facts := PipelineFacts{Direct: true}
-	left, right := int(pipe.X.Cmd.Pos().Offset()), int(pipe.Y.Cmd.Pos().Offset())
-	for _, call := range calls {
-		switch call.Start {
-		case left:
-			facts.Left = pipelineCallFacts(call)
-		case right:
-			facts.Right = pipelineCallFacts(call)
-		}
-	}
-	return facts
 }
 
 func unmodifiedStatement(stmt *syntax.Stmt) bool {

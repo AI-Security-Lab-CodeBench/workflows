@@ -106,6 +106,9 @@ The trained cohort includes every selected training category, even if no
 learned rule survived for that category.
 
 The pattern guide, construction guide, finalization policy, and evaluator are pinned.
+Native AST rules use one inspectable logical tree for both nested syntax and
+high-level call and pipeline facts. Construction applies `has(tree.DirectPipeline)`
+when a requirement covers only a direct pipeline as the whole script.
 After a finalization-policy change, rerun `rules-finalize` before scoring; the existing
 construction can be reused if its train and authoring pins still match.
 A successful batch response must match both the requested evaluator

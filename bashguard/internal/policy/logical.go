@@ -14,8 +14,27 @@ type logicalProvider struct{ types.Provider }
 
 func logicalAPI(env *cel.Env) (*cel.Env, error) {
 	node := cel.ObjectType(logicalNodeType)
+	list := cel.ListType(node)
+	walk := cel.FunctionBinding(func(args ...ref.Val) ref.Val {
+		walker, ok := args[0].Value().(interface {
+			Walk(int64, bool) ([]*analyze.LogicalNode, bool)
+		})
+		depth, validDepth := args[1].(types.Int)
+		cross, validCross := args[2].(types.Bool)
+		if !ok || !validDepth || !validCross || depth < 1 || depth > 32 {
+			return types.NewErr("walk requires a tree or node, depth 1..32, and a scope boundary boolean")
+		}
+		children, complete := walker.Walk(int64(depth), bool(cross))
+		if !complete {
+			return types.NewUnknown(0, nil)
+		}
+		return env.CELTypeAdapter().NativeToValue(children)
+	})
 	return env.Extend(
 		cel.CustomTypeProvider(logicalProvider{env.CELTypeProvider()}),
+		cel.Function("walk",
+			cel.MemberOverload("logical_tree_walk", []*cel.Type{cel.ObjectType(logicalTreeType), cel.IntType, cel.BoolType}, list, walk),
+			cel.MemberOverload("logical_node_walk", []*cel.Type{node, cel.IntType, cel.BoolType}, list, walk)),
 		cel.Function("descendants", cel.MemberOverload("logical_descendants", []*cel.Type{node, cel.IntType},
 			cel.ListType(node), cel.BinaryBinding(func(value, depth ref.Val) ref.Val {
 				n := value.Value().(*analyze.LogicalNode)
@@ -63,8 +82,4 @@ func (p logicalProvider) FindStructFieldType(name, field string) (*types.FieldTy
 		return result, nil
 	}
 	return &out, true
-}
-
-func logicalTree(doc analyze.Document) *analyze.LogicalTree {
-	return analyze.BuildLogical(doc, publicToken)
 }

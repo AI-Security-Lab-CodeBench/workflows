@@ -77,21 +77,37 @@ context per row. The parser and CEL engine also enforce their native limits.
 ### Logical tree in native CEL
 
 `tree.Statements` and `tree.TopLevelPipelines` select top-level statements.
-`Stages` and `Links` are ordered; links retain `|` versus `|&`. `LastStage`
-selects the last immediate stage. `BodyCalls` selects immediate call statements
-in a `Body`; neither alias searches descendants. `Redirects` are ordered on
-their owning statement. `DefaultStdinRead` means a `<` redirect with an
-omitted descriptor. `Args` exclude the program; `Parts` preserve shell quoting
-and expansions; substitutions expose their own `Body`. `PublicFlag` is a
-recognized literal spelling, not proof it functions as an option at that
-position. Native AST bindings and the direct `pipeline` helper still work.
+`has(tree.DirectPipeline)` requires exactly one statement: an unmodified `|`
+pipeline of two ordinary calls. The same test on an individual pipeline is
+`p.Direct`, regardless of where that pipeline occurs. `Stages` and `Links` are
+ordered; links retain `|` versus `|&`. A link's `From` and `To` select its
+adjacent stages. `ConnectsStdoutToStdin` identifies the supported ordinary
+`|` form; `HttpBodyToShell` also requires the supported HTTP response-body
+producer and shell stdin consumer at those endpoints. The legacy `pipeline`
+binding is a projection of the same tree.
 
-Use named edges to enter a group, subshell or substitution. When depth is
-uncertain, `node.descendants(depth)` visits only owned edges with depth 1–8.
-It does not descend into a nested subshell, function, substitution or
-coprocess. An opaque or over-budget traversal yields unknown. Unknown
-predicates abstain with `insufficient_tree_evidence`, distinct from a clean
-fixture near miss. The tree describes syntax, not execution or dataflow.
+Follow named edges when ownership matters. `LastStage` selects the last
+immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`
+belong to the statement that owns them and retain their order.
+`DefaultStdinRead` means a `<` redirect with an omitted descriptor. `Args`
+exclude the program. A word's `Parts` preserve quoting and expansions.
+Argument words expose approved literal spellings through `PublicToken` and
+`PublicFlag`; these fields do not establish an operand's role. Substitutions
+have their own `Body`. Case statements have `Branches` with `Patterns` and
+`Body`; tests and arithmetic preserve expression edges; assignments preserve
+array `Elements`, `Index`, and value `Parts`.
+
+Use `tree.walk(depth, crossScopes)` or `node.walk(depth, crossScopes)` to
+search owned edges, starting with immediate children at depth 1. Depth must
+be 1–32; at most 512 nodes are returned. With `false`, the walk sees a nested
+subshell, function, substitution or coprocess but stops at its boundary.
+Use `true` to enter those scopes, or select a scope node before walking it.
+Aliases such as `From`, `To` and `BodyCalls` do not add extra visits. The
+older `node.descendants(depth)` remains available for depths 1–8 with a
+128-node cap and no crossing of nested scope boundaries. An encountered
+opaque node or an over-budget walk yields unknown. Unknown predicates
+abstain with `insufficient_tree_evidence`, distinct from a clean near miss.
+The tree describes Bash syntax and supported command forms.
 
 ### Bundle identity and client serialization
 
