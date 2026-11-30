@@ -361,6 +361,14 @@ def _assert_data_tabs(
             assert response.status_code == 200
             table = ArtifactTable.model_validate_json(response.content)
             assert table.data_schema.source == "declared"
+            if key == _PATTERNS:
+                assert table.page.columns[:2] == ("pattern", "query")
+                assert "requirement_id" not in table.page.columns
+                capture_record = current_configuration_record(instance, key, partitions[0])
+                capture = ConfigRunIOManager(home=str(home)).materialized_scope(capture_record, PatternCapture)
+                assert [
+                    (row.values["pattern"], row.values["query"]) for row in table.page.rows
+                ] == [(req.condition, req.query.model_dump(mode="json")) for req in capture.requirements]
             if empty:
                 assert table.page.total_rows == 0 and not table.page.rows
             elif key == _DEDUP:
@@ -554,6 +562,18 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                     run("learn_rules")
                 assert record(_FINALIZED).run_id == frozen_run
                 services.failures.clear()
+            old_capture = config_io.materialized_scope(record(_PATTERNS, "CAT-6"), PatternCapture)
+            first, *others = old_capture.requirements
+            changed = first.model_copy(update={"condition": "WHEN the persisted condition changes"})
+            with monkeypatch.context() as recapture:
+                recapture.setattr(
+                    "codebench_pipeline.rules_assets.capture_patterns",
+                    lambda *_: old_capture.model_copy(update={"requirements": (changed, *others)}),
+                )
+                run("capture_patterns", "CAT-6")
+            with pytest.raises(IntegrityError, match="Construction disagrees with the persisted pattern capture: CAT-6"):
+                run("learn_rules")
+            assert record(_FINALIZED).run_id == frozen_run
 
 
 def test_rules_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
