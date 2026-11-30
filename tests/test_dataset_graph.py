@@ -41,13 +41,14 @@ class DatasetGraphTests(unittest.TestCase):
         self.assertNotIn(RULES_REGISTRATION, graph.materializable_asset_keys)
         sample = AssetKey(["codebench", "rules_train_sample"])
         train, test = (AssetKey([split, "merged_rows"]) for split in ("train", "test"))
+        patterns = AssetKey(["codebench", "patterns_capture"])
         construction = AssetKey(["codebench", "rules_construction"])
         dedup = AssetKey(["codebench", "rules_dedup"])
         stages = {
             "patterns_capture": {sample, train},
-            "rules_construction": {AssetKey(["codebench", "patterns_capture"])},
+            "rules_construction": {patterns},
             "rules_dedup": {construction},
-            "rules_finalize": {construction, dedup, train},
+            "rules_finalize": {construction, dedup, patterns, train},
             "rules_eval": {AssetKey(["codebench", "rules_finalize"]), AssetKey(["codebench", "rules_test_sample"]), train},
         }
         for name, parents in stages.items():
@@ -64,9 +65,15 @@ class DatasetGraphTests(unittest.TestCase):
         self.assertNotIn(mapping_key("rules_dedup"), graph.materializable_asset_keys)
         self.assertEqual(
             {graph.get(key).group_name for key in graph.materializable_asset_keys if key.path[0] == "codebench"},
-            {"dataset_merge", "rules/sampling", "rules/patterns", "rules/construction", "rules/finalization",
+            {"dataset_load/dataset_merge", "rules/sampling", "rules/patterns", "rules/construction", "rules/finalization",
              "rules/evaluation"},
         )
+        for split in ("train", "test"):
+            for key in (
+                *(AssetKey([split, name]) for name in ("category_rows", "stats", "merged_rows")),
+                *(mapping_key(f"{split}_{scope}") for scope in ("load", "counts", "merge")),
+            ):
+                self.assertEqual(graph.get(key).group_name, f"dataset_load/{split}")
 
     def test_crawl_groups_cover_collection_through_release(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

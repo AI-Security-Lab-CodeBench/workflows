@@ -18,7 +18,7 @@ from codebench_pipeline.rules_construction import Construction
 from codebench_pipeline.rules_contracts import Category, NativeRule
 from codebench_pipeline.rules_finalization import ConstructionDedup
 from codebench_pipeline.rules_learning import CaptureResult
-from codebench_pipeline.rules_patterns import PatternCapture
+from codebench_pipeline.rules_patterns import PatternCapture, PatternQuery
 from codebench_pipeline.rules_registration_config import HistoricalRegisteredRules, RulesRuntime, SplitPin
 from codebench_pipeline.rules_settings import (
     RULES_REGISTRATION,
@@ -166,8 +166,9 @@ class FinalizedRuleRow(RuleRow):
     bundle_sha256: Digest
 
 
-class RequirementRow(QueryModel):
-    requirement_id: str
+class PatternRow(QueryModel):
+    pattern: str = Field(description="The persisted WHEN condition checked against train.")
+    query: PatternQuery = Field(title="Structured query")
     category: Category
     risk: str
     severity: str
@@ -179,7 +180,17 @@ class RequirementRow(QueryModel):
     scanned: int
 
 
-class ConstructionRow(RequirementRow):
+class ConstructionRow(QueryModel):
+    requirement_id: str
+    category: Category
+    risk: str
+    severity: str
+    action: str
+    status: str
+    support: int
+    counterexamples: int
+    unknown: int
+    scanned: int
     candidate_rules: int
     outcome: str
     diagnostics: tuple[str, ...]
@@ -283,9 +294,9 @@ def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryMod
                 for entry in batch.rules
             )
         case PatternCapture(requirements=requirements):
-            return RequirementRow, (
-                RequirementRow(
-                    requirement_id=req.id, **req.decision.model_dump(), status=req.receipt.status,
+            return PatternRow, (
+                PatternRow(
+                    pattern=req.condition, query=req.query, **req.decision.model_dump(), status=req.receipt.status,
                     support=len(req.receipt.positive_ids), counterexamples=len(req.receipt.counterexample_ids),
                     unknown=len(req.receipt.unknown_ids), scanned=req.receipt.rows_scanned,
                 )

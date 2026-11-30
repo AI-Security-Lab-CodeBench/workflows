@@ -51,6 +51,7 @@ Split = Literal["train", "test"]
 _SPLITS: Final[tuple[Split, ...]] = ("train", "test")
 _MERGE_PARTITIONS: Final = StaticPartitionsDefinition([CODEBENCH_DATASET_ID])
 TRAIN_TABLE_IO: Final = "train_table_io"
+DATASET_LOAD_GROUP: Final = "dataset_load"
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +127,7 @@ def train_partition_inputs(context: InputContext) -> dict[str, DataFrame[SplitRo
 
 def _split_assets(split: Split) -> _SplitAssets:
     partitions = DynamicPartitionsDefinition(name=_category_partitions_name(split))
+    group = f"{DATASET_LOAD_GROUP}/{split}"
     rows_key = AssetKey([split, "category_rows"])
     sources_attr = f"{split}_sources"
     digest_attr = f"{sources_attr}_digest"
@@ -153,7 +155,7 @@ def _split_assets(split: Split) -> _SplitAssets:
     @asset(
         key=mapping_key(f"{split}_load"),
         partitions_def=partitions,
-        group_name=split,
+        group_name=group,
         io_manager_key="config_run_io_manager",
         dagster_type=_SOURCE_TYPE,
         ins={"registered": _SPLIT_CONFIG},
@@ -164,7 +166,7 @@ def _split_assets(split: Split) -> _SplitAssets:
     @asset(
         key=mapping_key(f"{split}_counts"),
         partitions_def=partitions,
-        group_name=split,
+        group_name=group,
         io_manager_key="config_run_io_manager",
         dagster_type=_COUNT_TYPE,
         ins={"registered": _SPLIT_CONFIG},
@@ -177,7 +179,7 @@ def _split_assets(split: Split) -> _SplitAssets:
     @asset(
         key=mapping_key(f"{split}_merge"),
         partitions_def=_MERGE_PARTITIONS,
-        group_name=split,
+        group_name=group,
         io_manager_key="config_run_io_manager",
         dagster_type=_MERGE_TYPE,
         ins={"registered": _SPLIT_CONFIG},
@@ -189,7 +191,7 @@ def _split_assets(split: Split) -> _SplitAssets:
     @asset(
         key=rows_key,
         partitions_def=partitions,
-        group_name=split,
+        group_name=group,
         io_manager_key=TRAIN_TABLE_IO,
         dagster_type=_ROWS_TYPE,
         ins={"settings": AssetIn(key=load_config.key, dagster_type=_SOURCE_TYPE)},
@@ -203,7 +205,7 @@ def _split_assets(split: Split) -> _SplitAssets:
     @asset(
         key=AssetKey([split, "stats"]),
         partitions_def=partitions,
-        group_name=split,
+        group_name=group,
         io_manager_key="config_run_io_manager",
         dagster_type=_STATS_TYPE,
         ins={
@@ -218,7 +220,7 @@ def _split_assets(split: Split) -> _SplitAssets:
     @asset(
         key=AssetKey([split, "merged_rows"]),
         partitions_def=_MERGE_PARTITIONS,
-        group_name=split,
+        group_name=group,
         description=f"Full {split} dataset for {consumption}, containing rows from all configured "
         "categories in the single CodeBench partition.",
         io_manager_key=TRAIN_TABLE_IO,

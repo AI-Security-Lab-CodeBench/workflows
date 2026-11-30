@@ -88,8 +88,9 @@ see [Loading pinned train and test splits](split-loading.md).
 
 ### Teaching Bashguard rules
 
-The `dataset_merge` group is the presentation group for `codebench/full_dataset`;
-the underlying train and test members retain their separate identities. The rules
+The `dataset_load` group contains the `train`, `test`, and `dataset_merge`
+subgroups. `codebench/full_dataset` bundles the train and test members, which
+retain their separate asset keys and partitions. The rules
 branch learns from train and scores a frozen bundle on test. Running it does not
 require collection, relabeling, or approval of an existing review queue.
 The `rules` group contains sampling, patterns, construction, finalization,
@@ -132,6 +133,11 @@ worker: `rules-sample-train`, `patterns-capture --category CAT-N`,
 `rules-eval`. Pattern capture and construction can be rerun independently per
 category. `rules-finalize` runs deduplication and finalization in the same job.
 Historical capture and deduplication artifacts retain their data readers.
+The `patterns_capture` Data tab shows each persisted `WHEN` condition,
+its structured query, reviewed decision, and search counts. Construction
+loads its category's capture as an asset input. Finalization also loads the
+capture partitions as an asset input and rejects constructions made from a
+different capture.
 
 For packaged QA before rollout, run an affected scenario with
 `scripts/stack.py e2e <pytest-node> --image codebench/app:<git-sha>`. The harness

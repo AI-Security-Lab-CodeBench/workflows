@@ -28,6 +28,7 @@ from codebench_pipeline.rules_contracts import LearnedBundle
 from codebench_pipeline.rules_corpus import Corpus, build_corpus
 from codebench_pipeline.rules_learning import CaptureResult, DedupResult
 from codebench_pipeline.rules_metrics import HeldOutMetrics, TrainFingerprint
+from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
     LearningPins,
@@ -96,20 +97,31 @@ def rules_corpus_input(context: InputContext) -> Corpus:
 
 @input_manager(required_resource_keys={RULES_CONFIG_IO})
 def rules_construction_inputs(context: InputContext) -> dict[str, Construction | None]:
+    return _materialized_category_inputs(context, Construction)
+
+
+@input_manager(required_resource_keys={RULES_CONFIG_IO})
+def rules_pattern_inputs(context: InputContext) -> dict[str, PatternCapture | None]:
+    return _materialized_category_inputs(context, PatternCapture)
+
+
+def _materialized_category_inputs[Artifact: ConfigArtifact](
+    context: InputContext, contract: type[Artifact],
+) -> dict[str, Artifact | None]:
     manager = context.resources.config_run_io_manager
     if not isinstance(manager, ConfigRunIOManager):
-        raise IntegrityError("Construction fan-in requires private run storage")
-    constructions: dict[str, Construction | None] = {}
+        raise IntegrityError("Rules category inputs require private run storage")
+    artifacts: dict[str, Artifact | None] = {}
     for category in context.asset_partition_keys:
         record = current_materialization(context.instance, context.asset_key, category)
         if record is not None and materialization_attempt_succeeded(
             context.instance, record, output_name="result", retry_number="native"
         ):
             try:
-                constructions[category] = manager.materialized_scope(record, Construction)
+                artifacts[category] = manager.materialized_scope(record, contract)
             except (IntegrityError, FileNotFoundError, ValueError):
-                constructions[category] = None
-    return constructions
+                artifacts[category] = None
+    return artifacts
 
 
 class RulesMetricsTable(pa.DataFrameModel):

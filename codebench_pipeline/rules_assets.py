@@ -14,14 +14,12 @@ from dagster import (
     Output,
     PythonObjectDagsterType,
     SpecificPartitionsPartitionMapping,
-    TextMetadataValue,
     asset,
 )
 from pandera.typing import DataFrame
 
 from codebench_pipeline.agent_trace import graph_log
 from codebench_pipeline.config_assets import (
-    current_configuration_record,
     mapped_input,
     mapping_key,
     mapping_type,
@@ -86,6 +84,7 @@ _PATTERNS_KEY: Final = AssetKey(["codebench", "patterns_capture"])
 _CONSTRUCTION_KEY: Final = AssetKey(["codebench", "rules_construction"])
 _TRAIN_KEY: Final = AssetKey(["train", "merged_rows"])
 _PATTERNS_TYPE: Final = mapping_type(PatternCapture)
+_PATTERN_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesPatternInputs")
 _CONSTRUCTION_TYPE: Final = mapping_type(Construction)
 _CONSTRUCTION_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesConstructionInputs")
 _DEDUP_TYPE: Final = mapping_type(ConstructionDedup)
@@ -255,6 +254,10 @@ def rules_dedup(
     ins={
         "settings": mapped_input("rules_finalize", RulesFullFinalizeSettings),
         "train": _full_train_input(),
+        "patterns": AssetIn(
+            key=_PATTERNS_KEY, dagster_type=_PATTERN_INPUTS_TYPE, partition_mapping=AllPartitionMapping(),
+            input_manager_key="rules_pattern_inputs",
+        ),
         "constructions": _construction_input(),
         "dedup": AssetIn(key=_DEDUP_KEY, dagster_type=_DEDUP_TYPE),
     },
@@ -263,6 +266,7 @@ def rules_finalize(
     context: AssetExecutionContext,
     settings: RulesFullFinalizeSettings,
     train: Corpus,
+    patterns: dict[str, PatternCapture | None],
     constructions: dict[str, Construction | None],
     dedup: ConstructionDedup,
 ) -> Output[FinalizedRules]:
@@ -275,8 +279,9 @@ def rules_finalize(
     builds = _selected_constructions(settings, constructions)
     for build in builds:
         category = build.capture.category
-        capture_record = current_configuration_record(context.instance, _PATTERNS_KEY, category)
-        capture_materialization = capture_record.asset_materialization
+        capture = patterns.get(category)
+        if capture is None or capture != build.capture:
+            raise IntegrityError(f"Construction disagrees with the persisted pattern capture: {category}")
         if (
             build.capture.train_digest != train.digest
             or build.capture.train_rows != len(train.rows) or build.runtime_version != settings.runtime.version
@@ -286,8 +291,6 @@ def rules_finalize(
             or build.capture.inference_digest != settings.inference_digest
             or build.inference_digest != settings.inference_digest
             or build.capture_digest != sha256(build.capture.model_dump_json().encode()).hexdigest()
-            or capture_materialization is None
-            or capture_materialization.metadata.get("codebench/config_digest") != TextMetadataValue(build.capture_digest)
         ):
             raise IntegrityError(f"Construction disagrees with pinned train, guide, or runtime: {category}")
         require_frozen_train_source(

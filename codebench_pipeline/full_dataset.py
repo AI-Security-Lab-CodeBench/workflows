@@ -38,7 +38,7 @@ from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import StorageConfig
 from codebench_pipeline.split_schema import SplitRowsTable
 from codebench_pipeline.storage import IntegrityError, fingerprint
-from codebench_pipeline.train_assets import TRAIN_TABLE_IO, Split
+from codebench_pipeline.train_assets import DATASET_LOAD_GROUP, TRAIN_TABLE_IO, Split
 from codebench_pipeline.train_config import SplitCategory, TrainSource
 from codebench_pipeline.typed_config import ConfigArtifact
 
@@ -165,7 +165,7 @@ def full_dataset_member_input(context: InputContext) -> _MergedInput:
 
 @asset(
     key=FULL_DATASET_KEY,
-    group_name="dataset_merge",
+    group_name=f"{DATASET_LOAD_GROUP}/dataset_merge",
     partitions_def=StaticPartitionsDefinition([CODEBENCH_DATASET_ID]),
     io_manager_key=_CONFIG_IO,
     dagster_type=FULL_DATASET_TYPE,

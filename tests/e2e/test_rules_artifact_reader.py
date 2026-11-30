@@ -150,7 +150,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         seeds=pins.train, selection=policy.sample, parser_version=runtime.version, guide_sha256=pins.guide_sha256,
         inference_digest=agent.inference_digest, sources=(), runs=(run,),
         requirements=(Requirement(
-            id="cat-3.req-" + "a" * 20, condition="WHEN " + _PRIVATE, query=PatternQuery(prefix=("pwd",)),
+            id="cat-3.req-" + "a" * 20, condition="WHEN the command starts with pwd", query=PatternQuery(prefix=("pwd",)),
             decision=labels, witnesses=(), receipt=SearchReceipt(
                 train_digest=pins.train.digest, rows_scanned=17, positive_ids=(_PRIVATE + "_ROW",),
                 counterexample_ids=(), unknown_ids=(),
@@ -337,6 +337,13 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             for key, partition, column, expected in cells:
                 result = _query(client, (key, partition))
                 assert result.page.rows[0].values[column] == expected
+            patterns = _query(client, (("codebench", "patterns_capture"), "CAT-3"), search="starts with pwd")
+            assert patterns.page.total_rows == 1
+            assert patterns.page.columns[:2] == ("pattern", "query")
+            assert "requirement_id" not in patterns.page.columns
+            pattern = patterns.page.rows[0].values
+            assert pattern["pattern"] == "WHEN the command starts with pwd"
+            assert pattern["query"] == PatternQuery(prefix=("pwd",)).model_dump(mode="json")
             capture = ("codebench", "rules_capture")
             assert _partitions(client, capture) == ("CAT-3", "CAT-4")
             captured = _query(client, (capture, "CAT-3"))
