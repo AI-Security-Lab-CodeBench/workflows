@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 Branch = Literal["dataset", "documentation", "keenable"]
+CRAWL_GROUP: Final = "test_dataset_crawl"
+AUDIT_GROUP: Final = f"{CRAWL_GROUP}/audit"
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,20 +27,20 @@ class CollectionBranch:
 COLLECTION_BRANCHES: Final = (
     CollectionBranch(
         "dataset",
-        "existing_datasets",
+        f"{CRAWL_GROUP}/collection/existing_datasets",
         "build_existing_datasets",
         "capture_corpus_files",
         "enumerate_corpus_files",
     ),
     CollectionBranch(
         "documentation",
-        "documentation_crawl",
+        f"{CRAWL_GROUP}/collection/documentation",
         "build_documentation",
         "capture_documentation",
     ),
     CollectionBranch(
         "keenable",
-        "keenable_use_cases",
+        f"{CRAWL_GROUP}/collection/keenable",
         "build_keenable",
     ),
 )
@@ -70,16 +72,16 @@ HISTORICAL_PROCESSING_STAGES = (
     "documentation/proposed_annotations",
 )
 FINALIZATION_GROUPS: Final = {
-    "merged_command_candidates": "filtering",
-    "filtered_commands": "filtering",
-    "labeling_attempts": "labeling",
-    "proposed_annotations": "labeling",
-    "labeling_failures": "dataset_audit",
-    "deduplicated_annotations": "deduplication",
-    "category_eligible_annotations": "dataset_release",
-    "human_review_queue": "dataset_release",
-    "human_review_decisions": "dataset_release",
-    "dataset_release": "dataset_release",
+    "merged_command_candidates": f"{CRAWL_GROUP}/filtering",
+    "filtered_commands": f"{CRAWL_GROUP}/filtering",
+    "labeling_attempts": f"{CRAWL_GROUP}/labeling",
+    "proposed_annotations": f"{CRAWL_GROUP}/labeling",
+    "labeling_failures": AUDIT_GROUP,
+    "deduplicated_annotations": f"{CRAWL_GROUP}/finalization",
+    "category_eligible_annotations": f"{CRAWL_GROUP}/finalization",
+    "human_review_queue": f"{CRAWL_GROUP}/finalization",
+    "human_review_decisions": f"{CRAWL_GROUP}/finalization",
+    "dataset_release": f"{CRAWL_GROUP}/finalization",
 }
 FINALIZATION_STAGES = tuple(FINALIZATION_GROUPS)
 

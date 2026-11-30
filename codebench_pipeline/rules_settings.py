@@ -42,7 +42,11 @@ RULES_REGISTRATION: Final = AssetKey(["codebench", "rules_registration"])
 RULES_PARTITIONS: Final = StaticPartitionsDefinition([CODEBENCH_DATASET_ID])
 CAPTURE_PARTITIONS: Final = DynamicPartitionsDefinition(name=f"{CODEBENCH_DATASET_ID}_train_categories")
 RULES_CONFIG_IO: Final = "config_run_io_manager"
-RULES_GROUP: Final = "rules"
+RULES_SAMPLING_GROUP: Final = "rules/sampling"
+RULES_PATTERNS_GROUP: Final = "rules/patterns"
+RULES_CONSTRUCTION_GROUP: Final = "rules/construction"
+RULES_FINALIZATION_GROUP: Final = "rules/finalization"
+RULES_EVALUATION_GROUP: Final = "rules/evaluation"
 
 
 class LearningPolicy(ConfigArtifact):
@@ -174,7 +178,7 @@ def rules_mappings() -> list[AssetsDefinition]:
 
     @asset(
         key=mapping_key("rules_train_sample"),
-        group_name=RULES_GROUP,
+        group_name=RULES_SAMPLING_GROUP,
         tags={"stage": "rules_train_sample"},
         partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
@@ -190,7 +194,7 @@ def rules_mappings() -> list[AssetsDefinition]:
 
     @asset(
         key=mapping_key("rules_test_sample"),
-        group_name=RULES_GROUP,
+        group_name=RULES_SAMPLING_GROUP,
         tags={"stage": "rules_test_sample"},
         partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
@@ -204,35 +208,8 @@ def rules_mappings() -> list[AssetsDefinition]:
         ))
 
     @asset(
-        key=mapping_key("rules_capture"),
-        group_name=RULES_GROUP,
-        tags={"stage": "rules_capture"},
-        partitions_def=CAPTURE_PARTITIONS,
-        io_manager_key=RULES_CONFIG_IO,
-        dagster_type=mapping_type(RulesCaptureSettings),
-        ins=inputs,
-    )
-    def capture_settings(context: AssetExecutionContext, global_config: RegisteredConfig) -> Output[RulesCaptureSettings]:
-        approved = _approved(global_config)
-        rules = approved.registration
-        category = context.partition_key
-        if category not in rules.categories:
-            raise IntegrityError("Capture partition is not selected by the approved rules policy")
-        sources = _split_sources(global_config.train, "train")
-        if category not in sources.category_digests:
-            raise IntegrityError(f"No pinned train sources configured for {category}")
-        return _output(RulesCaptureSettings(
-            category=category, sources_digest=sources.category_digests[category],
-            train_sample=RulesSampleSettings(
-                selection=rules.sample, sources=sources, required_categories=tuple(sorted(rules.categories)),
-            ),
-            guide_sha256=rules.prompt_guide.sha256, runtime=rules.runtime, agent=_agent(global_config, approved),
-            grounding=global_config.scopes.labeling_attempts.labeling_attempts.batch.grounding,
-        ))
-
-    @asset(
         key=mapping_key("patterns_capture"),
-        group_name=RULES_GROUP,
+        group_name=RULES_PATTERNS_GROUP,
         tags={"stage": "patterns_capture"},
         partitions_def=CAPTURE_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
@@ -257,7 +234,7 @@ def rules_mappings() -> list[AssetsDefinition]:
 
     @asset(
         key=mapping_key("rules_construction"),
-        group_name=RULES_GROUP,
+        group_name=RULES_CONSTRUCTION_GROUP,
         tags={"stage": "rules_construction"},
         partitions_def=CAPTURE_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
@@ -277,25 +254,8 @@ def rules_mappings() -> list[AssetsDefinition]:
         ))
 
     @asset(
-        key=mapping_key("rules_dedup"),
-        group_name=RULES_GROUP,
-        tags={"stage": "rules_dedup"},
-        partitions_def=RULES_PARTITIONS,
-        io_manager_key=RULES_CONFIG_IO,
-        dagster_type=mapping_type(RulesDedupSettings),
-        ins=inputs,
-    )
-    def dedup_settings(global_config: RegisteredConfig) -> Output[RulesDedupSettings]:
-        approved = _approved(global_config)
-        rules = approved.registration
-        return _output(RulesDedupSettings(
-            policy=LearningPolicy.project(rules), train_sources=_split_sources(global_config.train, "train"),
-            runtime=rules.runtime, agent=_agent(global_config, approved),
-        ))
-
-    @asset(
         key=mapping_key("rules_finalize"),
-        group_name=RULES_GROUP,
+        group_name=RULES_FINALIZATION_GROUP,
         tags={"stage": "rules_finalize"},
         partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
@@ -313,7 +273,7 @@ def rules_mappings() -> list[AssetsDefinition]:
 
     @asset(
         key=mapping_key("rules_eval"),
-        group_name=RULES_GROUP,
+        group_name=RULES_EVALUATION_GROUP,
         tags={"stage": "rules_eval"},
         partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
@@ -330,5 +290,5 @@ def rules_mappings() -> list[AssetsDefinition]:
 
     return [
         train_sample_settings, test_sample_settings, patterns_settings, construction_settings,
-        capture_settings, dedup_settings, finalize_settings, eval_settings,
+        finalize_settings, eval_settings,
     ]

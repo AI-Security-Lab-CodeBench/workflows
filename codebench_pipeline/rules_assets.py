@@ -8,7 +8,6 @@ from dagster import (
     AssetIn,
     AssetKey,
     AssetSelection,
-    Config,
     DataVersion,
     Failure,
     MetadataValue,
@@ -28,27 +27,26 @@ from codebench_pipeline.config_assets import (
     mapping_type,
 )
 from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
-from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.rules_agents import RuleAgent
 from codebench_pipeline.rules_artifacts import (
     RULES_EVAL_KEY,
     RULES_EVIDENCE_DIGEST,
     RULES_METRICS_TYPE,
     FinalizedRules,
-    RulesCaptureArtifact,
-    RulesDedupArtifact,
     RulesMetricsTable,
     aggregate_holdout,
     holdout_chart,
-    load_capture_attempt,
     record_rules_evidence,
 )
-from codebench_pipeline.rules_capture_grounding import CaptureGrounding
 from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Construction, construct_rules
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
-from codebench_pipeline.rules_finalization import FINALIZATION_POLICY_VERSION, verify_rules
-from codebench_pipeline.rules_learning import capture_rules, deduplicate_rules
+from codebench_pipeline.rules_finalization import (
+    FINALIZATION_POLICY_VERSION,
+    ConstructionDedup,
+    deduplicate_constructions,
+    verify_rules,
+)
 from codebench_pipeline.rules_metrics import TrainFingerprint, score_holdout
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE_DIGEST, PatternCapture, capture_patterns
 from codebench_pipeline.rules_registration_config import SplitPin
@@ -67,13 +65,14 @@ from codebench_pipeline.rules_sampling import RulesSample
 from codebench_pipeline.rules_settings import (
     CAPTURE_PARTITIONS,
     RULES_CONFIG_IO,
-    RULES_GROUP,
+    RULES_CONSTRUCTION_GROUP,
+    RULES_EVALUATION_GROUP,
+    RULES_FINALIZATION_GROUP,
     RULES_PARTITIONS,
+    RULES_PATTERNS_GROUP,
     AgentSettings,
     LearningPins,
-    RulesCaptureSettings,
     RulesConstructionSettings,
-    RulesDedupSettings,
     RulesEvalSettings,
     RulesFullFinalizeSettings,
     RulesPatternSettings,
@@ -81,7 +80,6 @@ from codebench_pipeline.rules_settings import (
 from codebench_pipeline.storage import IntegrityError, fingerprint
 from codebench_pipeline.train_assets import TRAIN_TABLE_IO
 
-_CAPTURE_KEY: Final = AssetKey(["codebench", "rules_capture"])
 _DEDUP_KEY: Final = AssetKey(["codebench", "rules_dedup"])
 _FINAL_KEY: Final = AssetKey(["codebench", "rules_finalize"])
 _PATTERNS_KEY: Final = AssetKey(["codebench", "patterns_capture"])
@@ -90,14 +88,8 @@ _TRAIN_KEY: Final = AssetKey(["train", "merged_rows"])
 _PATTERNS_TYPE: Final = mapping_type(PatternCapture)
 _CONSTRUCTION_TYPE: Final = mapping_type(Construction)
 _CONSTRUCTION_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesConstructionInputs")
-_CAPTURE_TYPE: Final = PythonObjectDagsterType(RulesCaptureArtifact, name="RulesCaptureArtifact")
-_CAPTURE_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesCaptureInputs")
-_DEDUP_TYPE: Final = PythonObjectDagsterType(RulesDedupArtifact, name="RulesDedupArtifact")
+_DEDUP_TYPE: Final = mapping_type(ConstructionDedup)
 _FINAL_TYPE: Final = PythonObjectDagsterType(FinalizedRules, name="FinalizedRules")
-
-
-class RulesCaptureConfig(Config):
-    resume_run: str | None = None
 
 
 def _agent(context: AssetExecutionContext, settings: AgentSettings, guide_sha256: str) -> RuleAgent:
@@ -122,7 +114,7 @@ def _full_train_input(*, category_partitioned: bool = False) -> AssetIn:
 
 @asset(
     key=_PATTERNS_KEY,
-    group_name=RULES_GROUP,
+    group_name=RULES_PATTERNS_GROUP,
     tags={"stage": "patterns_capture"},
     partitions_def=CAPTURE_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
@@ -166,7 +158,7 @@ def patterns_capture(
 
 @asset(
     key=_CONSTRUCTION_KEY,
-    group_name=RULES_GROUP,
+    group_name=RULES_CONSTRUCTION_GROUP,
     tags={"stage": "rules_construction"},
     partitions_def=CAPTURE_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
@@ -205,130 +197,56 @@ def rules_construction(
     })
 
 
-@asset(
-    key=_CAPTURE_KEY,
-    group_name=RULES_GROUP,
-    tags={"stage": "rules_capture"},
-    partitions_def=CAPTURE_PARTITIONS,
-    io_manager_key=RULES_CONFIG_IO,
-    required_resource_keys={"rules_model_environment", "labeling_runtime", RULES_CONFIG_IO},
-    dagster_type=_CAPTURE_TYPE,
-    ins={
-        "settings": mapped_input("rules_capture", RulesCaptureSettings),
-        "sample": sample_input("train", for_capture=True),
-    },
-)
-def rules_capture(
-    context: AssetExecutionContext, config: RulesCaptureConfig, settings: RulesCaptureSettings, sample: RulesSample,
-) -> Output[RulesCaptureArtifact]:
-    """Teach one category and gate each rule on its projection of the global train sample."""
-    require_sample(
-        context.instance, sample, "train", settings.train_sample.sources, settings.train_sample.selection,
-        required_categories=settings.train_sample.required_categories,
+def _construction_input() -> AssetIn:
+    return AssetIn(
+        key=_CONSTRUCTION_KEY, dagster_type=_CONSTRUCTION_INPUTS_TYPE, partition_mapping=AllPartitionMapping(),
+        input_manager_key="rules_construction_inputs",
     )
-    train = sample.for_capture(settings.category)
-    source = config.resume_run
-    resume = load_capture_attempt(context, settings, source) if source is not None else None
-    if resume is not None and resume.corpus_digest != train.digest:
-        raise IntegrityError("Capture resume evidence does not match the current train sample")
-    client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
-    runtime: LabelingRuntime = context.resources.labeling_runtime
-    with graph_log(context.log.info, runtime.credential):
-        result = capture_rules(
-            _agent(context, settings.agent, settings.guide_sha256), train, client, category=settings.category, resume=resume,
-            grounding=CaptureGrounding(settings.grounding, runtime.execution(None, settings.grounding).grounding),
-        )
-    if not result.complete:
-        digest = record_rules_evidence(context, result)
-        failures = sorted({
-            diagnostic.code for batch in result.batches for diagnostic in batch.run.diagnostics
-        } | {batch.run.status for batch in result.batches if batch.run.status != "finished"})
-        raise Failure(
-            f"Category capture did not finish every selected batch: {', '.join(failures)}",
-            metadata={RULES_EVIDENCE_DIGEST: digest},
-        )
-    return Output(
-        RulesCaptureArtifact(
-            category=settings.category, sources_digest=settings.sources_digest, guide_sha256=settings.guide_sha256,
-            inference_digest=settings.agent.inference_digest,
-            result=result,
-        ),
-        metadata={
-            "rules": len(result.packages), "batches": len(result.batches), "category digest": train.digest,
-            **({"resumed from run": source} if source is not None else {}),
-        },
-    )
+
+
+def _selected_constructions(
+    settings: RulesFullFinalizeSettings, constructions: dict[str, Construction | None],
+) -> tuple[Construction, ...]:
+    selected: list[Construction] = []
+    for category in settings.policy.categories:
+        if (build := constructions.get(category)) is None or build.capture.category != category:
+            raise IntegrityError(f"Missing or invalid construction partition: {category}")
+        selected.append(build)
+    return tuple(selected)
 
 
 @asset(
     key=_DEDUP_KEY,
-    group_name=RULES_GROUP,
+    group_name=RULES_FINALIZATION_GROUP,
     tags={"stage": "rules_dedup"},
     partitions_def=RULES_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
-    required_resource_keys={"rules_model_environment", RULES_CONFIG_IO},
     dagster_type=_DEDUP_TYPE,
     ins={
-        "settings": mapped_input("rules_dedup", RulesDedupSettings),
-        "sample": sample_input("train"),
-        "captures": AssetIn(
-            key=_CAPTURE_KEY, dagster_type=_CAPTURE_INPUTS_TYPE, partition_mapping=AllPartitionMapping(),
-            input_manager_key="rules_capture_inputs",
-        ),
+        "settings": mapped_input("rules_finalize", RulesFullFinalizeSettings),
+        "constructions": _construction_input(),
     },
 )
 def rules_dedup(
-    context: AssetExecutionContext,
-    settings: RulesDedupSettings,
-    sample: RulesSample,
-    captures: dict[str, RulesCaptureArtifact | None],
-) -> Output[RulesDedupArtifact]:
-    """Judge proposals from exactly the selected captures sharing one pinned learning lineage."""
-    train_pin = require_sample(
-        context.instance, sample, "train", settings.train_sources, settings.policy.sample,
-        required_categories=settings.policy.categories,
-    )
-    train = sample.corpus
-    policy = settings.policy
-    selected: list[RulesCaptureArtifact] = []
-    for category in policy.categories:
-        if (capture := captures.get(category)) is None:
-            raise IntegrityError(f"Missing or invalid selected capture partition: {category}")
-        selected.append(capture)
-    if any(
-        item.category != category
-        or item.sources_digest != settings.train_sources.category_digests.get(category)
-        or item.result.corpus_digest != train_pin.digest
-        or item.guide_sha256 != policy.guide_sha256
-        or item.inference_digest != settings.agent.inference_digest
-        or item.result.runtime_version != settings.runtime.version
-        for category, item in zip(policy.categories, selected, strict=True)
-    ):
-        raise IntegrityError("Capture partitions disagree with the pinned train sample, sources, guide, runtime or model")
-    client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
-    environment: Callable[[str], str] = context.resources.rules_model_environment
-    with graph_log(context.log.info, environment):
-        result = deduplicate_rules(
-            _agent(context, settings.agent, policy.guide_sha256), train, client, tuple(item.result for item in selected)
-        )
-    if not result.complete:
-        record_rules_evidence(context, result)
-        raise IntegrityError("Dedup did not finalize every nominated batch")
+    settings: RulesFullFinalizeSettings, constructions: dict[str, Construction | None],
+) -> Output[ConstructionDedup]:
+    """Identify exact duplicate packages without discarding their requirement lineage."""
+    result = deduplicate_constructions(_selected_constructions(settings, constructions))
+    unique = len(set(result.signatures.values()))
     return Output(
-        RulesDedupArtifact(pins=LearningPins(
-            train=train_pin, categories=policy.categories, runtime_version=policy.runtime_version,
-            guide_sha256=policy.guide_sha256, sample=policy.sample,
-        ), result=result),
+        result,
+        data_version=DataVersion(fingerprint(result.model_dump_json())),
         metadata={
-            "rules": len(result.packages), "judge batches": len(result.decisions), "Train digest": train_pin.digest,
-            "Train rows": train_pin.row_count,
+            "Candidate rules": len(result.signatures),
+            "Distinct packages": unique,
+            "Exact duplicates": len(result.signatures) - unique,
         },
     )
 
 
 @asset(
     key=_FINAL_KEY,
-    group_name=RULES_GROUP,
+    group_name=RULES_FINALIZATION_GROUP,
     tags={"stage": "rules_finalize"},
     partitions_def=RULES_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
@@ -337,10 +255,8 @@ def rules_dedup(
     ins={
         "settings": mapped_input("rules_finalize", RulesFullFinalizeSettings),
         "train": _full_train_input(),
-        "constructions": AssetIn(
-            key=_CONSTRUCTION_KEY, dagster_type=_CONSTRUCTION_INPUTS_TYPE, partition_mapping=AllPartitionMapping(),
-            input_manager_key="rules_construction_inputs",
-        ),
+        "constructions": _construction_input(),
+        "dedup": AssetIn(key=_DEDUP_KEY, dagster_type=_DEDUP_TYPE),
     },
 )
 def rules_finalize(
@@ -348,6 +264,7 @@ def rules_finalize(
     settings: RulesFullFinalizeSettings,
     train: Corpus,
     constructions: dict[str, Construction | None],
+    dedup: ConstructionDedup,
 ) -> Output[FinalizedRules]:
     """Verify candidates and the surviving bundle on the complete pinned train, then freeze it."""
     if (
@@ -355,14 +272,13 @@ def rules_finalize(
         or train.digest != current_merge_digest(context.instance, "train")
     ):
         raise IntegrityError("Full train disagrees with the pinned training lineage")
-    builds: list[Construction] = []
-    for category in settings.policy.categories:
-        if (build := constructions.get(category)) is None:
-            raise IntegrityError(f"Missing or invalid construction partition: {category}")
+    builds = _selected_constructions(settings, constructions)
+    for build in builds:
+        category = build.capture.category
         capture_record = current_configuration_record(context.instance, _PATTERNS_KEY, category)
         capture_materialization = capture_record.asset_materialization
         if (
-            build.capture.category != category or build.capture.train_digest != train.digest
+            build.capture.train_digest != train.digest
             or build.capture.train_rows != len(train.rows) or build.runtime_version != settings.runtime.version
             or build.capture.parser_version != settings.runtime.version or build.guide_sha256 != settings.policy.guide_sha256
             or build.authoring_sha256 != CONSTRUCTION_PROMPT_DIGEST
@@ -377,8 +293,7 @@ def rules_finalize(
         require_frozen_train_source(
             context.instance, build.capture.seeds, settings.train_sources, settings.policy.categories,
         )
-        builds.append(build)
-    finalized = verify_rules(BashguardClient(settings.runtime.base_url, settings.runtime.version), train, tuple(builds))
+    finalized = verify_rules(BashguardClient(settings.runtime.base_url, settings.runtime.version), train, builds, dedup)
     digest = record_rules_evidence(context, finalized.evidence)
     if not finalized.can_freeze:
         raise Failure(
@@ -415,7 +330,7 @@ def rules_finalize(
 
 @asset(
     key=RULES_EVAL_KEY,
-    group_name=RULES_GROUP,
+    group_name=RULES_EVALUATION_GROUP,
     tags={"stage": "rules_eval"},
     partitions_def=RULES_PARTITIONS,
     io_manager_key=TRAIN_TABLE_IO,
@@ -485,15 +400,13 @@ def rules_eval(
 
 RULES_ASSETS: Final = (
     rules_train_sample, rules_test_sample, patterns_capture, rules_construction,
-    rules_capture, rules_dedup, rules_finalize, rules_eval, rules_eval_report,
+    rules_dedup, rules_finalize, rules_eval, rules_eval_report,
 )
 RULES_JOB_SELECTIONS: Final = {
     "sample_rules_train": AssetSelection.assets(mapping_key(sample_scope("train")), rules_train_sample),
     "sample_rules_test": AssetSelection.assets(mapping_key(sample_scope("test")), rules_test_sample),
-    "capture_rules": AssetSelection.assets(mapping_key("rules_capture"), rules_capture),
     "capture_patterns": AssetSelection.assets(mapping_key("patterns_capture"), patterns_capture),
     "construct_rules": AssetSelection.assets(mapping_key("rules_construction"), rules_construction),
-    "deduplicate_rules_sample": AssetSelection.assets(mapping_key("rules_dedup"), rules_dedup),
-    "learn_rules": AssetSelection.assets(mapping_key("rules_finalize"), rules_finalize),
+    "learn_rules": AssetSelection.assets(mapping_key("rules_finalize"), rules_dedup, rules_finalize),
     "evaluate_rules": AssetSelection.assets(mapping_key("rules_eval"), rules_eval, rules_eval_report),
 }
