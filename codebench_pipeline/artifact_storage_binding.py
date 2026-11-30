@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Final
 
 from dagster import DagsterInstance, EventLogRecord, TextMetadataValue
 from pydantic import ValidationError
@@ -14,14 +13,8 @@ from codebench_pipeline.dataframe_io import AssetReference
 from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.object_store import StorageConfig
-from codebench_pipeline.rules_artifacts import RULES_EVAL_KEY
 from codebench_pipeline.storage import IntegrityError
-
-_SPLITS: Final = ("train", "test")
-SPLIT_CATEGORY_TABLES: Final = frozenset((split, "category_rows") for split in _SPLITS)
-SPLIT_MERGE_TABLES: Final = frozenset((split, "merged_rows") for split in _SPLITS)
-RULES_TABLES: Final = frozenset({tuple(RULES_EVAL_KEY.path), ("codebench", "rules_eval_report")})
-REGISTERED_TABLES: Final = SPLIT_CATEGORY_TABLES | SPLIT_MERGE_TABLES | RULES_TABLES
+from codebench_pipeline.train_assets import TRAIN_TABLE_IO
 
 
 def text_metadata(record: EventLogRecord, key: str) -> str | None:
@@ -31,7 +24,7 @@ def text_metadata(record: EventLogRecord, key: str) -> str | None:
 
 
 def record_binding(
-    home: Path, instance: DagsterInstance, record: EventLogRecord
+    home: Path, instance: DagsterInstance, record: EventLogRecord, *, manager_key: str | None
 ) -> tuple[StorageConfig, AssetReference]:
     """Resolve immutable bytes using the registration or run that produced them."""
     try:
@@ -47,16 +40,17 @@ def record_binding(
         ) from error
     try:
         materialization = record.asset_materialization
-        if materialization is None or materialization.partition is None:
-            raise IntegrityError("Artifact output has no producing partition")
-        key = tuple(materialization.asset_key.path)
+        if materialization is None:
+            raise IntegrityError("Artifact output has no materialization")
         registry = DatasetRegistry(home)
-        if key in REGISTERED_TABLES:
+        if manager_key == TRAIN_TABLE_IO:
             revision = materialization_registration(record)
             if revision is None:
                 raise IntegrityError("Split output has no producing registration")
             storage = registry.storage(CODEBENCH_DATASET_ID, revision=revision)
         else:
+            if materialization.partition is None:
+                raise IntegrityError("Artifact output has no producing partition")
             run = instance.get_run_by_id(record.run_id)
             if run is None:
                 raise IntegrityError("No persisted run identifies this artifact's storage")

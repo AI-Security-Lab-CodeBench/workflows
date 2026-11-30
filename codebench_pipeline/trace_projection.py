@@ -3,8 +3,8 @@ import logging
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
@@ -57,9 +57,36 @@ class Span(TypedDict):
 
 
 @dataclass(frozen=True, slots=True)
+class _PayloadReferences:
+    inputs: str | None
+    outputs: str | None
+
+    def attributes(self, directory: Path | None) -> list[_Attribute]:
+        attributes: list[_Attribute] = []
+        for key, reference, absent in (
+            ("spanInputs", self.inputs, "no_recorded_input"),
+            ("spanOutputs", self.outputs, "no_recorded_output"),
+        ):
+            payload = (
+                load_payload(directory, reference) if reference is not None
+                else json.dumps({"capture_status": absent})
+            )
+            attributes.append(_attribute(f"mlflow.{key}", payload))
+        return attributes
+
+
+@dataclass(frozen=True, slots=True)
 class Projection:
     spans: list[Span]
     rejected_graphs: int
+    payload_references: Mapping[str, _PayloadReferences] = field(default_factory=dict[str, _PayloadReferences])
+    payload_directory: Path | None = None
+
+    def with_payloads(self, span: Span) -> Span:
+        references = self.payload_references.get(span["spanId"])
+        if references is None:
+            return span
+        return {**span, "attributes": [*span["attributes"], *references.attributes(self.payload_directory)]}
 
 
 class MissingTerminalEvent(RuntimeError):
@@ -105,7 +132,7 @@ def _safe_name(name: str | None, fallback: str) -> str:
 class _RunSpans:
     """Collect one terminal run; retain only metadata from its persisted log."""
 
-    def __init__(self, terminal: EventLogEntry) -> None:
+    def __init__(self, terminal: EventLogEntry, *, defer_payloads: bool) -> None:
         try:
             run_id = UUID(terminal.run_id)
         except ValueError:
@@ -123,6 +150,8 @@ class _RunSpans:
         self.graph_ids: set[str] = set()
         directory = os.environ.get(PAYLOAD_DIR)
         self.payload_directory = Path(directory) if directory else None
+        self.defer_payloads = defer_payloads
+        self.payload_references: dict[str, _PayloadReferences] = {}
         self.rejected_graphs = 0
 
     def span(self, attempt: _Attempt, end_ns: int, outcome: Outcome, parent: str | None = None) -> Span:
@@ -210,15 +239,11 @@ class _RunSpans:
                         leaf["attributes"].append(_attribute("codebench.payload_capture", "not_recorded"))
                         continue
                     _business_output(leaf, summary, "codebench.call_summary")
-                    for key, reference, absent in (
-                        ("spanInputs", call.inputs, "no_recorded_input"),
-                        ("spanOutputs", call.outputs, "no_recorded_output"),
-                    ):
-                        payload = (
-                            load_payload(self.payload_directory, reference) if reference is not None
-                            else json.dumps({"capture_status": absent})
-                        )
-                        leaf["attributes"].append(_attribute(f"mlflow.{key}", payload))
+                    references = _PayloadReferences(call.inputs, call.outputs)
+                    if self.defer_payloads:
+                        self.payload_references[call_id] = references
+                    else:
+                        leaf["attributes"].extend(references.attributes(self.payload_directory))
                     self.spans.append(leaf)
 
     def step_event(self, entry: EventLogEntry) -> None:
@@ -261,9 +286,11 @@ class _RunSpans:
         self.spans.append(span)
 
 
-def project_run(terminal: EventLogEntry, entries: Iterable[EventLogEntry], enabled_at: float) -> Projection:
+def project_run(
+    terminal: EventLogEntry, entries: Iterable[EventLogEntry], enabled_at: float, *, defer_payloads: bool = False,
+) -> Projection:
     """Project one completed execution; an empty projection is before enablement."""
-    run = _RunSpans(terminal)
+    run = _RunSpans(terminal, defer_payloads=defer_payloads)
     started = _ns(terminal.timestamp)
     for entry in entries:
         if entry.dagster_event_type == DagsterEventType.RUN_START:
@@ -306,4 +333,4 @@ def project_run(terminal: EventLogEntry, entries: Iterable[EventLogEntry], enabl
             _attribute("mlflow.traceTag.dagster.job", job),
         ]
     )
-    return Projection([root, *run.spans], run.rejected_graphs)
+    return Projection([root, *run.spans], run.rejected_graphs, run.payload_references, run.payload_directory)

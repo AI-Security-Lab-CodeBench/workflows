@@ -1,8 +1,10 @@
+from dataclasses import dataclass
+from functools import cache
 from typing import Annotated, Literal, TypeAliasType, get_args, get_origin, get_type_hints
 
 import pandera.pandas as pa
 import pyarrow as arrow
-from dagster import AssetsDefinition, Definitions, OpDefinition, Output
+from dagster import AssetsDefinition, Definitions, OpDefinition, Output, PartitionsDefinition
 from dagster._core.definitions.decorators.op_decorator import DecoratedOpFunction
 from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
@@ -14,7 +16,7 @@ from codebench_pipeline.dataframe_schemas import LabelingAttemptsTable
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.table_query import QueryModel
 
-_RULES_VALIDATOR: type[Validator] = Draft202012Validator
+_JSON_VALIDATOR: type[Validator] = Draft202012Validator
 
 
 class ArtifactSchema(QueryModel):
@@ -24,36 +26,60 @@ class ArtifactSchema(QueryModel):
     schema_: dict[str, JsonValue] = Field(alias="schema")
 
 
-def declared_artifact_schemas(definitions: Definitions) -> dict[tuple[str, ...], dict[str, JsonValue]]:
-    schemas: dict[tuple[str, ...], dict[str, JsonValue]] = {}
-    for asset in definitions.assets or ():
-        if not isinstance(asset, AssetsDefinition) or len(asset.keys) != 1:
-            continue
-        node = asset.node_def
-        if not isinstance(node, OpDefinition) or not isinstance(node.compute_fn, DecoratedOpFunction):
-            continue
-        asset_key = next(iter(asset.keys))
-        key = tuple(asset_key.path)
-        output = node.output_def_named(asset.get_output_name_for_asset_key(asset_key))
-        contract = output.dagster_type.typing_type
-        if isinstance(contract, type) and issubclass(contract, BaseModel):
-            schemas[key] = TypeAdapter(dict[str, JsonValue]).validate_python(contract.model_json_schema())
-            continue
-        annotation = get_type_hints(node.compute_fn.decorated_fn).get("return")
-        while True:
-            if isinstance(annotation, TypeAliasType):
-                annotation = annotation.__value__
-            elif get_origin(annotation) in (Annotated, Output):
-                annotation = get_args(annotation)[0]
-            else:
-                break
-        if get_origin(annotation) is DataFrame:
+@dataclass(frozen=True, slots=True)
+class ArtifactOutput:
+    manager_key: str
+    name: str
+    partitions: PartitionsDefinition | None
+    model: type[BaseModel] | type[pa.DataFrameModel] | None
+
+
+def _output_model(annotation: object) -> type[BaseModel] | type[pa.DataFrameModel] | None:
+    while True:
+        if isinstance(annotation, TypeAliasType):
+            annotation = annotation.__value__
+        elif get_origin(annotation) in (Annotated, Output, DataFrame):
             annotation = get_args(annotation)[0]
-        if isinstance(annotation, type) and issubclass(annotation, pa.DataFrameModel):
-            schemas[key] = declared_table_schema(annotation)
-        elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            schemas[key] = TypeAdapter(dict[str, JsonValue]).validate_python(annotation.model_json_schema())
-    return schemas
+        elif isinstance(annotation, type) and issubclass(annotation, (BaseModel, pa.DataFrameModel)):
+            return annotation
+        else:
+            return None
+
+
+def artifact_outputs(definitions: Definitions) -> dict[tuple[str, ...], ArtifactOutput]:
+    outputs: dict[tuple[str, ...], ArtifactOutput] = {}
+    for asset in definitions.assets or ():
+        if not isinstance(asset, AssetsDefinition):
+            continue
+        for key in asset.keys:
+            node = asset.node_def
+            name = asset.get_output_name_for_asset_key(key)
+            model = _output_model(node.output_def_named(name).dagster_type.typing_type)
+            if (
+                model is None
+                and len(asset.keys) == 1
+                and isinstance(node, OpDefinition)
+                and isinstance(node.compute_fn, DecoratedOpFunction)
+            ):
+                model = _output_model(get_type_hints(node.compute_fn.decorated_fn).get("return"))
+            outputs[tuple(key.path)] = ArtifactOutput(
+                asset.get_io_manager_key_for_asset_key(key), name, asset.get_asset_spec(key).partitions_def, model
+            )
+    return outputs
+
+
+@cache
+def declared_artifact_schema(model: type[BaseModel] | type[pa.DataFrameModel]) -> dict[str, JsonValue]:
+    if issubclass(model, pa.DataFrameModel):
+        return declared_table_schema(model)
+    return TypeAdapter(dict[str, JsonValue]).validate_python(model.model_json_schema())
+
+
+def declared_artifact_schemas(definitions: Definitions) -> dict[tuple[str, ...], dict[str, JsonValue]]:
+    return {
+        key: declared_artifact_schema(output.model)
+        for key, output in artifact_outputs(definitions).items() if output.model is not None
+    }
 
 
 def declared_table_schema(model: type[pa.DataFrameModel]) -> dict[str, JsonValue]:
@@ -175,8 +201,8 @@ def table_artifact_schema(
     )
 
 
-def rules_artifact_schema(value: JsonValue, declared: dict[str, JsonValue] | None) -> ArtifactSchema:
-    if declared is not None and _RULES_VALIDATOR(declared).is_valid(value):
+def json_artifact_schema(value: JsonValue, declared: dict[str, JsonValue] | None) -> ArtifactSchema:
+    if declared is not None and _JSON_VALIDATOR(declared).is_valid(value):
         return ArtifactSchema(source="declared", schema=declared)
     if isinstance(value, dict):
         return ArtifactSchema(
@@ -190,3 +216,7 @@ def rules_artifact_schema(value: JsonValue, declared: dict[str, JsonValue] | Non
             },
         )
     return ArtifactSchema(source="storage", schema={"title": "Stored JSON artifact"})
+
+
+# Compatibility for code using the original name of the JSON storage schema.
+rules_artifact_schema = json_artifact_schema

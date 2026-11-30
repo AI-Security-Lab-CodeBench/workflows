@@ -35,6 +35,11 @@ type ToolName = Literal[
     "search",
     "search_train",
     "record_requirement",
+    "grep_train",
+    "lookup_train_row",
+    "verify_train",
+    "submit_requirement",
+    "abstain",
     "test_draft",
     "keep_draft",
 ]

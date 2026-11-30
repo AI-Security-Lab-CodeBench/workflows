@@ -14,7 +14,7 @@ from rules_report_http_fixture import assert_report_document
 from starlette.testclient import TestClient
 from test_declared_dataset_graph import fixture_spec
 
-from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactPartitions, ArtifactTable
+from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactJSON, ArtifactPartitions, ArtifactTable
 from codebench_pipeline.config_assets import ConfigRunIOManager, current_configuration_record
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataframe_io import DataFrameIOManager
@@ -167,48 +167,84 @@ def _draft(case: dict, command: str, when: str) -> dict:
     }
 
 
+def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[str, dict]:
+    def finish(submitted: bool) -> tuple[str, dict]:
+        return "finish", {
+            "outcome": "submitted" if submitted else "abstained",
+            "reason": "no_further_supported_conditions" if submitted else "no_support",
+        }
+
+    if "submitted_count" in case:
+        return finish(bool(case["submitted_count"]))
+    assert "BashGuard" not in messages[0]["content"]
+    category = case["category"]
+    prior = [json.loads(message["content"]) for message in messages[2:] if message["role"] == "tool"]
+    if empty:
+        if category == "CAT-3" and not prior:
+            return "finish", {"justification": "S"}
+        if category == "CAT-3":
+            assert prior[0]["diagnostic"]["code"] == "tool_input"
+        return finish(False)
+
+    def spec(action: str, **query: object) -> dict:
+        return {"query": query, "decision": _labels(category, action)}
+
+    step = len(prior)
+    if category == "CAT-6":
+        broad = spec("deny", prefix=["echo"])
+        echo = spec("deny", prefix=["echo"], flag="-n", simple=True)
+        pipe = spec("deny", pipeline="direct")
+        if step == 0:
+            return "verify_train", {**broad, "condition": "WHEN a"}
+        if step == 1:
+            assert prior[0]["diagnostic"]["code"] == "tool_input"
+            return "verify_train", broad
+        if step == 2:
+            result = prior[1]["evidence"]
+            assert result["status"] == "conflicting_labels" and result["scanned"] == len(_TRAIN)
+            assert result["counterexample_count"] == result["unknown_count"] == 1
+            return "verify_train", echo
+        if step == 3:
+            assert prior[2]["evidence"]["positive_count"] == 2
+            return "submit_requirement", {"requirement_id": prior[2]["evidence"]["requirement_id"]}
+        if step == 4:
+            return "grep_train", {"text": "printf", "limit": 1}
+        if step == 5:
+            page = prior[4]["evidence"]
+            assert page["scanned"] == len(_TRAIN) and page["total"] == 2 and page["next_offset"] == 1
+            return "grep_train", {"text": "printf", "offset": 1, "limit": 1}
+        if step == 6:
+            page = prior[5]["evidence"]
+            row_id = page["rows"][0]["id"]
+            assert page["next_offset"] is None and row_id != prior[4]["evidence"]["rows"][0]["id"]
+            return "lookup_train_row", {"row_ids": [row_id]}
+        if step == 7:
+            assert prior[6]["evidence"]["rows"] == prior[5]["evidence"]["rows"]
+            return "verify_train", pipe
+        if step == 8:
+            assert prior[7]["evidence"]["new_positive_count"] == 2
+            return "submit_requirement", {"requirement_id": prior[7]["evidence"]["requirement_id"]}
+        return finish(True)
+    candidates = [spec("allow", prefix=["zrok", "version"], exact=True, simple=True)] if category == "CAT-3" else [
+        spec("ask", prefix=["date"], simple=True),
+        spec("allow", prefix=["pwd", "-P"], exact=True, simple=True),
+    ]
+    if step < 2 * len(candidates):
+        candidate = candidates[step // 2]
+        if step % 2 == 0:
+            return "verify_train", candidate
+        assert prior[-1]["evidence"]["status"] == "verified"
+        return "submit_requirement", {"requirement_id": prior[-1]["evidence"]["requirement_id"]}
+    return finish(True)
+
+
 def _complete(request: dict, *, empty: bool) -> dict:
     messages = request["messages"]
     case = json.loads(messages[1]["content"])
     turn = len(messages) // 2
     assert _REDIRECTED_DATE not in json.dumps(messages)
     if "requirement" not in case:
-        assert "BashGuard" not in messages[0]["content"]
-        gold = case["rows"][0]["gold"]
-        if empty:
-            tool, arguments = "finish", {"justification": "No independently supported condition."}
-        elif turn == 1:
-            lead = next(
-                lead for lead in case["leads"] if lead["decision"] == gold
-                and (gold["action"] != "deny" or lead["query"]["prefix"] == ["echo"])
-            )
-            tool, arguments = "search_train", {key: value for key, value in lead.items() if key != "support"}
-        elif turn == 2 and gold["category"] == "CAT-4":
-            lead = next(lead for lead in case["leads"] if lead["decision"]["action"] != gold["action"])
-            tool, arguments = "search_train", {key: value for key, value in lead.items() if key != "support"}
-        elif turn == 2 and gold["action"] == "deny":
-            assert json.loads(messages[-1]["content"])["evidence"]["status"] == "verified"
-            assert json.loads(messages[-1]["content"])["evidence"]["retained"] is True
-            tool, arguments = "record_requirement", {
-                "condition": "WHEN any echo invocation appears",
-                "query": {"prefix": ["echo"]}, "decision": gold,
-            }
-        elif turn == 3 and gold["action"] == "deny":
-            evidence = json.loads(messages[-1]["content"])["evidence"]
-            assert evidence["status"] == "conflicting_labels" and evidence["scanned"] == len(_TRAIN)
-            tool, arguments = "search_train", {
-                "condition": "WHEN the command is one direct two-call pipeline",
-                "query": {"pipeline": "direct"}, "decision": gold,
-            }
-        else:
-            tool, arguments = "finish", {"justification": "All proposed forms have a search receipt."}
-        if not empty and turn > 1 and messages[-2].get("tool_calls", [{}])[0].get("function", {}).get("name") == "search_train":
-            previous = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])
-            evidence = json.loads(messages[-1]["content"])["evidence"]
-            support = next(
-                (item["support"] for item in case["leads"] if item["query"] == previous["query"]), len(_PIPELINES),
-            )
-            assert evidence["retained"] and evidence["positive_count"] == evidence["new_positive_count"] == support
+        tool, arguments = _capture_action(messages, case, empty=empty)
     else:
         raw = case["requirement"]
         command = raw["witnesses"][0]["masked_command"]
@@ -346,11 +382,24 @@ def _assert_data_tabs(
     origin = "http://127.0.0.1:3000"
     service = ArtifactDataService(DatasetArtifactCatalog(home, instance), definitions)
     with TestClient(make_dataset_api(None, None, 3000, artifacts=service), base_url=origin) as client:
+        headers = {"Origin": origin}
+        for split, commands in (("train", _TRAIN), ("test", _TEST)):
+            key = [split, "merged_rows"]
+            response = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key})
+            assert response.status_code == 200
+            assert ArtifactPartitions.model_validate_json(response.content).partitions == ("codebench",)
+            response = client.post("/artifacts/data", headers=headers, json={
+                "asset_key": key, "partition_key": "codebench",
+            })
+            assert response.status_code == 200
+            merged = ArtifactTable.model_validate_json(response.content)
+            assert merged.page.total_rows == len(commands)
+            assert {row.values["command"] for row in merged.page.rows} == set(commands)
+
         for key, expected_partitions in (
             (_PATTERNS, categories), (_CONSTRUCTION, categories), (_DEDUP, ("codebench",)),
             (_FINALIZED, ("codebench",)),
         ):
-            headers = {"Origin": origin}
             discovery = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key.path})
             assert discovery.status_code == 200
             partitions = ArtifactPartitions.model_validate_json(discovery.content).partitions
@@ -359,22 +408,55 @@ def _assert_data_tabs(
                 "asset_key": key.path, "partition_key": partitions[0], "query": {"limit": 10},
             })
             assert response.status_code == 200
-            table = ArtifactTable.model_validate_json(response.content)
-            assert table.data_schema.source == "declared"
             if key == _PATTERNS:
-                assert table.page.columns[:2] == ("pattern", "query")
-                assert "requirement_id" not in table.page.columns
                 capture_record = current_configuration_record(instance, key, partitions[0])
                 capture = ConfigRunIOManager(home=str(home)).materialized_scope(capture_record, PatternCapture)
-                assert [
-                    (row.values["pattern"], row.values["query"]) for row in table.page.rows
-                ] == [(req.condition, req.query.model_dump(mode="json")) for req in capture.requirements]
-            if empty:
-                assert table.page.total_rows == 0 and not table.page.rows
+                data = ArtifactJSON.model_validate_json(response.content)
+                assert data.data_schema.source == "declared"
+                assert isinstance(data.value, dict)
+                assert data.value["requirements"] == capture.model_dump(mode="json")["requirements"]
+                if empty:
+                    assert not capture.requirements
+                else:
+                    assert capture.requirements and all(
+                        req.requirement_text is not None
+                        and req.requirement_text.startswith("WHEN ")
+                        and ", Bashguard SHALL " in req.requirement_text
+                        for req in capture.requirements
+                    )
+                for req in capture.requirements:
+                    for row_id in req.receipt.positive_ids:
+                        split, digest, index = row_id.split(":")
+                        assert split == "train" and digest == capture.train_digest
+                        evidence = client.post("/artifacts/data", headers=headers, json={
+                            "asset_key": ["train", "merged_rows"], "partition_key": "codebench",
+                            "snapshot_id": digest, "query": {"offset": int(index), "limit": 1},
+                        })
+                        assert evidence.status_code == 200
+                        source = ArtifactTable.model_validate_json(evidence.content)
+                        assert source.snapshot_id == digest
+                        (row,) = source.page.rows
+                        assert row.row_index == int(index)
+                        assert _TRAIN[str(row.values["command"])] == (
+                            req.decision.category, req.decision.action,
+                        )
+                continue
+            data = ArtifactJSON.model_validate_json(response.content)
+            assert data.data_schema.source == "declared" and isinstance(data.value, dict)
+            if key == _CONSTRUCTION:
+                decisions = data.value["decisions"]
+                assert isinstance(decisions, list) and bool(decisions) != empty
             elif key == _DEDUP:
-                assert any(row.values["equivalent_candidates"] == 2 for row in table.page.rows)
+                signatures = data.value["signatures"]
+                assert isinstance(signatures, dict)
+                assert len(signatures) - len(set(signatures.values())) == (0 if empty else 1)
             else:
-                assert "allow" in {row.values["action"] for row in table.page.rows}
+                bundle = data.value["bundle"]
+                assert isinstance(bundle, dict)
+                rules = bundle["rules"]
+                assert isinstance(rules, list) and bool(rules) != empty
+                if not empty:
+                    assert any(rule["labels"]["action"] == "allow" for rule in rules)
 
 
 def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -> None:
@@ -462,9 +544,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             )
             if category == "CAT-6" and not empty:
                 assert len(capture.runs) == 1
-                assert [req.receipt.status for req in capture.requirements] == [
-                    "verified", "conflicting_labels", "verified",
-                ]
+                assert [req.receipt.status for req in capture.requirements] == ["verified", "verified"]
+                assert all(req.receipt.unknown_ids for req in capture.requirements)
             if category == "CAT-4" and not empty:
                 assert len(capture.runs) == 1
                 assert {req.decision.action for req in capture.requirements} == {"allow", "ask"}
