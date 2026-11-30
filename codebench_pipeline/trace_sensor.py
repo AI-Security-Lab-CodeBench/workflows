@@ -1,6 +1,7 @@
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Final
 
 import httpx2
@@ -28,6 +29,14 @@ from codebench_pipeline.trace_projection import TERMINAL_EVENTS, MissingTerminal
 _BATCH_SIZE: Final = 4
 _LOG_PAGE_SIZE: Final = 256
 _INTERVAL_SECONDS: Final = 15
+_DELIVERY_BUDGET_SECONDS: Final = 30
+
+
+class _PendingRun(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    storage_id: int
+    last_span_id: str
 
 
 class _Cursor(BaseModel):
@@ -36,6 +45,7 @@ class _Cursor(BaseModel):
     enabled_at: FiniteFloat
     storage_id: int = 0
     ready: bool = False
+    pending_run: _PendingRun | None = None
 
 
 def _initial_cursor(context: SensorEvaluationContext) -> _Cursor:
@@ -79,7 +89,7 @@ def _run_log(instance: DagsterInstance, run_id: str) -> Iterator[EventLogEntry]:
 
 
 def _result(cursor: _Cursor, reason: str) -> SensorResult:
-    return SensorResult(cursor=cursor.model_dump_json(), skip_reason=SkipReason(reason))
+    return SensorResult(cursor=cursor.model_dump_json(exclude_none=True), skip_reason=SkipReason(reason))
 
 
 def _observe(context: SensorEvaluationContext) -> SensorResult | SkipReason:
@@ -92,21 +102,41 @@ def _observe(context: SensorEvaluationContext) -> SensorResult | SkipReason:
         return _result(cursor, "MLflow trace observation ready; no new terminal runs.")
 
     exported = 0
+    deadline = monotonic() + _DELIVERY_BUDGET_SECONDS
     try:
         with mlflow_client(uri) as client:
             experiment = experiment_id(client)
             for event in terminals:
                 entry = event.event_log_entry
-                projection = project_run(entry, _run_log(context.instance, entry.run_id), cursor.enabled_at)
+                projection = project_run(
+                    entry, _run_log(context.instance, entry.run_id), cursor.enabled_at, defer_payloads=True,
+                )
                 if projection.rejected_graphs:
                     context.log.warning(
                         "Ignored %d invalid graph records for run %s.",
                         projection.rejected_graphs, entry.run_id,
                     )
                 if projection.spans:
-                    export_trace(client, experiment, projection.spans)
-                    exported += 1
+                    pending = cursor.pending_run
+                    after = pending.last_span_id if pending and pending.storage_id == event.storage_id else None
+                    for last in export_trace(client, experiment, projection, after_span_id=after):
+                        if last is None:
+                            exported += 1
+                            break
+                        cursor = _Cursor(
+                            enabled_at=cursor.enabled_at,
+                            storage_id=cursor.storage_id,
+                            ready=True,
+                            pending_run=_PendingRun(storage_id=event.storage_id, last_span_id=last),
+                        )
+                        if monotonic() >= deadline:
+                            return _result(
+                                cursor, f"MLflow trace observation acknowledged {exported} run traces; "
+                                "more span batches remain pending.",
+                            )
                 cursor = _Cursor(enabled_at=cursor.enabled_at, storage_id=event.storage_id, ready=True)
+                if monotonic() >= deadline:
+                    break
     except (
         httpx2.HTTPError, httpx2.InvalidURL, ValidationError, TraceDeliveryError, MissingTerminalEvent
     ) as error:

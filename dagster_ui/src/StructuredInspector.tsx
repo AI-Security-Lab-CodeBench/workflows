@@ -1,7 +1,9 @@
+import {Table} from '@dagster-io/ui-components';
 import {useMemo, useRef, useState} from 'react';
 import type {JsonValue} from './models';
 import type {SchemaNode, SchemaObject} from './artifactSchema';
-import {valueSchema} from './artifactSchema';
+import {objectValue, schemaType, schemaValue, valueSchema} from './artifactSchema';
+import {TrainEvidenceRow, trainRowReference} from './TrainEvidenceRow';
 import {FullscreenInspector} from './FullscreenInspector';
 import {copyValue, entriesFor, entryLabel, findValues, pointerFor, valueAtPath, valueSummary, valueType} from './structuredValue';
 import type {ValueEntry, ValuePath} from './structuredValue';
@@ -14,6 +16,7 @@ export function StructuredInspector({value, schema}: {readonly value: JsonValue;
   const [query, setQuery] = useState('');
   const [outline, setOutline] = useState(false);
   const [modal, setModal] = useState<{readonly entry: ValueEntry; readonly open: boolean}>();
+  const [evidence, setEvidence] = useState<ReturnType<typeof trainRowReference>>();
   const [notice, setNotice] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const selectedValue = valueAtPath(value, path);
@@ -105,15 +108,16 @@ export function StructuredInspector({value, schema}: {readonly value: JsonValue;
             <h3 ref={heading} tabIndex={-1}>{currentEntry.name || '""'}</h3>
             <span className={styles.valueType}>{valueType(selected)}</span>
           </div>
-          <ValueActions entry={currentEntry} onCopy={copy} onOpen={openValue} />
+          <ValueActions entry={currentEntry} root={schema} onCopy={copy} onOpen={openValue} onEvidence={setEvidence} />
         </div>
         <div role="status" className={styles.copyNotice}>{notice}</div>
         <PropertyList key={pointerFor(selectedPath)} entry={currentEntry} root={schema}
-          onSelect={select} onCopy={copy} onOpen={openValue} />
+          onSelect={select} onCopy={copy} onOpen={openValue} onEvidence={setEvidence} />
       </section>
     </div>
     {modal && <ValueModal key={pointerFor(modal.entry.path)} entry={modal.entry} isOpen={modal.open}
       onClose={() => setModal({...modal, open: false})} />}
+    {evidence && <TrainEvidenceRow reference={evidence} onClose={() => setEvidence(undefined)} />}
   </div>;
 }
 
@@ -157,11 +161,19 @@ function OutlineEntry({entry, root, selected, onSelect, initialOpen = false}: {
   </div>;
 }
 
-function ValueActions({entry, onCopy, onOpen, compact = false}: {
+type EntryActions = {
   readonly entry: ValueEntry; readonly onCopy: (text: string, label: string) => Promise<void>;
-  readonly onOpen: (entry: ValueEntry) => void; readonly compact?: boolean;
+  readonly onOpen: (entry: ValueEntry) => void; readonly root: SchemaObject;
+  readonly onEvidence: (reference: NonNullable<ReturnType<typeof trainRowReference>>) => void;
+};
+
+function ValueActions({entry, root, onCopy, onOpen, onEvidence, compact = false}: EntryActions & {
+  readonly compact?: boolean;
 }) {
+  const reference = valueSchema(entry.schema, root, entry.value).format === 'codebench-train-row'
+    ? trainRowReference(entry.value) : undefined;
   return <div className={styles.valueActions}>
+    {reference && <button className={styles.valueButton} onClick={() => onEvidence(reference)}>Open train row</button>}
     <button className={styles.valueButton} aria-label={`Copy value ${pointerFor(entry.path) || 'Root'}`}
       onClick={() => void onCopy(copyValue(entry.value), entry.name)}>Copy</button>
     <button className={styles.valueButton} aria-label={`Open full value ${pointerFor(entry.path) || 'Root'}`}
@@ -169,18 +181,23 @@ function ValueActions({entry, onCopy, onOpen, compact = false}: {
   </div>;
 }
 
-function PropertyList({entry, root, onSelect, onCopy, onOpen}: {
-  readonly entry: ValueEntry; readonly root: SchemaObject; readonly onSelect: (path: ValuePath) => void;
-  readonly onCopy: (text: string, label: string) => Promise<void>; readonly onOpen: (entry: ValueEntry) => void;
+function PropertyList({entry, root, onSelect, onCopy, onOpen, onEvidence}: EntryActions & {
+  readonly onSelect: (path: ValuePath) => void;
 }) {
   const [page, setPage] = useState(0);
   const children = useMemo(() => entriesFor(entry.value, entry.schema, root, entry.path), [entry, root]);
-  const description = valueSchema(entry.schema, root, entry.value).description;
+  const schema = valueSchema(entry.schema, root, entry.value);
+  const description = schema.description;
+  const pageEntries = children.slice(page * pageSize, (page + 1) * pageSize);
+  const recordRows = Array.isArray(entry.value) && (schemaType(schemaValue(schema.items), root) === 'object'
+    || (children.length > 0 && children.every((child) => objectValue(child.value) !== undefined)));
   return <>
     {typeof description === 'string' && <p className={styles.schemaDescription}>{description}</p>}
-    {children.length ? <>
+    {recordRows && <RecordPage rows={pageEntries} root={root} onSelect={onSelect}
+      onCopy={onCopy} onOpen={onOpen} onEvidence={onEvidence} />}
+    {!recordRows && (children.length ?
       <dl className={styles.propertyList}>
-        {children.slice(page * pageSize, (page + 1) * pageSize).map((child) => {
+        {pageEntries.map((child) => {
           const childDescription = valueSchema(child.schema, root, child.value).description;
           const container = child.value !== null && typeof child.value === 'object';
           return <div key={pointerFor(child.path)} className={styles.propertyRow}>
@@ -195,19 +212,41 @@ function PropertyList({entry, root, onSelect, onCopy, onOpen}: {
               {container ? <button className={styles.propertyNavigate} onClick={() => onSelect(child.path)}>
                 {valueSummary(child.value)} <span aria-hidden="true">&rarr;</span>
               </button> : <pre className={styles.propertyPreview}>{valueSummary(child.value)}</pre>}
-              <ValueActions entry={child} onCopy={onCopy} onOpen={onOpen} compact />
+              <ValueActions entry={child} root={root} onCopy={onCopy} onOpen={onOpen} onEvidence={onEvidence} compact />
             </dd>
           </div>;
         })}
-      </dl>
-      {children.length > pageSize && <div className={styles.valuePagination}>
-        <button className={styles.valueButton} disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
-        <span>{page * pageSize + 1}-{Math.min(children.length, (page + 1) * pageSize)} of {children.length}</span>
-        <button className={styles.valueButton} disabled={(page + 1) * pageSize >= children.length}
-          onClick={() => setPage(page + 1)}>Next</button>
-      </div>}
-    </> : <pre className={styles.selectedPreview}>{valueSummary(entry.value)}</pre>}
+      </dl> : <pre className={styles.selectedPreview}>{valueSummary(entry.value)}</pre>)}
+    {children.length > pageSize && <div className={styles.valuePagination}>
+      <button className={styles.valueButton} disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+      <span>{page * pageSize + 1}-{Math.min(children.length, (page + 1) * pageSize)} of {children.length}</span>
+      <button className={styles.valueButton} disabled={(page + 1) * pageSize >= children.length}
+        onClick={() => setPage(page + 1)}>Next</button>
+    </div>}
   </>;
+}
+
+function RecordPage({rows, root, onSelect, onCopy, onOpen, onEvidence}: Omit<EntryActions, 'entry'> & {
+  readonly rows: readonly ValueEntry[]; readonly onSelect: (path: ValuePath) => void;
+}) {
+  if (!rows.length) {return <div role="status">This collection is empty.</div>;}
+  const entries = rows.map((row) => entriesFor(row.value, row.schema, root, row.path));
+  const columns = [...new Set(entries.flatMap((fields) => fields.map((field) => field.name)))];
+  return <div className={styles.reel} tabIndex={0} role="region" aria-label="Records">
+    <Table><thead><tr><th scope="col">Record</th>
+      {columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={pointerFor(row.path)}>
+        <th scope="row"><button className={styles.valueButton} onClick={() => onSelect(row.path)}>{row.name}</button></th>
+        {columns.map((column) => {
+          const field = entries[index].find((item) => item.name === column);
+          return <td key={column}>{field && <>
+            <button className={styles.propertyNavigate} onClick={() => onSelect(field.path)}>{valueSummary(field.value)}</button>
+            <ValueActions entry={field} root={root} onCopy={onCopy} onOpen={onOpen} onEvidence={onEvidence} compact />
+          </>}</td>;
+        })}
+      </tr>)}</tbody>
+    </Table>
+  </div>;
 }
 
 function ValueModal({entry, isOpen, onClose}: {

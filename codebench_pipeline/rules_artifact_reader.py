@@ -1,336 +1,200 @@
-from collections.abc import Iterable
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Final, TypedDict, assert_never
+from collections.abc import Sequence
+from functools import cache
+from typing import Final, cast
 
-import pandas as pd
-from pydantic import ConfigDict, Field, JsonValue, RootModel, TypeAdapter, ValidationError
+from dagster import PartitionsDefinition
+from pydantic import BaseModel, ConfigDict, JsonValue, RootModel, TypeAdapter, ValidationError
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
+from pydantic_core import core_schema
 
-from codebench_pipeline.artifact_schemas import ArtifactSchema
 from codebench_pipeline.config_assets import mapping_key
 from codebench_pipeline.data_view_models import DatasetViewError
-from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.models import Digest
-from codebench_pipeline.object_store import sha256
-from codebench_pipeline.rules_artifacts import FinalizedRules, RulesDedupArtifact
-from codebench_pipeline.rules_authoring import PreviewRow
-from codebench_pipeline.rules_construction import Construction
-from codebench_pipeline.rules_contracts import Category, NativeRule
+from codebench_pipeline.rules_artifacts import FinalizedRules, RulesCaptureArtifact, RulesDedupArtifact
+from codebench_pipeline.rules_authoring import TreeRead
+from codebench_pipeline.rules_construction import Construction, ConstructionFinish
+from codebench_pipeline.rules_contracts import (
+    Category,
+    Diagnostic,
+    EvaluatedRow,
+    EvaluationInput,
+    FinalizeSubmission,
+    Fixture,
+    NativeRule,
+)
 from codebench_pipeline.rules_finalization import ConstructionDedup
 from codebench_pipeline.rules_learning import CaptureResult
-from codebench_pipeline.rules_patterns import PatternCapture, PatternQuery
-from codebench_pipeline.rules_registration_config import HistoricalRegisteredRules, RulesRuntime, SplitPin
+from codebench_pipeline.rules_patterns import PatternCapture
+from codebench_pipeline.rules_registration_config import (
+    HistoricalRegisteredRules,
+    RegisteredRules,
+    RulesRuntime,
+    SplitPin,
+)
+from codebench_pipeline.rules_sampling import RulesSample
 from codebench_pipeline.rules_settings import (
-    RULES_REGISTRATION,
+    CAPTURE_PARTITIONS,
+    RULES_PARTITIONS,
     AgentSettings,
     LearningPins,
     LearningPolicy,
+    RulesCaptureSettings,
+    RulesConstructionSettings,
+    RulesDedupSettings,
+    RulesEvalSettings,
+    RulesFinalizeSettings,
+    RulesFullFinalizeSettings,
+    RulesPatternSettings,
+    RulesSampleSettings,
 )
-from codebench_pipeline.storage import IntegrityError, open_directory, open_regular_file
-from codebench_pipeline.table_query import QueryModel, TablePage, TableQuery, query_table
+from codebench_pipeline.rules_similarity import AgentRun, CaptureDecision
+from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.table_query import QueryModel
 from codebench_pipeline.train_config import MergeSettings
 
+_JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
-class CaptureSettingsProjection(QueryModel):
-    """Read both merged-train and category-source capture settings."""
 
+class HistoricalCaptureSettings(QueryModel):
     model_config = ConfigDict(extra="ignore")
+
     category: Category
     runtime: RulesRuntime
-    agent: AgentSettings
     pins: LearningPins | None = None
     guide_sha256: Digest | None = None
     sources_digest: Digest | None = None
 
 
-class LearningSettingsProjection(QueryModel):
+class HistoricalLearningSettings(QueryModel):
     model_config = ConfigDict(extra="ignore")
+
+    runtime: RulesRuntime
     pins: LearningPins | None = None
     policy: LearningPolicy | None = None
     test: SplitPin | None = None
-    runtime: RulesRuntime
-    agent: AgentSettings | None = None
     category_sources_digests: dict[Category, Digest] | None = None
     train_sources: MergeSettings | None = None
     test_sources: MergeSettings | None = None
 
 
-class CaptureProjection(QueryModel):
+class HistoricalRulesCapture(QueryModel):
     model_config = ConfigDict(extra="ignore")
+
     result: CaptureResult
-
-
-class DedupProjection(RootModel[ConstructionDedup | RulesDedupArtifact]):
-    """Decode both the current construction manifest and historical judge output."""
-
-
-type RulesOutput = (
-    HistoricalRegisteredRules | CaptureSettingsProjection | LearningSettingsProjection
-    | CaptureProjection | DedupProjection | FinalizedRules | PatternCapture | Construction
-)
-
-RULES_RUN_CONTRACTS: Final[dict[tuple[str, ...], type[RulesOutput]]] = {
-    tuple(RULES_REGISTRATION.path): HistoricalRegisteredRules,
-    tuple(mapping_key("rules_capture").path): CaptureSettingsProjection,
-    tuple(mapping_key("patterns_capture").path): CaptureSettingsProjection,
-    tuple(mapping_key("rules_construction").path): CaptureSettingsProjection,
-    tuple(mapping_key("rules_dedup").path): LearningSettingsProjection,
-    tuple(mapping_key("rules_finalize").path): LearningSettingsProjection,
-    tuple(mapping_key("rules_eval").path): LearningSettingsProjection,
-    ("codebench", "rules_capture"): CaptureProjection,
-    ("codebench", "patterns_capture"): PatternCapture,
-    ("codebench", "rules_construction"): Construction,
-    ("codebench", "rules_dedup"): DedupProjection,
-    ("codebench", "rules_finalize"): FinalizedRules,
-}
-
-RULES_CAPTURE_KEYS: Final = frozenset(
-    key for key, contract in RULES_RUN_CONTRACTS.items()
-    if contract in (CaptureProjection, CaptureSettingsProjection, PatternCapture, Construction)
-)
-
-
-@dataclass(frozen=True, slots=True)
-class RulesRunBinding:
-    path: Path
-    digest: Digest
-    contract: type[RulesOutput]
-
-
-class RulesConfigurationRow(QueryModel):
-    category: Category
-    train_digest: Digest | None = None
-    train_rows: int | None = None
-    test_digest: Digest | None = None
-    test_rows: int | None = None
-    runtime_version: str
-    guide_sha256: Digest | None = None
+    category: Category | None = None
+    pins: LearningPins | None = None
     sources_digest: Digest | None = None
-    registration_digest: Digest | None = None
+    guide_sha256: Digest | None = None
     inference_digest: Digest | None = None
 
 
-class RuleFields(TypedDict):
-    rule_id: str
-    scope: str
-    category: Category
-    risk: str
-    severity: str
-    action: str
+# Retired producers have no Dagster output declaration left to inspect. For
+# changed producers, try their current declaration before these older contracts.
+LEGACY_RULES_OUTPUTS: Final[dict[tuple[str, ...], tuple[type[BaseModel], ...]]] = {
+    ("codebench", "rules_registration"): (HistoricalRegisteredRules,),
+    ("codebench", "rules_capture"): (RulesCaptureArtifact, HistoricalRulesCapture),
+    ("codebench", "rules_dedup"): (RulesDedupArtifact,),
+    tuple(mapping_key("rules_capture").path): (RulesCaptureSettings, HistoricalCaptureSettings),
+    tuple(mapping_key("rules_dedup").path): (RulesDedupSettings, HistoricalLearningSettings),
+    tuple(mapping_key("rules_finalize").path): (RulesFinalizeSettings, HistoricalLearningSettings),
+    tuple(mapping_key("rules_eval").path): (HistoricalLearningSettings,),
+}
+
+RETIRED_RULES_PARTITIONS: Final[dict[tuple[str, ...], PartitionsDefinition]] = {
+    ("codebench", "rules_registration"): RULES_PARTITIONS,
+    ("codebench", "rules_capture"): CAPTURE_PARTITIONS,
+    tuple(mapping_key("rules_capture").path): CAPTURE_PARTITIONS,
+    tuple(mapping_key("rules_dedup").path): RULES_PARTITIONS,
+}
+
+PUBLIC_RULES_OUTPUT_TYPES: Final[frozenset[type[BaseModel]]] = frozenset({
+    RegisteredRules, HistoricalRegisteredRules, PatternCapture, Construction, ConstructionDedup,
+    FinalizedRules, RulesCaptureArtifact, RulesDedupArtifact, RulesCaptureSettings, RulesPatternSettings,
+    RulesConstructionSettings, RulesDedupSettings, RulesFinalizeSettings, RulesFullFinalizeSettings, RulesEvalSettings,
+})
+HIDDEN_RULES_OUTPUT_TYPES: Final[frozenset[type[BaseModel]]] = frozenset({
+    AgentSettings, RulesSample, RulesSampleSettings,
+})
+
+# Allowlist sensitive model fields everywhere they occur, including when a
+# private model is nested in a public config. Internal settings, raw command
+# inputs and agent/provider text have no public serialization.
+_PUBLIC_FIELDS: Final[dict[type[BaseModel], frozenset[str]]] = {
+    RegisteredRules: frozenset({"registration", "digest"}),
+    HistoricalRegisteredRules: frozenset({"registration", "digest"}),
+    HistoricalRulesCapture: frozenset({
+        "result", "category", "pins", "sources_digest", "guide_sha256", "inference_digest",
+    }),
+    HistoricalCaptureSettings: frozenset({"category", "runtime", "pins", "guide_sha256", "sources_digest"}),
+    HistoricalLearningSettings: frozenset({
+        "runtime", "pins", "policy", "test", "category_sources_digests", "train_sources", "test_sources",
+    }),
+    RulesRuntime: frozenset({"version"}),
+    RulesCaptureSettings: frozenset({"category", "sources_digest", "guide_sha256", "runtime"}),
+    RulesPatternSettings: frozenset({"category", "runtime"}),
+    RulesConstructionSettings: frozenset({"category", "runtime", "guide_sha256"}),
+    RulesDedupSettings: frozenset({"policy", "train_sources", "runtime"}),
+    AgentSettings: frozenset(),
+    AgentRun: frozenset({"guide_sha256", "request_sha256", "status", "failures"}),
+    Diagnostic: frozenset({"code", "phase", "rule_id", "field", "line", "column"}),
+    NativeRule: frozenset({"id", "scope", "labels"}),
+    Fixture: frozenset({"expected", "context"}),
+    EvaluationInput: frozenset({"id", "context"}),
+    EvaluatedRow: frozenset({"input", "expected", "actual", "rule_ids", "basis", "error"}),
+    TreeRead: frozenset({"node_path", "field"}),
+    ConstructionFinish: frozenset({"status"}),
+    CaptureDecision: frozenset({
+        "batch_id", "rules", "run", "descriptor_sha256", "recovery_reason", "prior_runs",
+    }),
+    FinalizeSubmission: frozenset({"drop", "add"}),
+}
 
 
-def _rule_fields(rule: NativeRule) -> RuleFields:
-    labels = rule.labels
-    return RuleFields(
-        rule_id=rule.id, scope=rule.scope or "default", category=labels.category, risk=labels.risk,
-        severity=labels.severity, action=labels.action,
-    )
+class PublicArtifactSchema(GenerateJsonSchema):
+    def model_schema(self, schema: core_schema.ModelSchema) -> JsonSchemaValue:
+        public = _PUBLIC_FIELDS.get(schema["cls"])
+        if public is None or schema["schema"]["type"] != "model-fields":
+            return super().model_schema(schema)
+        fields = cast(core_schema.ModelFieldsSchema, schema["schema"]).copy()
+        fields["fields"] = {name: field for name, field in fields["fields"].items() if name in public}
+        result = schema.copy()
+        result["schema"] = fields
+        return super().model_schema(result)
 
 
-class RuleRow(QueryModel):
-    rule_id: str
-    scope: str = Field(
-        title="Native evaluation scope",
-        description="Bashguard evaluation mode, not the training dataset. "
-        "Simple applies to eligible simple commands; ast uses parsed shell structure. "
-        "Legacy empty scope is shown as default and behaves like simple.",
-    )
-    category: Category
-    risk: str
-    severity: str
-    action: str
+@cache
+def public_model_schema(model: type[BaseModel]) -> dict[str, JsonValue]:
+    return _JSON_OBJECT.validate_python(model.model_json_schema(schema_generator=PublicArtifactSchema))
 
 
-class PackagedRuleRow(RuleRow):
-    fixture_count: int
+def public_model_value(typed: object, serialized: JsonValue) -> JsonValue:
+    if isinstance(typed, RootModel):
+        return public_model_value(cast(RootModel[object], typed).root, serialized)
+    if isinstance(typed, BaseModel) and isinstance(serialized, dict):
+        public = _PUBLIC_FIELDS.get(type(typed))
+        fields = {
+            field.serialization_alias or name: name
+            for name, field in type(typed).model_fields.items()
+        }
+        return {
+            alias: public_model_value(getattr(typed, fields[alias]), value) if alias in fields else value
+            for alias, value in serialized.items()
+            if public is None or fields.get(alias) in public
+        }
+    if isinstance(typed, (list, tuple)) and isinstance(serialized, list):
+        items = cast(Sequence[object], typed)
+        return [public_model_value(item, value) for item, value in zip(items, serialized, strict=True)]
+    if isinstance(typed, dict) and isinstance(serialized, dict):
+        typed_items = {str(key): item for key, item in cast(dict[object, object], typed).items()}
+        return {key: public_model_value(typed_items.get(key), value) for key, value in serialized.items()}
+    return serialized
 
 
-class DedupRuleRow(QueryModel):
-    rule_id: str
-    package_digest: Digest
-    equivalent_candidates: int
-
-
-class CapturedRuleRow(PackagedRuleRow):
-    batch_id: str
-    bundle_sha256: Digest
-    train_digest: Digest
-    runtime_version: str
-    train_rows: int
-    train_matches: int
-    matching_fixture: str | None = None
-    near_miss_fixture: str | None = None
-
-
-class FinalizedRuleRow(RuleRow):
-    bundle_sha256: Digest
-
-
-class PatternRow(QueryModel):
-    pattern: str = Field(description="The persisted WHEN condition checked against train.")
-    query: PatternQuery = Field(title="Structured query")
-    category: Category
-    risk: str
-    severity: str
-    action: str
-    status: str
-    support: int
-    counterexamples: int
-    unknown: int
-    scanned: int
-
-
-class ConstructionRow(QueryModel):
-    requirement_id: str
-    category: Category
-    risk: str
-    severity: str
-    action: str
-    status: str
-    support: int
-    counterexamples: int
-    unknown: int
-    scanned: int
-    candidate_rules: int
-    outcome: str
-    diagnostics: tuple[str, ...]
-
-
-def _fixture_text(fixture: PreviewRow) -> str:
-    result = fixture.result
-    if result is None:
-        return fixture.id
-    lines = [f"{fixture.id}: {result.status.replace('_', ' ')}"]
-    lines.extend(f"{read.node_path}.{read.field} = {read.value}" for read in result.reads)
-    lines.extend(
-        f"CEL {clause.line}:{clause.column}: {clause.result}"
-        + (f" at {clause.path}" if clause.path else "")
-        for clause in result.clauses
-    )
-    if result.reads_truncated:
-        lines.append("More field reads were omitted.")
-    return "\n".join(lines)
-
-
-def read_rules_table(
-    binding: RulesRunBinding, snapshot: Digest | None, query: TableQuery
-) -> tuple[TablePage, ArtifactSchema]:
-    """Verify the private run output and paginate only its public projection."""
-    if snapshot is not None and snapshot != binding.digest:
-        raise HumanReviewError("stale", "The artifact changed; refresh before continuing")
-    try:
-        with (
-            open_directory(binding.path.parent) as directory,
-            open_regular_file(directory, binding.path.name) as stream,
-        ):
-            payload = stream.read()
-        if sha256(payload) != binding.digest:
-            raise IntegrityError("Rules output differs from its materialization")
-        value = binding.contract.model_validate_json(payload, strict=True)
-    except (OSError, IntegrityError, ValidationError):
-        raise DatasetViewError("not_materialized", "This rules output cannot be verified") from None
-    row_type, rows = _projection(value)
-    frame = pd.DataFrame(
-        [row.model_dump(mode="json") for row in rows], columns=list(row_type.model_fields), dtype=object
-    )
-    schema = TypeAdapter(dict[str, JsonValue]).validate_python(row_type.model_json_schema())
-    return query_table(frame, query), ArtifactSchema(source="declared", schema=schema)
-
-
-def _projection(value: RulesOutput) -> tuple[type[QueryModel], Iterable[QueryModel]]:
-    match value:
-        case HistoricalRegisteredRules(registration=settings, digest=digest):
-            return RulesConfigurationRow, (
-                RulesConfigurationRow(
-                    category=category,
-                    train_digest=settings.train.digest if settings.train is not None else None,
-                    train_rows=settings.train.row_count if settings.train is not None else None,
-                    test_digest=settings.test.digest if settings.test is not None else None,
-                    test_rows=settings.test.row_count if settings.test is not None else None,
-                    runtime_version=settings.runtime.version, guide_sha256=settings.prompt_guide.sha256,
-                    registration_digest=digest,
-                )
-                for category in settings.categories
-            )
-        case CaptureSettingsProjection():
-            train = value.pins.train if value.pins is not None else None
-            guide = value.pins.guide_sha256 if value.pins is not None else value.guide_sha256
-            return RulesConfigurationRow, (RulesConfigurationRow(
-                category=value.category, runtime_version=value.runtime.version, guide_sha256=guide,
-                sources_digest=value.sources_digest, inference_digest=value.agent.inference_digest,
-                train_digest=train.digest if train is not None else None,
-                train_rows=train.row_count if train is not None else None,
-            ),)
-        case LearningSettingsProjection():
-            if (policy := value.policy or value.pins) is None:
-                raise DatasetViewError("not_materialized", "Rules settings have no learning policy")
-            train = value.pins.train if value.pins else None
-            manifest = value.train_sources or value.test_sources
-            sources = manifest.category_digests if manifest else value.category_sources_digests
-            return RulesConfigurationRow, (
-                RulesConfigurationRow(
-                    category=category, train_digest=train.digest if train else None,
-                    train_rows=train.row_count if train else None,
-                    test_digest=value.test.digest if value.test else None,
-                    test_rows=value.test.row_count if value.test else None,
-                    runtime_version=value.runtime.version, guide_sha256=policy.guide_sha256,
-                    sources_digest=sources.get(category) if sources else None,
-                    inference_digest=value.agent.inference_digest if value.agent else None,
-                )
-                for category in policy.categories
-            )
-        case CaptureProjection(result=result):
-            return CapturedRuleRow, (
-                CapturedRuleRow(
-                    **_rule_fields(entry.package.rule),
-                    batch_id=batch.batch_id, fixture_count=len(entry.package.tests),
-                    bundle_sha256=entry.singleton.bundle_sha256, train_digest=entry.singleton.corpus_digest,
-                    runtime_version=entry.singleton.runtime_version, train_rows=len(entry.singleton.rows),
-                    train_matches=sum(bool(row.rule_ids) for row in entry.singleton.rows),
-                    matching_fixture=_fixture_text(entry.review[0]) if len(entry.review) == 2 else None,
-                    near_miss_fixture=_fixture_text(entry.review[1]) if len(entry.review) == 2 else None,
-                )
-                for batch in result.batches
-                for entry in batch.rules
-            )
-        case PatternCapture(requirements=requirements):
-            return PatternRow, (
-                PatternRow(
-                    pattern=req.condition, query=req.query, **req.decision.model_dump(), status=req.receipt.status,
-                    support=len(req.receipt.positive_ids), counterexamples=len(req.receipt.counterexample_ids),
-                    unknown=len(req.receipt.unknown_ids), scanned=req.receipt.rows_scanned,
-                )
-                for req in requirements
-            )
-        case Construction(capture=capture, decisions=decisions):
-            by_id = {req.id: req for req in capture.requirements}
-            return ConstructionRow, (
-                ConstructionRow(
-                    requirement_id=req.id, **req.decision.model_dump(), status=req.receipt.status,
-                    support=len(req.receipt.positive_ids), counterexamples=len(req.receipt.counterexample_ids),
-                    unknown=len(req.receipt.unknown_ids), scanned=req.receipt.rows_scanned,
-                    candidate_rules=len(decision.candidates),
-                    outcome=decision.finish.status if decision.finish is not None else decision.run.status,
-                    diagnostics=tuple(sorted({failure.diagnostic.code for failure in decision.run.failures})),
-                )
-                for decision in decisions if (req := by_id.get(decision.requirement_id)) is not None
-            )
-        case DedupProjection(root=dedup):
-            if isinstance(dedup, RulesDedupArtifact):
-                return PackagedRuleRow, (
-                    PackagedRuleRow(**_rule_fields(package.rule), fixture_count=len(package.tests))
-                    for package in dedup.result.packages
-                )
-            counts: dict[str, int] = {}
-            for digest in dedup.signatures.values():
-                counts[digest] = counts.get(digest, 0) + 1
-            return DedupRuleRow, (
-                DedupRuleRow(rule_id=rule_id, package_digest=digest, equivalent_candidates=counts[digest])
-                for rule_id, digest in dedup.signatures.items()
-            )
-        case FinalizedRules(bundle=bundle, bundle_sha256=digest):
-            return FinalizedRuleRow, (
-                FinalizedRuleRow(**_rule_fields(rule), bundle_sha256=digest) for rule in bundle.rules
-            )
-        case _:
-            assert_never(value)
+def decode_rules_output(payload: bytes, contracts: tuple[type[BaseModel], ...]) -> BaseModel:
+    """Never fall back to raw JSON for a private run output."""
+    for contract in contracts:
+        try:
+            return contract.model_validate_json(payload, strict=True)
+        except (ValidationError, IntegrityError):
+            continue
+    raise DatasetViewError("not_materialized", "This rules output cannot be verified")

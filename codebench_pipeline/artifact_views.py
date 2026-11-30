@@ -2,13 +2,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Protocol, assert_never
 
+import pandera.pandas as pa
 from dagster import Definitions
-from pydantic import Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from codebench_pipeline.artifact_schemas import (
     ArtifactSchema,
-    declared_artifact_schemas,
-    rules_artifact_schema,
+    artifact_outputs,
+    declared_artifact_schema,
+    json_artifact_schema,
     table_artifact_schema,
 )
 from codebench_pipeline.config_artifact_preview import read_config_preview
@@ -17,7 +19,6 @@ from codebench_pipeline.dataframe_io import AssetReference, read_frame
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import ObjectStore, StorageConfig, sha256
-from codebench_pipeline.rules_artifact_reader import RulesRunBinding, read_rules_table
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.table_query import QueryModel, TablePage, TableQuery, TableQueryError, query_table
 
@@ -63,6 +64,7 @@ class ArtifactBinding:
     storage: StorageConfig
     reference: AssetReference
     publication_state: PublicationState | None = None
+    model: type[BaseModel] | type[pa.DataFrameModel] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,12 +72,20 @@ class RunConfigBinding:
     path: Path
     publication_state: PublicationState | None = None
     use_declared_schema: bool = False
+    digest: Digest | None = None
+    private: bool = False
+    contracts: tuple[type[BaseModel], ...] = ()
 
 
 class ArtifactCatalog(Protocol):
     def partitions(self, key: ArtifactKey) -> ArtifactPartitions: ...
 
-    def resolve(self, target: ArtifactTarget) -> ArtifactBinding | RunConfigBinding | RulesRunBinding: ...
+    def resolve(self, target: ArtifactTarget) -> ArtifactBinding | RunConfigBinding: ...
+
+
+def _validate_json_query(query: TableQuery) -> None:
+    if query.search or query.filters or query.sort or query.offset:
+        raise TableQueryError("query", "JSON artifacts are not queryable tables")
 
 
 class ArtifactDataService:
@@ -83,30 +93,26 @@ class ArtifactDataService:
 
     def __init__(self, catalog: ArtifactCatalog, definitions: Definitions | None = None) -> None:
         self.catalog = catalog
-        self.schemas = declared_artifact_schemas(definitions) if definitions is not None else {}
+        self.outputs = artifact_outputs(definitions) if definitions is not None else {}
 
     def partitions(self, key: ArtifactKey) -> ArtifactPartitions:
         return self.catalog.partitions(key)
 
     def query(self, request: ArtifactQuery) -> ArtifactTable | ArtifactJSON:
         binding = self.catalog.resolve(request)
-        if isinstance(binding, RulesRunBinding):
-            page, schema = read_rules_table(binding, request.snapshot_id, request.query)
-            return ArtifactTable(
-                asset_key=request.asset_key,
-                partition_key=request.partition_key,
-                snapshot_id=binding.digest,
-                page=page,
-                data_schema=schema,
-            )
-        if not isinstance(binding, ArtifactBinding):
-            query = request.query
-            if query.search or query.filters or query.sort or query.offset:
-                raise TableQueryError("query", "JSON artifacts are not queryable tables")
+        output = self.outputs.get(request.asset_key)
+        model = output.model if output is not None else None
+        if isinstance(binding, RunConfigBinding):
+            _validate_json_query(request.query)
+            contracts = binding.contracts
+            if binding.use_declared_schema and not binding.private and model is not None and issubclass(model, BaseModel):
+                contracts = (model,)
             preview = read_config_preview(
                 binding.path,
                 request.snapshot_id,
-                self.schemas.get(request.asset_key) if binding.use_declared_schema else None,
+                contracts=contracts,
+                digest=binding.digest,
+                private=binding.private,
             )
             return ArtifactJSON(
                 asset_key=request.asset_key,
@@ -127,6 +133,8 @@ class ArtifactDataService:
             raise DatasetViewError("not_materialized", "The bound artifact bytes are missing") from error
         if sha256(payload) != binding.reference.digest:
             raise IntegrityError("Artifact reference content mismatch")
+        model = model or binding.model
+        schema = declared_artifact_schema(model) if model is not None else None
         match binding.reference.format:
             case "parquet":
                 value = read_frame(payload)
@@ -135,22 +143,18 @@ class ArtifactDataService:
                     partition_key=request.partition_key,
                     snapshot_id=binding.reference.digest,
                     page=query_table(value, request.query),
-                    data_schema=table_artifact_schema(
-                        payload, tuple(value.columns), self.schemas.get(request.asset_key)
-                    ),
+                    data_schema=table_artifact_schema(payload, tuple(value.columns), schema),
                     publication_state=binding.publication_state,
                 )
             case "rules":
-                query = request.query
-                if query.search or query.filters or query.sort or query.offset:
-                    raise TableQueryError("query", "JSON artifacts are not queryable tables")
+                _validate_json_query(request.query)
                 value = TypeAdapter(JsonValue).validate_json(payload)
                 return ArtifactJSON(
                     asset_key=request.asset_key,
                     partition_key=request.partition_key,
                     snapshot_id=binding.reference.digest,
                     value=value,
-                    data_schema=rules_artifact_schema(value, self.schemas.get(request.asset_key)),
+                    data_schema=json_artifact_schema(value, schema),
                     publication_state=binding.publication_state,
                 )
             case _:

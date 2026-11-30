@@ -2,18 +2,19 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pandas as pd
-from dagster import AssetKey, AssetsDefinition, DagsterInstance, asset, materialize
+from dagster import AssetKey, AssetsDefinition, DagsterInstance, Definitions, asset, materialize
 from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
 from pydantic import BaseModel, JsonValue
 from starlette.testclient import TestClient
 
-from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactPartitions, ArtifactTable
-from codebench_pipeline.config_assets import PRIVATE_RULES_RUN_ARTIFACTS, ConfigRunIOManager, mapping_key
+from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactJSON, ArtifactPartitions, ArtifactTable
+from codebench_pipeline.config_assets import ConfigRunIOManager, mapping_key, mapping_type
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
 from codebench_pipeline.dataset_registry import StoredObjectLocation
 from codebench_pipeline.dataset_storage_io import dataset_storage_io
+from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.object_store import StorageConfig, sha256
 from codebench_pipeline.rules_artifacts import FinalizedRules, RulesCaptureArtifact, RulesDedupArtifact
@@ -81,6 +82,7 @@ def _private_asset(item: _Example) -> AssetsDefinition:
         key=AssetKey(item.key),
         partitions_def=RULES_PARTITIONS if item.partition == "codebench" else CAPTURE_PARTITIONS,
         io_manager_key="config_run_io_manager",
+        dagster_type=mapping_type(type(item.output)),
     )
     def synthetic_private_output() -> BaseModel:
         return item.output
@@ -150,9 +152,9 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         seeds=pins.train, selection=policy.sample, parser_version=runtime.version, guide_sha256=pins.guide_sha256,
         inference_digest=agent.inference_digest, sources=(), runs=(run,),
         requirements=(Requirement(
-            id="cat-3.req-" + "a" * 20, condition="WHEN the command starts with pwd", query=PatternQuery(prefix=("pwd",)),
+            id="cat-3.req-" + "a" * 20, condition="WHEN a", query=PatternQuery(prefix=("pwd",)),
             decision=labels, witnesses=(), receipt=SearchReceipt(
-                train_digest=pins.train.digest, rows_scanned=17, positive_ids=(_PRIVATE + "_ROW",),
+                train_digest=pins.train.digest, rows_scanned=17, positive_ids=(f"train:{pins.train.digest}:0",),
                 counterexample_ids=(), unknown_ids=(),
             ),
         ),),
@@ -243,28 +245,29 @@ def _partitions(client: TestClient, key: tuple[str, str]) -> tuple[str | None, .
     return ArtifactPartitions.model_validate_json(response.content).partitions
 
 
-def _query(client: TestClient, target: tuple[tuple[str, str], str], **query: JsonValue) -> ArtifactTable:
+def _query(client: TestClient, target: tuple[tuple[str, str], str]) -> ArtifactJSON | ArtifactTable:
     key, partition = target
     assert partition in _partitions(client, key)
     response = client.post("/artifacts/data", headers=_HEADERS, json={
-        "asset_key": key, "partition_key": partition, "query": query,
+        "asset_key": key, "partition_key": partition,
     })
     assert response.status_code == 200
     assert _PRIVATE not in response.text
     assert "synthetic-private.invalid" not in response.text
-    result = ArtifactTable.model_validate_json(response.content)
-    if key in PRIVATE_RULES_RUN_ARTIFACTS:
-        assert result.data_schema.source == "declared"
-        schema = result.data_schema.schema_
-        Draft202012Validator.check_schema(schema)
-        properties = schema["properties"]
-        assert isinstance(properties, dict)
-        assert set(result.page.columns) == set(properties)
-        validator = _VALIDATOR(schema)
-        for row in result.page.rows:
-            assert validator.is_valid(row.values), (key, row.values)
-        assert not validator.is_valid("{}")
+    if response.json()["kind"] == "table":
+        return ArtifactTable.model_validate_json(response.content)
+    result = ArtifactJSON.model_validate_json(response.content)
+    assert result.data_schema.source == "declared"
+    schema = result.data_schema.schema_
+    Draft202012Validator.check_schema(schema)
+    assert _VALIDATOR(schema).is_valid(result.value), key
     return result
+
+
+def _object(client: TestClient, key: tuple[str, str], partition: str) -> dict[str, JsonValue]:
+    data = _query(client, (key, partition))
+    assert isinstance(data, ArtifactJSON) and isinstance(data.value, dict)
+    return data.value
 
 
 def test_rules_artifact_reader(tmp_path: Path) -> None:
@@ -287,6 +290,9 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             [_private_asset(registration)], instance=instance, resources=resources, partition_key="codebench",
         ).success
         examples = _examples(settings)
+        pattern_example = next(item for item in examples if item.key == ("codebench", "patterns_capture"))
+        alias_key = ("examples", "aliased_pattern_capture")
+        alias = _private_asset(pattern_example._replace(key=alias_key))
         for partition in ("codebench", "CAT-3", "CAT-4"):
             assert materialize(
                 [_private_asset(item) for item in examples if item.partition == partition],
@@ -294,24 +300,13 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             ).success
         _materialize_parquet(tmp_path, instance)
 
-        service = ArtifactDataService(DatasetArtifactCatalog(tmp_path, instance))
+        assert materialize([alias], instance=instance, resources=resources, partition_key="CAT-3").success
+        definitions = Definitions.merge(build_definitions(tmp_path), Definitions(assets=[alias]))
+        service = ArtifactDataService(DatasetArtifactCatalog(tmp_path, instance, definitions), definitions)
         with TestClient(make_dataset_api(None, None, 3000, artifacts=service), base_url=_ORIGIN) as client:
-            registered = _query(client, (("codebench", "rules_registration"), "codebench"), search="CAT-4")
-            assert registered.page.total_rows == 2
-            assert [(row.values["category"], row.values["train_rows"]) for row in registered.page.rows] == [
-                ("CAT-4", 17),
-            ]
-            assert registered.page.rows[0].values["test_rows"] is None
+            registered = _object(client, ("codebench", "rules_registration"), "codebench")
+            assert registered["registration"]["categories"] == ["CAT-3", "CAT-4"]
             cells = (
-                (("datasets", "map_rules_capture_config"), "CAT-3", "category", "CAT-3"),
-                (("datasets", "map_rules_capture_config"), "CAT-4", "train_rows", 17),
-                (("datasets", "map_rules_dedup_config"), "codebench", "sources_digest", sha256(b"CAT-3")),
-                (("datasets", "map_rules_finalize_config"), "codebench", "guide_sha256", sha256(guide)),
-                (("datasets", "map_rules_eval_config"), "codebench", "sources_digest", sha256(b"CAT-3")),
-                (("codebench", "rules_capture"), "CAT-3", "batch_id", "cat-3.capture-0001"),
-                (("codebench", "patterns_capture"), "CAT-3", "scanned", 17),
-                (("codebench", "rules_construction"), "CAT-3", "outcome", "runtime_gap"),
-                (("datasets", "map_patterns_capture_config"), "CAT-3", "category", "CAT-3"),
                 (("datasets", "map_rules_construction_config"), "CAT-3", "guide_sha256", sha256(guide)),
                 (("codebench", "rules_dedup"), "codebench", "rule_id", _RULE),
                 (("codebench", "rules_finalize"), "codebench", "bundle_sha256", _BUNDLE_SHA),
@@ -325,34 +320,36 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                     mapping_key(sample_scope("train")), mapping_key(sample_scope("test")),
                 )
             }
-            assert {key for key, *_ in cells if key in PRIVATE_RULES_RUN_ARTIFACTS} | internal | {
-                registered.asset_key
-            } == PRIVATE_RULES_RUN_ARTIFACTS
             for key in internal:
                 assert instance.get_latest_materialization_event(AssetKey(key)) is not None
                 assert not _partitions(client, key)
                 assert client.post("/artifacts/data", headers=_HEADERS, json={
                     "asset_key": key, "partition_key": "codebench",
                 }).status_code == 404
-            for key, partition, column, expected in cells:
+            for key, partition, column, expected in cells[-2:]:
                 result = _query(client, (key, partition))
+                assert isinstance(result, ArtifactTable)
                 assert result.page.rows[0].values[column] == expected
-            patterns = _query(client, (("codebench", "patterns_capture"), "CAT-3"), search="starts with pwd")
-            assert patterns.page.total_rows == 1
-            assert patterns.page.columns[:2] == ("pattern", "query")
-            assert "requirement_id" not in patterns.page.columns
-            pattern = patterns.page.rows[0].values
-            assert pattern["pattern"] == "WHEN the command starts with pwd"
+            for example in examples:
+                if example.key not in internal:
+                    _object(client, example.key, example.partition)
+            patterns = _query(client, (pattern_example.key, "CAT-3"))
+            renamed = _query(client, (alias_key, "CAT-3"))
+            assert isinstance(patterns, ArtifactJSON) and isinstance(renamed, ArtifactJSON)
+            assert renamed.data_schema == patterns.data_schema and renamed.value == patterns.value
+            (pattern,) = patterns.value["requirements"]
+            assert pattern["condition"] == "WHEN a"
             assert pattern["query"] == PatternQuery(prefix=("pwd",)).model_dump(mode="json")
+            assert pattern["id"] == "cat-3.req-" + "a" * 20
+            assert pattern["receipt"]["positive_ids"] == [f"train:{'b' * 64}:0"]
+            assert '"format":"codebench-train-row"' in patterns.data_schema.model_dump_json()
             capture = ("codebench", "rules_capture")
             assert _partitions(client, capture) == ("CAT-3", "CAT-4")
-            captured = _query(client, (capture, "CAT-3"))
-            finalized = _query(client, (("codebench", "rules_finalize"), "codebench"))
-            assert captured.page.total_rows == 2 and "when" not in captured.page.columns
-            assert finalized.page.total_rows == 3 and "when" not in finalized.page.columns
-            empty = _query(client, (capture, "CAT-4"))
-            assert empty.page.total_rows == 0 and not empty.page.rows
-            assert "rule_id" in empty.page.columns
+            captured = _object(client, capture, "CAT-3")["result"]["batches"][0]["rules"]
+            assert len(captured) == 2 and all("when" not in item["package"]["rule"] for item in captured)
+            finalized = _object(client, ("codebench", "rules_finalize"), "codebench")["bundle"]["rules"]
+            assert len(finalized) == 3 and all("when" not in rule for rule in finalized)
+            assert _object(client, capture, "CAT-4")["result"]["batches"][0]["rules"] == []
             instance.delete_dynamic_partition("codebench_train_categories", "CAT-4")
             assert _partitions(client, capture) == ("CAT-3",)
             assert client.post("/artifacts/data", headers=_HEADERS, json={
@@ -371,5 +368,5 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 [_private_asset(_Example(holdout_config, "codebench", legacy_eval))],
                 instance=instance, resources=resources, partition_key="codebench",
             ).success
-            historical = _query(client, (holdout_config, "codebench"))
-            assert [row.values["test_rows"] for row in historical.page.rows] == [5, 5]
+            historical = _object(client, holdout_config, "codebench")
+            assert historical["test"]["row_count"] == 5

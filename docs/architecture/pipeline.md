@@ -99,7 +99,7 @@ and evaluation subgroups.
 | Stage | Data available | Decision |
 | --- | --- | --- |
 | `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize private, stratified discovery seeds and a fixed holdout. |
-| `patterns_capture` | Category seeds, plus the complete pinned `train/merged_rows` across categories | Look for multiple distinct conditions in each batch, prioritizing leads that add uncovered reviewed rows. Search parsed invocation words and structure over every train row and retain successful `WHEN` requirements with the exact reviewed `allow`, `ask`, or `deny` tuple. Persist separate support, contradictions, and unknowns. No CEL or BashGuard field names enter this agent's prompt or tools. |
+| `patterns_capture` | Category seeds, plus the complete pinned `train/merged_rows` across categories | Discover leads with read-only train grep and row lookup. Check typed command facts against all train rows and explicitly submit supported specifications with the exact reviewed `allow`, `ask`, or `deny` tuple. The same facts drive verification and the rendered `WHEN …, Bashguard SHALL …` statement. No CEL or BashGuard field names enter this agent's prompt or tools. |
 | `rules_construction` | Persisted requirements, authorized sources, and a few masked witnesses | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, and retain exact checked drafts. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
 | `rules_dedup` | Selected construction partitions | Group exact effective packages, including their fixtures and provenance, ignoring only the generated rule ID. Keep every candidate linked to its original requirement. |
 | `rules_finalize` | Selected constructions, their capture lineage, deduplication manifest, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every effective package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Freeze one passing representative of each exact package. |
@@ -132,12 +132,14 @@ worker: `rules-sample-train`, `patterns-capture --category CAT-N`,
 `rules-construct --category CAT-N`, `rules-finalize`, `rules-sample-test`, then
 `rules-eval`. Pattern capture and construction can be rerun independently per
 category. `rules-finalize` runs deduplication and finalization in the same job.
-Historical capture and deduplication artifacts retain their data readers.
-The `patterns_capture` Data tab shows each persisted `WHEN` condition,
-its structured query, reviewed decision, and search counts. Construction
-loads its category's capture as an asset input. Finalization also loads the
-capture partitions as an asset input and rejects constructions made from a
-different capture.
+The Data tab renders the producer's output contract. It shows structured
+objects and paginated record collections, with the storage schema as a fallback
+for older data. The pattern capture contains the specification, its reviewed
+decision, and separate row references for support, contradictions, and unknowns.
+Each reference opens the original row in the pinned train snapshot. A parse
+unknown does not count as a negative result. Construction loads its category's
+capture as an asset input. Finalization also loads the capture partitions and
+rejects constructions made from a different capture.
 
 For packaged QA before rollout, run an affected scenario with
 `scripts/stack.py e2e <pytest-node> --image codebench/app:<git-sha>`. The harness

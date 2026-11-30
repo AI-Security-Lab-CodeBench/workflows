@@ -1,14 +1,21 @@
+import json
 import socket
-from typing import Final, TypedDict
+from collections.abc import Iterator
+from itertools import chain, islice
+from typing import Final
 
 import httpx2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from codebench_pipeline.trace_projection import Span
+from codebench_pipeline.trace_projection import Projection
 
 _EXPERIMENT: Final = "CodeBench"
 _EXPERIMENTS: Final = "api/2.0/mlflow/experiments"
 _MAX_ACK_BYTES: Final = 4 * 1024 * 1024
+_BATCH_BYTES: Final = 4 * 1024 * 1024
+_BATCH_SPANS: Final = 256
+_OTLP_PREFIX: Final = b'{"resourceSpans":[{"scopeSpans":[{"scope":{"name":"codebench.dagster"},"spans":['
+_OTLP_SUFFIX: Final = b"]}]}]}"
 
 
 class TraceDeliveryError(RuntimeError):
@@ -40,23 +47,6 @@ class _Acknowledgment(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     partialSuccess: _Partial = Field(default_factory=_Partial)
-
-
-class _Scope(TypedDict):
-    name: str
-
-
-class _ScopeSpans(TypedDict):
-    scope: _Scope
-    spans: list[Span]
-
-
-class _ResourceSpans(TypedDict):
-    scopeSpans: list[_ScopeSpans]
-
-
-class _OtlpRequest(TypedDict):
-    resourceSpans: list[_ResourceSpans]
 
 
 def mlflow_client(uri: str) -> httpx2.Client:
@@ -103,12 +93,49 @@ def experiment_id(client: httpx2.Client) -> str:
     raise TraceDeliveryError(f"experiment creation returned HTTP {response.status_code}")
 
 
-def export_trace(client: httpx2.Client, experiment: str, spans: list[Span]) -> None:
-    payload: _OtlpRequest = {
-        "resourceSpans": [{"scopeSpans": [{"scope": {"name": "codebench.dagster"}, "spans": spans}]}]
-    }
+def export_trace(
+    client: httpx2.Client, experiment: str, projection: Projection, *, after_span_id: str | None,
+) -> Iterator[str | None]:
+    """Yield the acknowledged span position, then None when the run is complete."""
+    if not projection.spans:
+        return
+    root = projection.spans[0]
+    start = 1
+    if after_span_id is not None:
+        start = next(
+            (index + 1 for index, span in enumerate(projection.spans) if span["spanId"] == after_span_id),
+            1,
+        )
+    batch: list[bytes] = []
+    envelope_size = len(_OTLP_PREFIX) + len(_OTLP_SUFFIX)
+    size = envelope_size
+    last = ""
+    # MLflow upserts spans by ID. Send the root in the last batch so the trace
+    # becomes terminal only when the last of its descendants arrive.
+    for span in chain(islice(projection.spans, start, None), (root,)):
+        encoded = json.dumps(projection.with_payloads(span), separators=(",", ":"), ensure_ascii=False).encode()
+        if batch and (size + 1 + len(encoded) > _BATCH_BYTES or len(batch) == _BATCH_SPANS):
+            _export_batch(client, experiment, batch)
+            yield last
+            batch.clear()
+            size = envelope_size
+        if span is root:
+            batch.insert(0, encoded)
+        else:
+            batch.append(encoded)
+        size += len(encoded)
+        if len(batch) > 1:
+            size += 1  # Separator between encoded spans.
+        last = span["spanId"]
+    _export_batch(client, experiment, batch)
+    yield None
+
+
+def _export_batch(client: httpx2.Client, experiment: str, spans: list[bytes]) -> None:
     with client.stream(
-        "POST", "v1/traces", json=payload, headers={"X-MLflow-Experiment-Id": experiment}
+        "POST", "v1/traces",
+        content=_OTLP_PREFIX + b",".join(spans) + _OTLP_SUFFIX,
+        headers={"Content-Type": "application/json", "X-MLflow-Experiment-Id": experiment},
     ) as response:
         if response.status_code != 200:
             raise TraceDeliveryError(f"OTLP ingestion returned HTTP {response.status_code}")
