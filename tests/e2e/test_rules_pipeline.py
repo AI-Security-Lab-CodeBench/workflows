@@ -31,6 +31,7 @@ from codebench_pipeline.rules_sample_assets import sample_key
 from codebench_pipeline.rules_sampling import RulesSample
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.trace_graph_record import GRAPH_PREFIX, parse_graph
 from codebench_pipeline.train_assets import register_dataset_partitions
 from codebench_pipeline.train_config import TrainConfig, TrainSource
 
@@ -198,32 +199,35 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             return "verify_train", {**broad, "condition": "WHEN a"}
         if step == 1:
             assert prior[0]["diagnostic"]["code"] == "tool_input"
-            return "verify_train", broad
+            return "grep_train", {"text": "printf", "limit": 1}
         if step == 2:
-            result = prior[1]["evidence"]
+            page = prior[1]["evidence"]
+            assert page["scanned"] == len(_TRAIN) and page["total"] == 2 and page["next_offset"] == 1
+            return "grep_train", {"text": "printf", "offset": 1, "limit": 1}
+        if step == 3:
+            page = prior[2]["evidence"]
+            row_id = page["rows"][0]["id"]
+            assert page["next_offset"] is None and row_id != prior[1]["evidence"]["rows"][0]["id"]
+            return "lookup_train_row", {"row_ids": [row_id]}
+        if step == 4:
+            assert prior[3]["evidence"]["rows"] == prior[2]["evidence"]["rows"]
+            return "verify_train", spec("deny", prefix=["echo", "-n", "example.invalid"])
+        if step == 5:
+            assert prior[4]["diagnostic"]["code"] == "example_operand"
+            return "verify_train", broad
+        if step == 6:
+            result = prior[5]["evidence"]
             assert result["status"] == "conflicting_labels" and result["scanned"] == len(_TRAIN)
             assert result["counterexample_count"] == result["unknown_count"] == 1
             return "verify_train", echo
-        if step == 3:
-            assert prior[2]["evidence"]["positive_count"] == 2
-            return "submit_requirement", {"requirement_id": prior[2]["evidence"]["requirement_id"]}
-        if step == 4:
-            return "grep_train", {"text": "printf", "limit": 1}
-        if step == 5:
-            page = prior[4]["evidence"]
-            assert page["scanned"] == len(_TRAIN) and page["total"] == 2 and page["next_offset"] == 1
-            return "grep_train", {"text": "printf", "offset": 1, "limit": 1}
-        if step == 6:
-            page = prior[5]["evidence"]
-            row_id = page["rows"][0]["id"]
-            assert page["next_offset"] is None and row_id != prior[4]["evidence"]["rows"][0]["id"]
-            return "lookup_train_row", {"row_ids": [row_id]}
         if step == 7:
-            assert prior[6]["evidence"]["rows"] == prior[5]["evidence"]["rows"]
-            return "verify_train", pipe
+            assert prior[6]["evidence"]["positive_count"] == 2
+            return "submit_requirement", {"requirement_id": prior[6]["evidence"]["requirement_id"]}
         if step == 8:
-            assert prior[7]["evidence"]["new_positive_count"] == 2
-            return "submit_requirement", {"requirement_id": prior[7]["evidence"]["requirement_id"]}
+            return "verify_train", pipe
+        if step == 9:
+            assert prior[8]["evidence"]["new_positive_count"] == 2
+            return "submit_requirement", {"requirement_id": prior[8]["evidence"]["requirement_id"]}
         return finish(True)
     candidates = [spec("allow", prefix=["zrok", "version"], exact=True, simple=True)] if category == "CAT-3" else [
         spec("ask", prefix=["date"], simple=True),
@@ -303,7 +307,10 @@ def _complete(request: dict, *, empty: bool) -> dict:
                     tool, arguments = "keep_draft", {"draft": 1}
                 case _:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Fixtures passed."}
-    assert tool in {entry["function"]["name"] for entry in request["tools"]}
+    offered = {entry["function"]["name"] for entry in request["tools"]}
+    assert tool in offered
+    if case.get("category") == "CAT-6" and turn == 5:
+        assert offered.isdisjoint({"grep_train", "lookup_train_row", "submit_requirement"})
     return {
         "id": f"completion-{turn}", "model": _MODEL,
         "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
@@ -536,8 +543,20 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         masked_witnesses = {}
         for category in categories:
             run("capture_patterns", category)
-            capture = config_io.materialized_scope(record(_PATTERNS, category), PatternCapture)
+            capture_record = record(_PATTERNS, category)
+            capture = config_io.materialized_scope(capture_record, PatternCapture)
             assert capture.train_digest == train.digest and capture.train_rows == len(_TRAIN)
+            submissions: set[str] = set()
+            for entry in instance.all_logs(capture_record.run_id):
+                if not entry.user_message.startswith(GRAPH_PREFIX):
+                    continue
+                graph = parse_graph(entry.user_message)
+                assert graph is not None
+                for node in graph.nodes:
+                    for call in node.calls:
+                        if call.name == "submit_requirement" and call.result is not None:
+                            submissions.update(call.result.accepted_rule_ids)
+            assert submissions == {req.id for req in capture.requirements}
             masked_witnesses.update(
                 (row.id, row.masked_command)
                 for req in capture.requirements if req.receipt.status == "verified" for row in req.witnesses
