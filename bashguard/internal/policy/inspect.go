@@ -40,7 +40,7 @@ func Inspect(source, path string) (Inspection, error) {
 	if err != nil {
 		return Inspection{}, fmt.Errorf("native parser could not inspect this command")
 	}
-	return inspectTree(logicalTree(doc), path)
+	return inspectTree(doc.Logical, path)
 }
 
 func inspectTree(tree *analyze.LogicalTree, path string) (Inspection, error) {

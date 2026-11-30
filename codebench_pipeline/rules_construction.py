@@ -43,22 +43,21 @@ CONSTRUCTION_PROMPT: Final = (
     "Do not split an already covered form or vary a predicate only to increase the count. "
     "Witness feedback is from masked examples, not full-train proof. Finish once the distinct supported forms "
     "are covered, or explain what remains unsupported. Do not try to work around the runtime guards.\n"
-    "Example type repair: tree.TopLevelPipelines.exists(p, p.Direct) is invalid: p is a LogicalNode. "
-    "For a direct two-call top-level pipeline use pipeline.Direct; for logical node structure select fields "
-    "such as p.Stages or p.LastStage. These are different receivers. "
-    "A direct pipeline requires exactly one statement. An existential check on tree.TopLevelPipelines can match "
-    "even when an unrelated statement runs first or last. For the documented HTTP-body-to-shell condition use "
-    "pipeline.Direct && pipeline.Left.HttpResponseBodyStdout && pipeline.Right.ShellSourceStdin. "
-    "The workbench checks unrelated preceding and following statements for every positive and applies the native "
-    "pipeline guard to the retained predicate. "
+    "Use the same tree for local and nested facts. Follow named edges when ownership matters. "
+    "Use tree.walk(12, true) to find represented nodes inside shell scopes, or false to stop at scope boundaries. "
+    "On Pipeline nodes, Links[i].From and Links[i].To select adjacent stages, not arbitrary descendants. "
+    "For one direct two-call pipeline as the entire script use has(tree.DirectPipeline). "
+    "p.Direct is local to p; it does not exclude unrelated statements. For the documented HTTP-body-to-shell "
+    "condition use has(tree.DirectPipeline) && tree.DirectPipeline.Links[0].HttpBodyToShell. "
+    "The workbench checks unrelated preceding and following statements for every positive and applies the tree "
+    "guard to the retained predicate. "
     "Example vocabulary failure: argv == ['docker','compose','up','-d'] parses as CEL but an unsupported "
     "public token remains unsupported even if -d alone is public. Do not substitute raw source or argv regex. "
     "Example simple allow: argv == ['pwd','-P'] with positive `pwd -P` and near miss `pwd -L`. For a supported "
     "filename operand use a size and selector check and leave the filename itself out of CEL. "
     "For a simple prefix condition with no flag, test argv.size() >= 1 && argv[0] == '<public program>' "
     "with a synthetic invocation of that program and a different public program as the near miss. "
-    "The exact `zrok version` invocation (no other arguments) is also supported by this runtime; "
-    "the older coreutils list in the registered guide predates this version-display shape. "
+    "The exact `zrok version` invocation is also a supported simple allow shape. "
     "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
     "Use an observable near miss, and narrow the predicate if both forms match."
 )
@@ -210,9 +209,9 @@ class _Workbench:
                 ))
         when = draft.when
         if self.requirement.query.pipeline is not None:
-            guard = "pipeline.Direct"
+            guard = "has(tree.DirectPipeline)"
             if self.requirement.query.pipeline == "http_body_to_shell":
-                guard += " && pipeline.Left.HttpResponseBodyStdout && pipeline.Right.ShellSourceStdin"
+                guard += " && tree.DirectPipeline.Links[0].HttpBodyToShell"
             when = f"{guard} && (\n{when}\n)"
             preview = self._preview(when, rows, draft.scope)
             if any(

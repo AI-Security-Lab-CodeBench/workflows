@@ -4,6 +4,7 @@ import "mvdan.cc/sh/v3/syntax"
 
 type Document struct {
 	Tree     *syntax.File  `json:"-"`
+	Logical  *LogicalTree  `json:"-"`
 	ASTNodes []syntax.Node `json:"-"`
 	Source   string        `json:"source"`
 	Nodes    []Node        `json:"nodes"`
