@@ -248,6 +248,7 @@ class Conversation:
     closing_task: str
     acknowledgement: Callable[[tuple[str, ...]], ConfigArtifact] | None = None
     recovery: Callable[[tuple[str, ...]], TerminalRecovery] | None = None
+    first_tool: ToolName | None = None
 
     def run(
         self, agent: RuleAgent, *, graph_name: GraphName, recover_only: bool = False, batch_number: int | None = None,
@@ -289,7 +290,8 @@ class Conversation:
             offered = (
                 tuple(
                     tool for tool in self.tools
-                    if (tool.through_turn is None or turn <= tool.through_turn)
+                    if (turn != 1 or self.first_tool is None or tool.name == self.first_tool)
+                    and (tool.through_turn is None or turn <= tool.through_turn)
                     and (tool.available is None or tool.available())
                 )
                 if not closing else (tools[self.terminal],)
