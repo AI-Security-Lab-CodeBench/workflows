@@ -61,6 +61,8 @@ class RulesPolicy(ConfigArtifact):
     prompt_guide: GuidePin
     categories: tuple[Category, ...] = Field(min_length=1)
     sample: SampleSelection = DEFAULT_SAMPLE
+    pattern_temperature: float = Field(default=0.0, ge=0, le=2, allow_inf_nan=False,
+                                       exclude_if=lambda value: value == 0)
 
     @model_validator(mode="after")
     def require_distinct_categories(self) -> Self:

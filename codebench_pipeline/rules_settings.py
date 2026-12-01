@@ -128,6 +128,7 @@ class RulesDedupSettings(RulesFinalizeSettings):
 
 class RulesFullFinalizeSettings(RulesFinalizeSettings):
     inference_digest: Digest
+    pattern_inference_digest: Digest | None = None
 
 
 class RulesEvalSettings(ConfigArtifact):
@@ -162,6 +163,12 @@ def _agent(global_config: RegisteredConfig, registered: RegisteredRules) -> Agen
 
 def _output[T: ConfigArtifact](value: T) -> Output[T]:
     return Output(value, data_version=DataVersion(fingerprint(value.model_dump_json())))
+
+
+def _pattern_agent(config: RegisteredConfig, approved: RegisteredRules) -> AgentSettings:
+    agent = _agent(config, approved)
+    model = agent.model.model_copy(update={"temperature": approved.registration.pattern_temperature})
+    return agent.model_copy(update={"model": model, "guide": PATTERN_GUIDE})
 
 
 def _split_sources(config: TrainConfig | None, split: str) -> MergeSettings:
@@ -229,7 +236,7 @@ def rules_mappings() -> list[AssetsDefinition]:
                 selection=rules.sample, sources=sources, required_categories=tuple(sorted(rules.categories)),
             ),
             runtime=rules.runtime,
-            agent=_agent(global_config, approved).model_copy(update={"guide": PATTERN_GUIDE}),
+            agent=_pattern_agent(global_config, approved),
         ))
 
     @asset(
@@ -269,6 +276,7 @@ def rules_mappings() -> list[AssetsDefinition]:
             policy=LearningPolicy.project(rules), train_sources=_split_sources(global_config.train, "train"),
             runtime=rules.runtime,
             inference_digest=_agent(global_config, approved).inference_digest,
+            pattern_inference_digest=_pattern_agent(global_config, approved).inference_digest,
         ))
 
     @asset(

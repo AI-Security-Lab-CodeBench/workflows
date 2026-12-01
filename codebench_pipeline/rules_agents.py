@@ -70,11 +70,13 @@ class RuleAgent:
     api_key: str | None = field(default=None, repr=False)
     request: ModelCall = field(default=complete, repr=False)
     max_request_bytes: int = _REQUEST_LIMIT
+    pattern_capture: bool = False
 
     def __post_init__(self) -> None:
         if (
             self.model.provider != "openai_compatible"
-            or self.model.temperature != 0
+            or (self.model.temperature is None or not 0 <= self.model.temperature <= 2)
+            or (not self.pattern_capture and self.model.temperature != 0)
             or not self.backend_revision.strip()
         ):
             raise EvaluationError(Diagnostic(code="agent_profile", message="Expected the plain zero-temperature profile"))

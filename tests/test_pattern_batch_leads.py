@@ -1,10 +1,14 @@
 import json
 
+import pytest
+
 from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, NativeCall, NativeWord
 from codebench_pipeline.rules_contracts import Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
 from codebench_pipeline.rules_patterns import _batch_leads, _lead_pool, _PatternBatch, _Search
 from codebench_pipeline.rules_similarity import CaptureBatch
+from scripts.check_agent_revision import join_batches
+from scripts.pattern_trial_worker import check_proposals
 
 
 def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
@@ -59,3 +63,26 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
             feedback.evidence["requirement_id"]
         ].receipt.positive_ids)
         assert all(other.origin == "additional_train" for other in leads_for(*indices))
+        captured = {rows[i].id for i in expected}
+        independent = {"batch": 1, "witness": lead.evidence_id,
+                       "spec": {"query": lead.query.model_dump(mode="json"), "decision": ask.model_dump()}}
+        assert check_proposals(search, set(), [independent])[0]["result"] == "missed"
+        assert check_proposals(search, captured, [independent])[0]["result"] == "not_missed"
+        invalid = {**independent, "witness": rows[2].id}
+        assert check_proposals(search, set(), [invalid])[0]["result"] == "not_missed"
+
+    persisted = list(search.requirements.values())
+    data = {"capture": {
+        "runs": [{"status": "finished", "request_sha256": ["request"]} for _ in persisted],
+        "train_digest": train.digest, "train_rows": len(rows),
+        "requirements": [r.model_dump(mode="json") for r in persisted],
+    }}
+    trace = {"state": "OK", "batches": {
+        str(number): {"ids": [r.id], "calls": [{"name": "LLM: chat_completions"}],
+                      "rows": [r.witnesses[0].model_dump(mode="json")]}
+        for number, r in enumerate(persisted, 1)
+    }}
+    assert len(join_batches(data, trace)) == len(persisted)
+    trace["batches"]["1"]["calls"] = []
+    with pytest.raises(ValueError, match="Incomplete or ambiguous call evidence"):
+        join_batches(data, trace)
