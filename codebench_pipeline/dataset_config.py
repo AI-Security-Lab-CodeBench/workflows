@@ -240,7 +240,7 @@ def require_declared_annotation(annotation: AnnotationConfig) -> BatchLabelingCo
             "declared_labeling", "Declared collection requires OpenAI-compatible batch labeling"
         )
     if not batch.backend_revision.strip() or (
-        batch.inference_mode == "guarded" and not Path(batch.require_capacity().state_directory).is_absolute()
+        batch.uses_guarded_transport and not Path(batch.require_capacity().state_directory).is_absolute()
     ):
         raise PydanticCustomError(
             "declared_labeling_capacity",

@@ -507,10 +507,10 @@ def configuration_assets(home: Path, *, authoring_root: Path | None = None) -> l
             FilterConfig,
             FilterConfig.project,
         ),
-        taxonomy_mapping(
+        mixed_mapping(
             "proposed_annotations",
             ProposalRules,
-            ProposalRules.from_rules,
+            RegisteredConfig.project_proposal,
         ),
         global_mapping(
             "deduplicated_annotations",

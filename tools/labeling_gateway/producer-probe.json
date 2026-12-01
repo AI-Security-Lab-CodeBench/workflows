@@ -1,0 +1,21 @@
+{
+  "model": "gpt-6-luna",
+  "messages": [{"role": "user", "content": "For this synthetic test, submit a verdict of agree using finalize."}],
+  "max_completion_tokens": 4096,
+  "stream": false,
+  "tools": [{
+    "type": "function",
+    "function": {
+      "name": "finalize",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {"verdict": {"type": "string", "enum": ["agree"]}},
+        "required": ["verdict"],
+        "additionalProperties": false
+      }
+    }
+  }],
+  "tool_choice": {"type": "function", "function": {"name": "finalize"}},
+  "parallel_tool_calls": false
+}

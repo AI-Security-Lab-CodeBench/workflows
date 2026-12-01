@@ -77,7 +77,7 @@ type Call = Annotated[_LlmCall | _ToolCall, Field(discriminator="kind")]
 
 
 class Node(_Timing):
-    name: Literal["complete", "tools", "choose", "search"]
+    name: Literal["complete", "tools", "reconcile", "choose", "search"]
     calls: tuple[Call, ...] = ()
 
 

@@ -51,14 +51,16 @@ class ProposalRules(ConfigArtifact):
     risks: Annotated[tuple[RiskRoute, ...], Field(min_length=1)]
     classes: Annotated[tuple[ClassName, ...], Field(min_length=1)]
     severities: Annotated[tuple[SeverityName, ...], Field(min_length=1)]
+    expected_jury_binding: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
-    def from_rules(cls, rules: CategoryRules) -> Self:
+    def from_rules(cls, rules: CategoryRules, *, expected_jury_binding: str | None = None) -> Self:
         return cls(
             category_id=rules.category_id,
             risks=tuple(RiskRoute.from_rule(risk) for risk in rules.risks),
             classes=tuple(rule.name for rule in rules.classes),
             severities=tuple(rule.name for rule in rules.severities),
+            expected_jury_binding=expected_jury_binding,
         )
 
 

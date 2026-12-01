@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -58,8 +58,11 @@ class RankedLabeling:
                 directory.rename(row_root / directory.name)
 
     def verified_support(self, attempt: LabelingAttempt) -> str:
+        return self.row_evidence(attempt, "verified.json")
+
+    def row_evidence(self, attempt: LabelingAttempt, name: Literal["verified.json", "jury.json"]) -> str:
         root = self.out.resolve()
-        path = (root / attempt.attempt_evidence_reference).with_name("verified.json").resolve()
+        path = (root / attempt.attempt_evidence_reference).with_name(name).resolve()
         if not path.is_relative_to(root / "label"):
             raise IntegrityError("Verified labeling support is outside the attempt workspace")
         return path.read_text(encoding="utf-8")

@@ -1,0 +1,15 @@
+{
+  "batch": {
+    "labeler_model": null,
+    "jury": {
+      "model": {
+        "provider": "openai_compatible",
+        "base_url": "https://reviewer.example.invalid/v1",
+        "model": "your-served-jury-id",
+        "api_key_env": "CODEBENCH_JURY_API_KEY",
+        "structured_output": "json_schema"
+      },
+      "max_reconciliation_rounds": 2
+    }
+  }
+}

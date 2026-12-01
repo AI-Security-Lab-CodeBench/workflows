@@ -33,6 +33,7 @@ from codebench_pipeline.dataset_config import (
 from codebench_pipeline.discovery_config import DiscoveryInference
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.inference_capacity import ScopedCapacityConfig
+from codebench_pipeline.labeling_completion import labeling_role_binding
 from codebench_pipeline.labeling_stage_settings import (
     LabelingRules,
     LabelingSources,
@@ -87,11 +88,17 @@ class ScopedBatchConfig(BatchPromptConfig, ConfigArtifact):
     grounding: LiveGroundingConfig
     capacity: ScopedCapacityConfig | None = Field(default=None, exclude_if=lambda capacity: capacity is None)
 
+    @property
+    def uses_guarded_transport(self) -> bool:
+        return self.inference_mode == "guarded" and (
+            self.labeler_model is None or self.labeler_model.provider != "native"
+        )
+
     def bind_capacity(
         self, state_directory: str | None = None, expected_model_path: str | None = None
     ) -> BatchLabelingConfig:
         capacity = None
-        if self.inference_mode == "guarded":
+        if self.uses_guarded_transport:
             if self.capacity is None or state_directory is None or expected_model_path is None:
                 raise IntegrityError("Guarded labeling requires scoped capacity settings and runtime paths")
             capacity = self.capacity.bind(state_directory, expected_model_path)
@@ -106,6 +113,10 @@ class ScopedAnnotationConfig(ConfigArtifact):
     workers: AnnotationWorkers = 1
     batch: ScopedBatchConfig
 
+    @property
+    def expected_jury_binding(self) -> str | None:
+        return labeling_role_binding(self.batch, self.model) if self.batch.jury is not None else None
+
 
 def labeling_settings(config: AnnotationConfig) -> ScopedAnnotationConfig:
     batch = require_declared_annotation(config)
@@ -118,11 +129,13 @@ def labeling_settings(config: AnnotationConfig) -> ScopedAnnotationConfig:
             reasoning_effort=batch.reasoning_effort,
             row_concurrency=batch.row_concurrency,
             maximum_grounding_turns=batch.maximum_grounding_turns,
+            labeler_model=batch.labeler_model,
+            jury=batch.jury,
             backend_revision=batch.backend_revision,
             inference_mode=batch.inference_mode,
             grounding=batch.grounding,
             capacity=ScopedCapacityConfig.from_capacity(batch.require_capacity())
-            if batch.inference_mode == "guarded"
+            if batch.uses_guarded_transport
             else None,
         ),
     )
@@ -186,6 +199,8 @@ class DeclaredGlobalConfig(ConfigArtifact):
     rules: CategoryRules
     scopes: DeclaredScopes
     rules_learning: RegisteredRules | None = Field(default=None, exclude_if=lambda value: value is None)
+    train: TrainConfig | None = Field(default=None, exclude_if=lambda value: value is None)
+    test: TrainConfig | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def source_config(self, branch: Branch) -> DeclaredSourceStageConfig:
         return {
@@ -199,9 +214,6 @@ class DeclaredGlobalConfig(ConfigArtifact):
             return operation.project(self.source_config(operation.branch))
         return self.project_keenable_candidates(self.rules)
 
-    train: TrainConfig | None = Field(default=None, exclude_if=lambda value: value is None)
-    test: TrainConfig | None = Field(default=None, exclude_if=lambda value: value is None)
-
     def project_keenable_candidates(self, rules: CategoryRules) -> KeenableCandidateSettings:
         return KeenableCandidateSettings.project(self.source_config("keenable"), rules, self.scopes.discovery)
 
@@ -212,7 +224,13 @@ class DeclaredGlobalConfig(ConfigArtifact):
         return GuardedLabelingConfig.project(self.scopes.labeling_attempts.labeling_attempts, self.rules)
 
     def proposal_config(self) -> ProposalRules:
-        return ProposalRules.from_rules(self.rules)
+        return self.project_proposal(self.rules)
+
+    def project_proposal(self, rules: CategoryRules) -> ProposalRules:
+        return ProposalRules.from_rules(
+            rules,
+            expected_jury_binding=self.scopes.labeling_attempts.labeling_attempts.expected_jury_binding,
+        )
 
     def eligibility_config(self) -> CategoryEligibilityConfig:
         return category_eligibility_settings(self.rules)
@@ -273,6 +291,7 @@ def dataset_release_settings(registered: DeclaredGlobalConfig, rules: CategoryRu
         limit_per_risk=registered.scopes.human_review_queue.human_review_queue.limit_per_risk,
         collection=LabelingSources.from_collection(labeling.collection),
         grounding=ReleaseGroundingConfig.from_grounding(labeling.labeling_attempts.batch.grounding),
+        expected_jury_binding=labeling.labeling_attempts.expected_jury_binding,
     )
 
 

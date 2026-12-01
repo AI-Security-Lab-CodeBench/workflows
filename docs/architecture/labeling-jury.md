@@ -1,0 +1,149 @@
+# Comparing labelers with and without a jury
+
+The labeler proposes a label. When `labeling.batch.jury` is configured, a
+second model must endorse that exact proposal before it can be used. A jury
+endorsement is **not human approval**. Existing eligibility, confidence and
+human-review rules still determine where a supported label goes.
+
+The roles are configured independently. The ordinary labeler is
+`labeling.model`; `labeling.batch.labeler_model` overrides it for row labeling
+without changing discovery. `labeling.batch.jury.model` selects the reviewer.
+The jury is off when `jury` is absent. Choosing a model by name never turns a
+jury on, and a provider error must not turn an enabled jury off.
+
+| Profile on the CAT-3 configuration | Row labeler | Jury |
+| --- | --- | --- |
+| Original configuration, no overrides | Qwen | None |
+| `qwen-with-compatible-jury.merge.json` | Qwen | Strict compatible endpoint |
+| `compatible-labeler-alone.merge.json` | Strict compatible endpoint | None |
+| `qwen-with-luna-jury.merge.json` | Plain Qwen | Luna via host LiteLLM |
+| `luna-alone.merge.json` | Luna via host LiteLLM | None |
+
+The profiles in `docs/architecture/labeling-profiles/` are **patches to the
+labeling configuration**, not standalone dataset registrations. To prepare a
+separate dataset file for inspection, for example:
+
+```sh
+jq --slurpfile profile docs/architecture/labeling-profiles/luna-alone.merge.json \
+  '.labeling.batch |= (. + $profile[0].batch | with_entries(select(.value != null)))' \
+  business-configs/datasets/cat3.json > /tmp/cat3-luna-alone.json
+```
+
+The limit counts **reconciliation exchanges**, not model calls. An enabled
+jury always gives its initial verdict. On a disagreement, one exchange is a
+labeler revision on the same row evidence followed by a jury verdict on the
+revision. With `max_reconciliation_rounds: 0`, there are no revisions, but
+the initial verdict is still mandatory. With `2`, there are at most three
+jury verdicts and two revision requests per initial proposal. Do not treat
+silence, a malformed response, or exhausted disagreement as endorsement.
+
+The jury and the explicit alternate labeler require an approved
+`openai_compatible` Chat Completions endpoint that implements strict
+Structured Outputs. Each role can use a separate service and credential:
+
+```json
+{
+  "model": {
+    "provider": "openai_compatible",
+    "base_url": "https://reviewer.example.invalid/v1",
+    "model": "your-served-model-id",
+    "api_key_env": "CODEBENCH_JURY_API_KEY",
+    "structured_output": "json_schema"
+  },
+  "max_reconciliation_rounds": 1
+}
+```
+
+This object goes in `labeling.batch.jury`. For an alternate producer, put
+just the inner model object in `labeling.batch.labeler_model` and set
+`inference_mode: plain`. The capacity guard adds its own fields to the wire
+body and is not used for a strict alternate producer. The registered Qwen
+producer keeps its existing transport when only the jury is changed. Replace
+the example URL and model ID with those of an approved compatible service;
+set each named key in the private worker environment, not in a profile.
+
+The jury uses `response_format.type: json_schema` with `strict: true` and no
+tools. The alternate labeler uses one strict function call per turn, forcing
+`finalize` when the host closes grounding and scoring, or requests a
+revision. The finalize schema allows `null` for an offered evidence ID that
+the labeler does not select; the host removes those entries before checking
+citations. Neither role falls back to JSON mode, another model, or a CLI.
+The configured model ID must match the actual response model ID exactly.
+The alternate endpoint uses its own reasoning defaults rather than the
+legacy labeler's backend-specific chat-template options.
+
+The Luna profiles target the [host LiteLLM proxy](../../tools/labeling_gateway/README.md).
+Their loopback URL works only for a host caller. A container needs a private
+reachable proxy URL and a model-scoped key; never give it the proxy master
+key or subscription credentials. The alias `gpt-6-luna` routes to
+`chatgpt/gpt-6-luna`. A matching Chat response verifies the alias, not the
+upstream identity. Verify the live subscription on inert inputs before using
+private rows. These example patches do not deploy a proxy or change CAT-3.
+
+For compatible-endpoint cohort evaluation, run
+`python -m codebench_pipeline.labeling_eval --cohort <cohort.json> --annotation-config <annotation.json> --out <new-directory> --split heldout`.
+The cohort directory also holds its frozen `spec.json`; the annotation file is
+an `AnnotationConfig` with `model` and `batch`, not a merge profile. Set
+`CODEBENCH_HOME` to the dataset home. The evaluator archives each original producer turn
+as `inference/batches/<conversation-id>/turn-*/request.json`. For a strict
+producer with a jury, `jury.json` includes `original_evidence` under the
+`producer-evidence-v1` contract, with `strict_request_sha256` in dispatch
+order. Each digest covers the exact archived POST body, including the strict
+schema. The evidence digest binds those hashes along with delivered tool
+observations; revisions retain the original evidence digest.
+
+### Full-agent comparison
+
+Freeze the starting cohort, policy, taxonomy and grounding budgets. Use two
+agent runs to obtain three results:
+
+| Result | How it is obtained |
+| --- | --- |
+| Qwen before review | Score the first validated proposal in the Qwen jury receipt, before any verdict or revision. Do not draw another Qwen response. |
+| Qwen with Luna review | Score the terminal result from the same Qwen conversation. A disagreement goes back to Qwen for revision on its original evidence. A jury error or exhausted disagreement is not an endorsement. |
+| Luna alone | Start an independent labeling conversation on the same candidate, with its own search, fetch, scoring (when configured) and `finalize` tools. Do not give it Qwen's conversation or the reference answer. |
+
+The registered Qwen uses plain inference with ordinary tool calls. Use 32
+concurrent Qwen rows for this experiment; concurrency is not a change to its
+model protocol or to the grounding provider's shared rate limit. If Qwen
+produces no valid proposal, the jury is not reached and both Qwen results
+retain that failure. A pre-jury route is an experimental measurement, never
+permission to release a row.
+
+Only the before/after jury comparison holds the original proposal and
+evidence fixed. Independent agents can retrieve different pages. Keep every
+cohort ID in the denominator, report valid-label coverage separately from
+route accuracy, and distinguish reviewer errors from retrieval and producer
+failures. Report wrong automatic accepts, review recall and false exclusions.
+The separate one-shot JSON-schema replay is not a full-agent control. A
+model-adjudicated reference is not independent human truth.
+
+In a fresh jury-enabled run, `batches/<conversation_id>/initial-attempt.json`
+is the validated producer attempt written **before** the first judge call.
+The row's `jury.json` records the first proposal and each subsequent verdict;
+the terminal `response.json` can be a failure even when the initial attempt
+was valid. Use fresh experiment output, not production checkpoints, for this
+paired measurement.
+
+#### Preparing a run without sending requests
+
+`python -m codebench_pipeline.labeling_react_eval plan.json` validates the
+local inputs only. It does not open a gateway, call a model, fetch documents,
+or create the output directory. Only `--execute` starts the two full agents.
+
+The plan takes four `{ "path": "...", "sha256": "..." }` entries: `cohort`
+(100 heldout starting records without seed documentation), `spec` (frozen
+registered dataset spec), `candidates` (the same candidate objects as JSONL),
+and `qwen_annotation` (ordinary plain Qwen, no jury, override or capacity
+configuration). Do not include the golden reference. Set `luna_producer` and
+`luna_judge` to `openai_compatible` model objects for the loopback proxy's
+`gpt-6-luna` alias with separate key environment names and credentials. Match
+the solo producer's temperature and output budget to Qwen's. The Qwen run
+overrides concurrency to 32; Luna alone uses the pinned batch concurrency.
+
+`grounding_home` must point to the existing shared grounding admission home;
+`out` must be a new directory under a private parent. Execution checks the
+private directories and credentials separately from offline input validation.
+The output uses `Q` for the first Qwen attempts, `J` for their jury outcomes
+and `S` for Luna alone. Each has `attempts.json` and `per-id.json`; `sealed.json`
+records their hashes. Join to reference labels only in a separate scoring step.

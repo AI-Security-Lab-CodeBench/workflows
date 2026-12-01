@@ -1,6 +1,6 @@
 # CodeBench workflows
 
-See [pipeline orchestration](docs/architecture/pipeline.md) and [how commands become release rows](docs/architecture/algorithms.md).
+See [pipeline orchestration](docs/architecture/pipeline.md), [how commands become release rows](docs/architecture/algorithms.md), and [how to configure a labeler with or without a model jury](docs/architecture/labeling-jury.md).
 
 In Dagster, open the **rules** asset group to follow capture through evaluation.
 The `codebench/rules_eval` Data tab contains the raw metrics. On the

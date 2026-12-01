@@ -384,8 +384,12 @@ class DatasetInferenceTests(unittest.TestCase):
                 self.assertEqual(process.call_args.kwargs["env"][name], "0")
                 self.assertEqual(os.environ[name], "1")
             self.assertFalse(Path(process.call_args.kwargs["cwd"]).exists())
-            self.assertEqual((out / "stdout.jsonl").read_text(), "partial")
-            self.assertEqual((out / "stderr.txt").read_text(), "timeout")
+            receipt = read_json(out / "receipt.json")
+            assert isinstance(receipt, dict)
+            self.assertEqual(receipt["stdout_sha256"], hashlib.sha256(b"partial").hexdigest())
+            self.assertEqual(receipt["stderr_sha256"], hashlib.sha256(b"timeout").hexdigest())
+            self.assertFalse((out / "stdout.jsonl").exists())
+            self.assertFalse((out / "stderr.txt").exists())
 
     def test_http_timeout_terminates_without_retry_or_provider_fallback(self) -> None:
         release = Event()
@@ -439,7 +443,8 @@ class DatasetInferenceTests(unittest.TestCase):
                     else:
                         with self.assertRaises(InferenceError):
                             _ = infer_typed(Answer, "policy", "input", config, out)
-                self.assertEqual((out / "stdout.jsonl").read_text(), events)
                 receipt = read_json(out / "receipt.json")
                 assert isinstance(receipt, dict)
+                self.assertEqual(receipt["stdout_sha256"], hashlib.sha256(events.encode()).hexdigest())
+                self.assertFalse((out / "stdout.jsonl").exists())
                 self.assertEqual(receipt["actual_model"], "fixture/small" if index < 2 else None)

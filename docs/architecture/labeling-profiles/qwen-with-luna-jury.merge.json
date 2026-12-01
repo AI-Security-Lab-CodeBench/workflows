@@ -1,0 +1,16 @@
+{
+  "batch": {
+    "inference_mode": "plain",
+    "labeler_model": null,
+    "jury": {
+      "model": {
+        "provider": "openai_compatible",
+        "base_url": "http://127.0.0.1:4000/v1",
+        "model": "gpt-6-luna",
+        "api_key_env": "CODEBENCH_LITELLM_API_KEY",
+        "structured_output": "json_schema"
+      },
+      "max_reconciliation_rounds": 2
+    }
+  }
+}

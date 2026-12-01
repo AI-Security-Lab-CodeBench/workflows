@@ -14,8 +14,16 @@ from urllib.error import HTTPError, URLError
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
-from .agent_events import InferenceError, assistant_result, parse_json
+from .agent_events import InferenceError, parse_json
 from .model_config import ModelConfig
+from .native_tool_intents import (
+    PROVENANCE,
+    NativeToolRequest,
+    ToolIntents,
+    native_assistant_text,
+    native_environment,
+    verify_native_model,
+)
 from .openai_transport import complete, parse_completion, strict_schema
 
 T = TypeVar("T", bound=BaseModel)
@@ -38,25 +46,16 @@ def _save(path: Path, text: str, key: str | None) -> None:
         _ = stream.write(text)
 
 
-def _output(value: str | bytes | None) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value
-
-
-def _native(system: str, user: str, config: ModelConfig, out: Path, receipt: dict[str, JsonValue]) -> str:
-    native_features = {
-        "PI_OPENAI_WEB_SEARCH": "0",
-        "PI_ANTHROPIC_WEB_SEARCH": "0",
-        "PI_OPENAI_IMAGE_GEN": "0",
-        "PI_WEBFETCH": "0",
-    }
-    receipt["native_feature_overrides"] = {name: value for name, value in native_features.items()}
+def _native(
+    prompt: tuple[str, str], config: ModelConfig, receipt: dict[str, JsonValue], *, exact_model: bool
+) -> str:
+    system, user = prompt
     with tempfile.TemporaryDirectory(prefix="codebench-typed-infer-") as temporary:
+        workdir = Path(temporary)
+        system_file = workdir / "system.txt"
+        _save(system_file, system, None)
         command = [
-            os.environ.get("CODEBENCH_OMO_EXECUTABLE", "omo"),
+            os.environ.get("CODEBENCH_OMO_EXECUTABLE", "senpi"),
             "--print",
             "--mode",
             "json",
@@ -71,11 +70,18 @@ def _native(system: str, user: str, config: ModelConfig, out: Path, receipt: dic
             "--no-context-files",
             "--no-session",
             "--offline",
+            "--approve",
             "--system-prompt",
-            system,
+            str(system_file),
             "-",
         ]
-        receipt["command"] = list(command)
+        environment = native_environment(workdir, receipt)
+        if exact_model:
+            verify_native_model(config.model, command[0], environment)
+            provider, _, model_id = config.model.partition("/")
+            command[command.index("--model") + 1] = model_id
+            command[1:1] = ["--provider", provider]
+        receipt["command"] = list[JsonValue](command)
         receipt["structured_output_enforcement"] = "prompt_and_local_validation"
         receipt["generation_controls"] = "native_cli_defaults"
         try:
@@ -85,47 +91,22 @@ def _native(system: str, user: str, config: ModelConfig, out: Path, receipt: dic
                 text=True,
                 capture_output=True,
                 cwd=temporary,
-                env={
-                    **os.environ,
-                    **native_features,
-                    "TMPDIR": temporary,
-                    "NODE_COMPILE_CACHE": str(Path(temporary) / "node-cache"),
-                    "BUN_RUNTIME_TRANSPILER_CACHE_PATH": str(Path(temporary) / "bun-cache"),
-                },
+                env=environment,
                 timeout=config.timeout_seconds,
                 check=False,
             )
         except subprocess.TimeoutExpired as error:
-            _save(out / "stdout.jsonl", _output(error.stdout), None)
-            _save(out / "stderr.txt", _output(error.stderr), None)
+            for name, stream in (("stdout", error.stdout), ("stderr", error.stderr)):
+                if stream is not None:
+                    data: bytes = stream.encode("utf-8") if isinstance(stream, str) else stream
+                    receipt[f"{name}_sha256"] = hashlib.sha256(data).hexdigest()
             raise InferenceError("Native inference timed out") from None
-    _save(out / "stdout.jsonl", process.stdout, None)
-    _save(out / "stderr.txt", process.stderr, None)
     receipt["exit_code"] = process.returncode
     receipt["stdout_sha256"] = _hash(process.stdout)
+    receipt["stderr_sha256"] = _hash(process.stderr)
     if process.returncode:
         raise InferenceError("Native inference process failed")
-    _, actual = assistant_result(process.stdout, config.model)
-    receipt["actual_model"] = actual
-    text = ""
-    for line in process.stdout.splitlines():
-        if not line.strip():
-            continue
-        event = parse_json(line)
-        if not isinstance(event, dict) or event.get("type") != "message_end":
-            continue
-        message = event.get("message")
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        content = message.get("content")
-        if isinstance(content, list):
-            text = ""
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    chunk = part.get("text")
-                    if isinstance(chunk, str):
-                        text += chunk
-    return text
+    return native_assistant_text(process.stdout, config.model, receipt)
 
 
 def typed_request(schema: type[BaseModel], system: str, prompt: str, config: ModelConfig) -> str:
@@ -154,14 +135,23 @@ def typed_request(schema: type[BaseModel], system: str, prompt: str, config: Mod
     return _json(request)
 
 
-def infer_typed(schema: type[T], system: str, prompt: str, config: ModelConfig, out: Path) -> T:
+def infer_typed(
+    schema: type[T],
+    system: str,
+    prompt: str,
+    config: ModelConfig,
+    out: Path,
+    *,
+    require_exact_model: bool = False,
+    receipt_only: bool = False,
+) -> T:
     """Run one isolated invocation; ``out`` must not already exist.
 
     OpenAI-compatible providers enforce the selected response format and local
     strict validation. Native uses CLI generation defaults and prompted schemas,
     matching the existing native runner, with its own configured process timeout.
     """
-    out.mkdir(parents=True, exist_ok=False)
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
     receipt: dict[str, JsonValue] = {
         "invocation_id": str(uuid.uuid4()),
         "provider_config": JSON.validate_json(config.model_dump_json()),
@@ -183,14 +173,16 @@ def infer_typed(schema: type[T], system: str, prompt: str, config: ModelConfig, 
         user = prompt + "\nReturn only one complete JSON value conforming to this schema:\n" + schema_text
         receipt["schema_sha256"] = _hash(schema_text)
         receipt["input_sha256"] = _hash(_json({"system": system, "prompt": prompt}))
-        _save(out / "schema.json", schema_text + "\n", key)
-        _save(out / "input.json", _json({"system": system, "prompt": prompt}) + "\n", key)
+        if not receipt_only:
+            _save(out / "schema.json", schema_text + "\n", key)
+            _save(out / "input.json", _json({"system": system, "prompt": prompt}) + "\n", key)
         body = typed_request(schema, system, prompt, config)
         receipt["request_sha256"] = _hash(body)
-        _save(out / "request.json", body + "\n", key)
+        if not receipt_only:
+            _save(out / "request.json", body + "\n", key)
         match config.provider:
             case "native":
-                text = _native(system, user, config, out, receipt)
+                text = _native((system, user), config, receipt, exact_model=require_exact_model)
             case "openai_compatible":
                 if config.base_url is None:
                     raise InferenceError("OpenAI-compatible base URL is required")
@@ -198,28 +190,73 @@ def infer_typed(schema: type[T], system: str, prompt: str, config: ModelConfig, 
                 response = complete(url, body.encode("utf-8"), key, config.timeout_seconds)
                 receipt["provider_request_id"] = response.request_id
                 receipt["raw_response_sha256"] = hashlib.sha256(response.body).hexdigest()
-                _save(out / "raw_response.json", response.body.decode("utf-8", errors="replace"), key)
+                if not receipt_only:
+                    _save(out / "raw_response.json", response.body.decode("utf-8", errors="replace"), key)
                 completion = parse_completion(response.body.decode("utf-8"))
                 receipt["provider_invocation_id"] = completion.id
                 receipt["actual_model"] = completion.model
+                if require_exact_model and completion.model != config.model:
+                    raise InferenceError("Observed inference model differs from requested model")
                 text = completion.text()
-        _save(out / "response.txt", text, key)
+                if not receipt_only:
+                    _save(out / "response.txt", text, key)
         _ = parse_json(text)
         result = schema.model_validate_json(text, strict=True, extra="forbid")
-        _save(out / "response.json", result.model_dump_json() + "\n", key)
+        if not receipt_only:
+            _save(out / "response.json", result.model_dump_json() + "\n", key)
         receipt["status"] = "validated"
         return result
     except HTTPError as error:
         receipt["http_status"] = error.code
         with error:
             payload = error.read()
-        _save(out / "raw_response.txt", payload.decode("utf-8", errors="replace"), key)
+        if not receipt_only:
+            _save(out / "raw_response.txt", payload.decode("utf-8", errors="replace"), key)
         receipt["error"] = "Provider HTTP request failed"
         raise InferenceError("Provider HTTP request failed") from None
     except (OSError, URLError, HTTPException, ValueError, InferenceError) as error:
         receipt["error_type"] = type(error).__name__
-        receipt["error"] = str(error)
+        if config.provider == "openai_compatible" and not receipt_only:
+            receipt["error"] = str(error)
+        elif isinstance(error, InferenceError):
+            receipt["error"] = str(error)
         raise InferenceError("Typed inference failed; inspect the redacted evidence receipt") from None
     finally:
         receipt["ended_at"] = datetime.now(UTC).isoformat()
         _save(out / "receipt.json", _json(receipt) + "\n", key)
+
+
+def native_tool_complete(body: bytes, config: ModelConfig, out: Path) -> bytes:
+    """Translate an isolated native typed result into host-only tool intents."""
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    invocation_id = f"native-adapter-{uuid.uuid4().hex}"
+    receipt: dict[str, JsonValue] = {
+        "invocation_id": invocation_id,
+        "provenance": PROVENANCE,
+        "requested_model": config.model,
+        "request_sha256": hashlib.sha256(body).hexdigest(),
+        "status": "failed",
+    }
+    try:
+        provider, separator, model = config.model.partition("/")
+        if config.provider != "native" or not separator or not provider.strip() or not model.strip():
+            raise InferenceError("A provider-qualified native model is required")
+        request = NativeToolRequest.model_validate(parse_json(body.decode("utf-8")))
+        if request.model != config.model:
+            raise InferenceError("Request model differs from configured native model")
+        system, user = request.prompt()
+        receipt["native_receipt"] = "native/receipt.json"
+        intents = infer_typed(
+            ToolIntents, system, user, config, out / "native", require_exact_model=True, receipt_only=True
+        )
+        response = _json(request.completion(invocation_id, intents)).encode("utf-8")
+        receipt["response_sha256"] = hashlib.sha256(response).hexdigest()
+        receipt["status"] = "validated"
+        return response
+    except (ValueError, InferenceError) as error:
+        receipt["error_type"] = type(error).__name__
+        if isinstance(error, InferenceError):
+            receipt["error"] = str(error)
+        raise InferenceError("Native tool-intent inference failed; inspect the adapter receipt") from None
+    finally:
+        _save(out / "receipt.json", _json(receipt) + "\n", None)
