@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 MODEL = "qwen38-27b-fp8"
+BACKEND_KEY = "synthetic-upstream-key"
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -27,9 +28,37 @@ class Fixture(BaseHTTPRequestHandler):
     peak = 0
     release_first = threading.Event()
     release = threading.Event()
+    telemetry = "healthy"
 
     def log_message(self, format: str, *args: object) -> None:
         pass
+
+    def do_GET(self) -> None:
+        if self.path != "/metrics":
+            self.reply(404, {"error": "Unknown route"})
+            return
+        if self.headers.get("Authorization") != f"Bearer {BACKEND_KEY}":
+            self.reply(401, {"error": "Invalid upstream credential"})
+            return
+        state = Fixture.telemetry
+        gauges = {
+            "num_requests_running": Fixture.active,
+            "num_requests_waiting": int(state == "queue"),
+            "kv_cache_usage_perc": 0.5 if state == "kv" else 0.0,
+        }
+        if state == "missing":
+            del gauges["kv_cache_usage_perc"]
+        metrics = "".join(
+            f'# TYPE vllm:{name} gauge\nvllm:{name}{{engine="0",model_name="{MODEL}"}} {value}\n'
+            for name, value in gauges.items()
+        ).encode()
+        self.send_response(200)
+        if state == "stale":
+            self.send_header("Age", "10")
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(metrics)))
+        self.end_headers()
+        self.wfile.write(metrics)
 
     def do_POST(self) -> None:
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -45,6 +74,9 @@ class Fixture(BaseHTTPRequestHandler):
                 }],
                 "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
             })
+            return
+        if self.headers.get("Authorization") != f"Bearer {BACKEND_KEY}":
+            self.reply(401, {"error": "Invalid upstream credential"})
             return
         tag = payload["messages"][-1]["content"]
         assert isinstance(tag, str)
@@ -115,6 +147,7 @@ class ProxyTest(unittest.TestCase):
             proxy_env = {
                 **os.environ,
                 "CODEBENCH_QWEN_BACKEND_URL": url + "/v1",
+                "CODEBENCH_QWEN_API_KEY": BACKEND_KEY,
                 "CODEBENCH_QWEN_CONCURRENCY": "2",
                 "CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE": "2",
                 "CODEBENCH_INFERENCE_STATE_DIR": state,
@@ -190,6 +223,13 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(call("blocked", api_base="http://example.invalid")[0], 400)
         self.assertEqual(call("blocked", path="/key/generate")[0], 403)
         self.assertEqual(call("blocked", stream=True)[0], 400)
+        with self.assertRaises(HTTPError) as direct:
+            urlopen(Request(
+                backend_url + "/v1/chat/completions", data=b"{}",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            ), timeout=5)
+        with direct.exception as response:
+            self.assertEqual(response.status, 401)
         self.assertEqual(Fixture.starts, [])
         status, result = call(
             "tool", tools=[{"type": "function", "function": {
@@ -199,6 +239,36 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(result["model"], MODEL)
+        for condition, reason in (
+            ("queue", "Qwen scheduler queue reports pressure"),
+            ("kv", "Qwen KV cache reports pressure"),
+            ("stale", "Qwen telemetry unavailable or stale"),
+            ("missing", "Qwen telemetry unavailable or stale"),
+        ):
+            Fixture.telemetry = condition
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    with urlopen(endpoint + "/health/readiness", timeout=1):
+                        pass
+                except HTTPError as failure:
+                    with failure as response:
+                        self.assertEqual(response.status, 503)
+                        self.assertEqual(json.load(response)["error"]["message"], reason)
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail(f"Gateway did not recognize {condition} telemetry")
+            with concurrent.futures.ThreadPoolExecutor(1) as executor:
+                pending = executor.submit(call, condition, "discovery")
+                try:
+                    with self.assertRaises(TimeoutError):
+                        pending.result(timeout=0.4)
+                    self.assertNotIn(condition, Fixture.starts)
+                finally:
+                    Fixture.telemetry = "healthy"
+                self.assertEqual(pending.result(timeout=5)[0], 200)
+            print(f"{condition} telemetry paused admissions; healthy telemetry resumed queued work")
         with concurrent.futures.ThreadPoolExecutor(5) as executor:
             first = [executor.submit(call, f"long-{index}") for index in range(2)]
             with Fixture.gate:

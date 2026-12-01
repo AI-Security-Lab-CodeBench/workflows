@@ -4,11 +4,15 @@ import asyncio
 import hmac
 import json
 import os
+import time
 from collections import deque
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, inference_model
 from qwen_guard import QwenGuard
+from qwen_telemetry import QwenTelemetry
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -19,9 +23,10 @@ _GROUPS = ("labeling", "discovery", "rules", "synthetic", "evaluation", "benchma
 
 
 class Pool:
-    def __init__(self, limit: int, maximum_waiting: int) -> None:
+    def __init__(self, limit: int, maximum_waiting: int, gate: Callable[[], bool] | None = None) -> None:
         self.free = limit
         self.maximum_waiting = maximum_waiting
+        self.gate = gate
         self.rotation = deque(_GROUPS)
         self.pending = {group: deque[asyncio.Future[None]]() for group in _GROUPS}
 
@@ -46,7 +51,12 @@ class Pool:
         self.free += 1
         self.dispatch()
 
+    def permits(self) -> bool:
+        return self.gate is None or self.gate()
+
     def dispatch(self) -> None:
+        if not self.permits():
+            return
         empty = 0
         while self.free and empty < len(self.rotation):
             group = self.rotation[0]
@@ -65,14 +75,46 @@ class Pool:
 class Admission:
     def __init__(
         self, app: ASGIApp, qwen_limit: int, maximum_waiting: int, queue_timeout: int, state_dir: Path,
+        telemetry: QwenTelemetry,
     ) -> None:
         self.app = app
-        self.pools = {QWEN_MODEL: Pool(qwen_limit, maximum_waiting), LUNA_MODEL: Pool(2, maximum_waiting)}
+        self.telemetry = telemetry
+        self.pools = {
+            QWEN_MODEL: Pool(qwen_limit, maximum_waiting, telemetry.allows_admission),
+            LUNA_MODEL: Pool(2, maximum_waiting),
+        }
         self.queue_timeout = queue_timeout
         self.qwen = QwenGuard(state_dir / "qwen-inflight")
         self.worker_auth = f'Bearer {os.environ["CODEBENCH_LITELLM_API_KEY"]}'.encode()
 
+    async def wait_for_slot(self, pool: Pool, request: Request) -> bool:
+        deadline = time.monotonic() + self.queue_timeout
+        group = request.headers.get("x-codebench-inference-agent", "other")
+        while (remaining := deadline - time.monotonic()) > 0:
+            await pool.acquire(group, remaining)
+            keep = False
+            try:
+                if await request.is_disconnected():
+                    return False
+                # The last sample may have expired or changed since dispatch.
+                keep = pool.permits()
+                if keep:
+                    return True
+            finally:
+                if not keep:
+                    pool.release()
+        raise TimeoutError
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            monitor = asyncio.create_task(self.telemetry.monitor(self.pools[QWEN_MODEL].dispatch))
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                monitor.cancel()
+                with suppress(asyncio.CancelledError):
+                    await monitor
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -82,9 +124,11 @@ class Admission:
                 message["headers"] = [(k, v) for k, v in message["headers"] if k.lower() not in _PRIVATE_HEADERS]
             await send(message)
 
-        if scope["method"] == "GET" and scope["path"] == "/health/readiness" and self.qwen.fenced:
-            await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
-            return
+        if scope["method"] == "GET" and scope["path"] == "/health/readiness":
+            problem = "Qwen capacity needs reconciliation" if self.qwen.fenced else self.telemetry.unavailable()
+            if problem is not None:
+                await error(503, problem)(scope, receive, public_send)
+                return
         if scope["method"] == "GET" and scope["path"] in {"/health/liveliness", "/health/readiness"}:
             await self.app(scope, receive, public_send)
             return
@@ -120,7 +164,8 @@ class Admission:
             await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
             return
         try:
-            await pool.acquire(request.headers.get("x-codebench-inference-agent", "other"), self.queue_timeout)
+            if not await self.wait_for_slot(pool, request):
+                return
         except OverflowError:
             await error(503, "Inference wait queue is full")(scope, receive, public_send)
             return
@@ -129,8 +174,6 @@ class Admission:
             return
 
         try:
-            if await request.is_disconnected():
-                return
             if guard is not None and not guard.begin():
                 await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
                 return

@@ -18,6 +18,21 @@ the queue deadline returns `504`. Qwen and Luna have separate capacity.
 Keep one proxy worker and replica; starting additional replicas multiplies
 the physical concurrency limit.
 
+The proxy scrapes the Qwen scheduler every 250 ms, plus scrape time. It
+pauses new Qwen work when the backend has any waiting requests, used KV
+blocks reach the configured threshold (50% by default), or its metrics are
+missing, invalid, or more than two seconds old. Waiting requests keep
+their normal queue deadline. Active generations and Luna continue. The
+proxy resumes admission automatically on healthy telemetry. It returns
+`503` from readiness during a pause; Compose checks liveness separately.
+
+Qwen batches use concurrent Chat Completions so the serving engine can
+batch independent generations and return results as they finish. The
+local slot count bounds gateway concurrency; live telemetry gates slot
+refills separately. If the upstream is reachable directly, only upstream
+authentication or a network rule can prevent external clients bypassing
+the gateway.
+
 ## Benchmark and operate
 
 Run `scripts/benchmark_inference.py` from a container that can reach the model.

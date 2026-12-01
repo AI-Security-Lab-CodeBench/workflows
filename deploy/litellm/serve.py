@@ -59,6 +59,7 @@ def main() -> None:
     import uvicorn
     from admission import Admission
     from litellm.proxy.proxy_server import app
+    from qwen_telemetry import QwenTelemetry
 
     # LiteLLM's built-in exception traces can contain the private upstream URL
     # and response body. The configured callback still returns an HTTP status.
@@ -66,6 +67,10 @@ def main() -> None:
     logging.getLogger("LiteLLM").setLevel(logging.CRITICAL)
     app.add_middleware(
         Admission, qwen_limit=limit, maximum_waiting=maximum_waiting, queue_timeout=wait_seconds, state_dir=state_dir,
+        telemetry=QwenTelemetry(
+            backend.geturl(), os.environ.get("CODEBENCH_QWEN_API_KEY"),
+            positive_integer("CODEBENCH_QWEN_MAX_KV_PERCENT", 50, "50"),
+        ),
     )
     uvicorn.run(app, host="0.0.0.0", port=4000, workers=1, access_log=False, timeout_graceful_shutdown=890)
 
