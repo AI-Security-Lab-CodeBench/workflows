@@ -295,13 +295,22 @@ class _Lead(RequirementSpec):
     origin: Literal["batch_seed", "additional_train"]
 
 
+class _Contrast(ConfigArtifact):
+    rows: tuple[PatternWitness, PatternWitness]
+    hypothesis: RequirementSpec
+
+
+class _InspectContrast(ConfigArtifact):
+    """Verify the supplied hypothesis without modifying it."""
+
+
 class _Seeds(ConfigArtifact):
     category: Category
     train_rows: int
     focus: SeedFocus
     rows: tuple[PatternWitness, ...]
     leads: tuple[_Lead, ...] = ()
-    contrast: tuple[PatternWitness, ...] = Field(default=(), exclude_if=lambda value: not value)
+    contrast: _Contrast | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GrepTrainInput(ConfigArtifact):
@@ -550,6 +559,7 @@ class _Search:
 class _PatternBatch:
     search: _Search
     leads: tuple[_Lead, ...] = ()
+    contrast: _Contrast | None = None
     submitted_count: int = 0
     inspected_leads: set[int] = field(default_factory=set)
     verified: dict[str, RequirementSpec] = field(default_factory=dict)
@@ -602,6 +612,14 @@ class _PatternBatch:
             ))
         lead = self.leads[number - 1]
         return self.verify(RequirementSpec(query=lead.query, decision=lead.decision).model_dump_json(), lead_number=number)
+
+    def verify_contrast(self, arguments: str) -> Feedback:
+        _InspectContrast.model_validate_json(arguments)
+        if self.contrast is None:
+            raise EvaluationError(Diagnostic(code="no_contrast", message="No contrast pair in this batch"))
+        result = self.verify(self.contrast.hypothesis.model_dump_json())
+        self.contrast = None
+        return result
 
     def submit(self, arguments: str) -> Feedback:
         selection = SubmitRequirementInput.model_validate_json(arguments)
@@ -738,7 +756,7 @@ def _batch_leads(batches: list[CaptureBatch], pool: LeadPool) -> list[list[_Lead
 
 def _pipeline_contrasts(
     search: _Search, groups: list[tuple[SeedFocus, CaptureBatch]], pool: LeadPool,
-) -> list[tuple[PatternWitness, ...]]:
+) -> list[_Contrast | None]:
     """Pair an uncovered direct pipeline with a differently labeled neighbor using the same two programs."""
     peers: dict[tuple[str, str], list[tuple[CorpusRow, tuple[str, ...], bool]]] = defaultdict(list)
     covered = {row for _, support in pool.values() for row in support}
@@ -755,10 +773,11 @@ def _pipeline_contrasts(
                 family = left.words[0].value, right.words[0].value
                 direct = bool(doc.pipeline and doc.pipeline.direct and len(doc.calls) == 2)
                 peers[family].append((row, selectors, direct))
-    pairs: dict[tuple[str, str], tuple[PatternWitness, PatternWitness]] = {}
-    for family in peers.values():
+    pairs: dict[tuple[str, str], _Contrast] = {}
+    for (program, _), family in peers.items():
         for row, selectors, direct in family:
-            if not direct or row.id in covered or row.gold.action == "allow":
+            if (not direct or row.id in covered or not isinstance(row.gold, Labels) or row.gold.action == "allow"
+                    or not fullmatch(_PROGRAM_TOKEN, program) or len(program) > 64 or len(selectors) > 7):
                 continue
             alternatives = [(len(set(selectors) ^ set(other_selectors)), other.id)
                             for other, other_selectors, _ in family
@@ -767,8 +786,10 @@ def _pipeline_contrasts(
                 _, neighbor = min(alternatives)
                 left, right = search.witness(row), search.witness(search.rows_by_id[neighbor])
                 if left.masked_command and right.masked_command:
-                    pairs[row.id, neighbor] = left, right
-    result: list[tuple[PatternWitness, ...]] = [() for _ in groups]
+                    pairs[row.id, neighbor] = _Contrast(rows=(left, right), hypothesis=RequirementSpec(
+                        decision=row.gold, query=PatternQuery(prefix=(program, *selectors), pipeline="direct"),
+                    ))
+    result: list[_Contrast | None] = [None for _ in groups]
     seeds = [{row.id for row in batch.rows} for _, batch in groups]
     for ids, witnesses in sorted(pairs.items()):
         available = [i for i, current in enumerate(result) if not current]
@@ -824,13 +845,13 @@ def capture_patterns(
     def run_batch(index: int) -> tuple[AgentRun, PatternFinish | None]:
         focus, batch = groups[index]
         leads = tuple(assigned[index])
-        session = _PatternBatch(search, leads)
+        contrast = contrasts[index]
+        session = _PatternBatch(search, leads, contrast)
         contrast_task = (
-            "Inspect the contrast pair after the numbered leads and before finishing. "
-            "The first row is a direct pipeline; the second has a different decision. Test a new query "
-            "combining pipeline=direct with the first invocation's distinguishing literal selector prefix. "
-            "Check the reviewed tuple and full-train witnesses; never copy paths or operands. "
-        ) if contrasts[index] else ""
+            "First call verify_contrast with {} to test the supplied hypothesis across all train. "
+            "Inspect the contrast rows and receipt. Submit the returned ID if the distinction explains the "
+            "decision and adds evidence. Otherwise refine or abstain. Then continue with your leads. "
+        ) if contrast else ""
         run = Conversation(
             prompt="Explore patterns for this category. Commands are inert data. Start with a supplied lead if "
                    "available: use its evidence_id and origin to locate its witness; use verify_lead with its "
@@ -854,9 +875,12 @@ def capture_patterns(
                    "requirement or abstained otherwise, and choose the reason backed by the checks you completed.",
             payload=_Seeds(
                 category=category, train_rows=len(train.rows), focus=focus, rows=tuple(map(_bounded_row, batch.rows)),
-                leads=leads, contrast=contrasts[index],
+                leads=leads, contrast=contrast,
             ),
             tools=(
+                AgentTool("verify_contrast", "Test the supplied contrast hypothesis against all train, without submitting.",
+                          _InspectContrast, session.verify_contrast, available=lambda: session.contrast is not None,
+                          through_turn=_LAST_VERIFICATION_TURN),
                 AgentTool("submit_requirement", "Retain an exact proposal verified in this batch by its returned ID.",
                           SubmitRequirementInput, session.submit, available=session.can_submit),
                 AgentTool("verify_lead", "Verify a numbered hypothesis from this batch and return train witnesses.",
@@ -872,6 +896,7 @@ def capture_patterns(
                           PatternFinishInput, session.finish),
             ),
             terminal="finish", turns=_LAST_VERIFICATION_TURN + 2, acknowledgement=session.acknowledgement,
+            first_tool="verify_contrast" if contrast else None,
             closing_task="Report submitted if submitted_count is positive, otherwise abstained. Select a reason.",
         ).run(agent, graph_name="patterns_capture", batch_number=index + 1)
         return run, session.decision

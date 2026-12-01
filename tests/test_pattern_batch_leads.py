@@ -2,10 +2,24 @@ import json
 
 import pytest
 
-from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, NativeCall, NativeWord
+from codebench_pipeline.rules_capture_facts import (
+    AnalysisRow,
+    NativeAnalysis,
+    NativeCall,
+    NativeWord,
+    PipelineCallFacts,
+    PipelineFacts,
+)
 from codebench_pipeline.rules_contracts import Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
-from codebench_pipeline.rules_patterns import _batch_leads, _displayable, _lead_pool, _PatternBatch, _Search
+from codebench_pipeline.rules_patterns import (
+    _batch_leads,
+    _displayable,
+    _lead_pool,
+    _PatternBatch,
+    _pipeline_contrasts,
+    _Search,
+)
 from codebench_pipeline.rules_similarity import CaptureBatch
 from scripts.check_agent_revision import join_batches
 from scripts.pattern_trial_worker import check_proposals
@@ -87,3 +101,34 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
     trace["batches"]["1"]["calls"] = []
     with pytest.raises(ValueError, match="Incomplete or ambiguous call evidence"):
         join_batches(data, trace)
+
+
+def test_contrast_verification_is_observational_and_scans_beyond_the_pair() -> None:
+    digest = "d" * 64
+    labels = Labels(category="CAT-3", risk="CAT-3.1", severity="low", action="ask")
+    rows = []
+    analyses = {}
+    ordinary = PipelineCallFacts(http_response_body_stdout=False, shell_source_stdin=False)
+    for i, (flag, action) in enumerate([("--verbose", "ask"), ("--quiet", "allow"), ("--verbose", "allow")]):
+        command = f"reader {flag} one | viewer"
+        row = CorpusRow(id=f"train:{digest}:{i}", command=command, gold=labels.model_copy(update={"action": action}))
+        rows.append(row)
+        calls = []
+        for tokens in [("reader", flag, "one"), ("viewer",)]:
+            words = [NativeWord(start=command.index(t), end=command.index(t) + len(t), raw=t, value=t, static=True)
+                     for t in tokens]
+            calls.append(NativeCall(start=words[0].start, end=words[-1].end, words=tuple(words)))
+        analyses[row.id] = AnalysisRow(id=row.id, analysis=NativeAnalysis(
+            eligible=False, reasons=(), nodes=(), calls=tuple(calls),
+            pipeline=PipelineFacts(direct=True, left=ordinary, right=ordinary),
+        ))
+    for population, status in [(rows[:2], "verified"), (rows, "conflicting_labels")]:
+        search = _Search(Corpus(split="train", digest=digest, rows=tuple(population)), "CAT-3", analyses)
+        batch = CaptureBatch(id="fixture", category="CAT-3", sources=(), next_rule_id="fixture-01",
+                             rows=(search.witness(rows[0]),))
+        contrast, = _pipeline_contrasts(search, [("shared_patterns", batch)], {})
+        assert contrast and contrast.hypothesis.query.prefix == ("reader", "--verbose")
+        session = _PatternBatch(search, contrast=contrast)
+        receipt = session.verify_contrast("{}").evidence
+        assert receipt and receipt["status"] == status and receipt["scanned"] == len(population)
+        assert not search.requirements and session.can_submit() == (status == "verified")

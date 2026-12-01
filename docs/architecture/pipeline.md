@@ -184,8 +184,10 @@ direct pipeline it can suggest an exact selector-only invocation, without
 claiming a particular destination or runtime effect. Credential-like excerpts
 are withheld before composing the model packet; their row IDs remain available.
 When the same pair of programs appears under different reviewed decisions,
-capture can also present two masked witnesses for contrast. This is discovery
-evidence; the agent must propose a condition and verify it on the full train set.
+capture can also present two masked witnesses for contrast. The first turn
+tests the observed pipeline and literal selector prefix against all train.
+The model inspects the witnesses and contradictions before deciding whether
+to submit. Verification alone never adds a requirement.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.
