@@ -20,6 +20,12 @@ def capture_trace(run_id: str) -> dict[str, Any]:
     root, = [s for s in spans if s.parent_id is None]
     if root.attributes.get("dagster.run_id") != run_id:
         raise ValueError("Unexpected MLflow trace root")
+    if trace.info.state == "ERROR":
+        return {
+            "trace_id": trace_id, "state": "ERROR",
+            "failed_spans": [{"id": s.span_id, "name": s.name} for s in spans
+                             if s.attributes.get("codebench.status") == "error"],
+        }
     batches: dict[int, Any] = {}
     for agent in spans:
         if not agent.name.startswith("patterns_capture #"):
@@ -52,11 +58,16 @@ def capture_trace(run_id: str) -> dict[str, Any]:
                     except ValueError:
                         feedback = None
                     if isinstance(feedback, dict):
-                        call["receipt"] = {
-                            key: feedback[key] for key in ("status", "requirement_id", "new_positive_count",
-                                                          "counterexample_count", "unknown_count", "positive_count")
-                            if key in feedback
-                        }
+                        response = cast(dict[str, Any], feedback)
+                        if isinstance(response.get("evidence"), dict):
+                            evidence: dict[str, Any] = response["evidence"]
+                            call["receipt"] = {
+                                key: evidence[key] for key in ("status", "requirement_id", "new_positive_count",
+                                                               "counterexample_count", "unknown_count", "positive_count")
+                                if key in evidence
+                            }
+                        if response.get("diagnostic"):
+                            call["diagnostic"] = response["diagnostic"].get("code")
             calls.append(call)
         if not rows or len(calls) != int(agent.attributes["codebench.call_count"]):
             raise ValueError(f"Incomplete input or call trace for batch {number}")

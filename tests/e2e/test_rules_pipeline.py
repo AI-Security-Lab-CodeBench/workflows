@@ -199,7 +199,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             return "verify_train", {**broad, "condition": "WHEN a"}
         if step == 1:
             assert prior[0]["diagnostic"]["code"] == "tool_input"
-            return "grep_train", {"text": "printf", "limit": 1}
+            return "grep_train", {"text": "printf", "uncovered_only": True, "limit": 1}
         if step == 2:
             page = prior[1]["evidence"]
             assert page["scanned"] == len(_TRAIN) and page["total"] == 2 and page["next_offset"] == 1
