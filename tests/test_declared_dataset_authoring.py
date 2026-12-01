@@ -400,12 +400,15 @@ class DeclaredDatasetAuthoringTests(TestCase):
         restored = registry.get_snapshot(inherited.dataset_id)
         batch = require_declared_annotation(restored.annotation)
 
-        self.assertEqual(restored.annotation.model, inherited.annotation.model)
+        self.assertEqual(restored.annotation.model.model, "qwen38-27b-fp8")
+        self.assertEqual(restored.annotation.model.base_url, "http://litellm:4000/v1")
+        self.assertEqual(restored.annotation.model.api_key_env, "CODEBENCH_LITELLM_API_KEY")
         self.assertEqual(
             restored.storage,
             StorageConfig(backend="s3", bucket="codebench-datasets", prefix="cat3-dev"),
         )
         self.assertEqual(batch.inference_mode, "plain")
+        self.assertEqual(batch.row_concurrency, 32)
         self.assertNotIn("capacity", batch.model_dump())
         self.assertEqual(labeling_settings(restored.annotation).batch.bind_capacity(), batch)
         self.assertNotEqual(registry.current_revision(inherited.dataset_id), revision)

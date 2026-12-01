@@ -156,6 +156,26 @@ class ModelConfigTests(unittest.TestCase):
 
 
 class DatasetInferenceTests(unittest.TestCase):
+    def test_gateway_uses_its_credential_and_blocks_native_fallback(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            endpoint(completion()) as gateway,
+            patch.dict(os.environ, {
+                "CODEBENCH_INFERENCE_GATEWAY": gateway.url, "CODEBENCH_LITELLM_API_KEY": "fixture-gateway-key",
+            }, clear=True),
+            patch("codebench_pipeline.inference.subprocess.run") as native,
+        ):
+            out = Path(temporary)
+            historical = ModelConfig(
+                provider="openai_compatible", model="qwen38-27b-fp8",
+                base_url="http://historical.invalid/v1", api_key_env="OLD_PROVIDER_KEY",
+            )
+            self.assertEqual(infer_typed(Answer, "policy", "input", historical, out / "gateway").count, 7)
+            self.assertEqual(gateway.requests.get(timeout=5).authorization, "Bearer fixture-gateway-key")
+            with self.assertRaises(InferenceError):
+                infer_typed(Answer, "policy", "input", ModelConfig(provider="native", model="fixture/native"), out / "native")
+            native.assert_not_called()
+
     def test_roles_route_to_distinct_endpoints_and_models_with_bound_evidence(self) -> None:
         with (
             tempfile.TemporaryDirectory() as temporary,

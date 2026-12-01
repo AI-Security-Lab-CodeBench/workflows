@@ -154,6 +154,7 @@ class ProxyTest(unittest.TestCase):
                 "CHATGPT_API_BASE": url + "/codex",
                 "CHATGPT_TOKEN_DIR": str(chatgpt),
                 "CODEBENCH_LITELLM_API_KEY": key,
+                "CODEBENCH_LITELLM_QWEN_ONLY": "0",
                 "LITELLM_MASTER_KEY": "sk-" + secrets.token_hex(32),
                 "LITELLM_LOCAL_MODEL_COST_MAP": "True",
                 "LITELLM_TELEMETRY": "False",
@@ -167,6 +168,7 @@ class ProxyTest(unittest.TestCase):
                 Fixture.release.set()
                 proxy.terminate()
                 proxy.wait(timeout=20)
+            proxy_env["CODEBENCH_LITELLM_QWEN_ONLY"] = "1"
             proxy = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py"))], env=proxy_env)
             try:
                 self.wait_ready(proxy)
@@ -175,6 +177,15 @@ class ProxyTest(unittest.TestCase):
                 with failure.exception as response:
                     self.assertEqual(response.status, 503)
                 print("Qwen stayed fenced after process replacement")
+                with self.assertRaises(HTTPError) as rejected:
+                    urlopen(Request(
+                        "http://127.0.0.1:4000/v1/responses",
+                        data=b'{"model":"gpt-6-luna","input":"synthetic"}',
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+                    ), timeout=5)
+                with rejected.exception as response:
+                    self.assertEqual(response.status, 400)
+                print("Qwen-only deployment rejected Luna")
             finally:
                 proxy.terminate()
                 proxy.wait(timeout=20)

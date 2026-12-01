@@ -87,7 +87,7 @@ class CollectionDeclarationTests(TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValidationError, field):
                 type(declaration).model_validate({**payload, "batch": {**payload["batch"], field: value}})
 
-    def test_current_bundle_overrides_registered_row_limits_without_changing_model(self) -> None:
+    def test_current_bundle_declares_its_own_model_and_row_limits(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         spec = fixture_spec(home)
         payload = spec.model_dump(mode="json")
@@ -103,8 +103,10 @@ class CollectionDeclarationTests(TestCase):
         resolved = bundle.resolve(BUNDLE.resolve().parent, home=home).annotation
 
         assert resolved.batch is not None
-        self.assertEqual((resolved.batch.row_concurrency, resolved.batch.maximum_grounding_turns), (8, 5))
-        self.assertEqual(resolved.model, spec.annotation.model)
+        self.assertEqual((resolved.batch.row_concurrency, resolved.batch.maximum_grounding_turns), (32, 5))
+        self.assertEqual(resolved.model.model, "qwen38-27b-fp8")
+        self.assertEqual(resolved.model.base_url, "http://litellm:4000/v1")
+        self.assertEqual(resolved.model.api_key_env, "CODEBENCH_LITELLM_API_KEY")
         self.assertEqual(resolved.batch.inference_mode, "plain")
         self.assertIsNone(resolved.batch.capacity)
 
