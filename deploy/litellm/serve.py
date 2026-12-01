@@ -4,11 +4,20 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import TypedDict, cast
 from urllib.parse import urlsplit
 
 import yaml
 
 _CONFIG = Path(__file__).with_name("config.yaml")
+
+
+class Deployment(TypedDict):
+    litellm_params: dict[str, object]
+
+
+class ProxyConfig(TypedDict):
+    model_list: list[Deployment]
 
 
 def positive_integer(name: str, maximum: int, default: str = "") -> int:
@@ -22,6 +31,9 @@ def main() -> None:
     limit = positive_integer("CODEBENCH_QWEN_CONCURRENCY", 128)
     maximum_waiting = positive_integer("CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE", 128, "32")
     wait_seconds = positive_integer("CODEBENCH_INFERENCE_WAIT_SECONDS", 600, "90")
+    state_dir = Path(os.environ["CODEBENCH_INFERENCE_STATE_DIR"])
+    if not state_dir.is_dir() or not os.access(state_dir, os.W_OK):
+        raise SystemExit("The inference state directory must be writable and persist across replacement")
     backend = urlsplit(os.environ["CODEBENCH_QWEN_BACKEND_URL"])
     if (
         backend.scheme not in {"http", "https"} or not backend.hostname
@@ -32,7 +44,7 @@ def main() -> None:
     admin = os.environ["LITELLM_MASTER_KEY"]
     if len(worker) < 32 or len(admin) < 32 or worker == admin:
         raise SystemExit("Set distinct inference and LiteLLM administrator keys of at least 32 characters")
-    config = yaml.safe_load(_CONFIG.read_text())
+    config = cast(ProxyConfig, yaml.safe_load(_CONFIG.read_text(encoding="utf-8")))  # pyright: ignore[reportUnknownMemberType]
     config["model_list"][0]["litellm_params"]["max_parallel_requests"] = limit
     if not os.environ.get("CODEBENCH_QWEN_API_KEY"):
         config["model_list"][0]["litellm_params"]["api_key"] = "unused"
@@ -52,7 +64,9 @@ def main() -> None:
     # and response body. The configured callback still returns an HTTP status.
     logging.getLogger("LiteLLM Proxy").setLevel(logging.CRITICAL)
     logging.getLogger("LiteLLM").setLevel(logging.CRITICAL)
-    app.add_middleware(Admission, qwen_limit=limit, maximum_waiting=maximum_waiting, queue_timeout=wait_seconds)
+    app.add_middleware(
+        Admission, qwen_limit=limit, maximum_waiting=maximum_waiting, queue_timeout=wait_seconds, state_dir=state_dir,
+    )
     uvicorn.run(app, host="0.0.0.0", port=4000, workers=1, access_log=False, timeout_graceful_shutdown=890)
 
 

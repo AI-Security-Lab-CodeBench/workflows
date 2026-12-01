@@ -37,6 +37,12 @@ throughput rose to 1.854 req/s, but labeling and rules p95 were each more
 than 0.65 s above baseline. A wider sweep reached 3.663 req/s at 16, with
 5.511 s rules p95; hardware saturation was not established.
 
+Through the deployed proxy, 36 requests per setting completed without error.
+One client reached 0.912 req/s; two reached 1.670 req/s (173.68 output tok/s),
+with p95 increases of 0.101 s, 0.151 s and 0.209 s across the three workloads.
+Four clients sharing two slots completed without `429`; queueing raised p95
+to 3.063 s, 3.083 s and 4.051 s. These results support two Qwen slots.
+
 Use the private `.env.litellm` template for settings. For Luna, provision its
 dedicated ChatGPT token in the `litellm-data` volume at
 `/var/lib/codebench-litellm/chatgpt/auth.json` with `0600` permissions;
@@ -52,3 +58,12 @@ The shared-stack E2E runner disables the deployed inference route for its
 synthetic runs. To test the actual proxy and queue with a local synthetic
 upstream, run the proxy image with `--network none --entrypoint python`
 and `/opt/codebench-litellm/test_proxy.py`.
+
+The proxy writes `qwen-inflight` on its persistent volume before dispatching
+Qwen work and removes it once all admitted calls have confirmed terminal
+responses. If a timeout, upstream transport error, or process loss leaves
+that marker, the Qwen pool stays fenced across replacement. Luna keeps
+serving. To recover, confirm from the Qwen server that the previous proxy
+can no longer submit and the scheduler has drained, remove the marker from
+the gateway volume, then restart the proxy. The health readiness endpoint
+reports `503` while Qwen is fenced.

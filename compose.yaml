@@ -92,6 +92,7 @@ services:
         format: raw
     environment:
       CHATGPT_TOKEN_DIR: /var/lib/codebench-litellm/chatgpt
+      CODEBENCH_INFERENCE_STATE_DIR: /var/lib/codebench-litellm
       LITELLM_LOG: ERROR
       LITELLM_TELEMETRY: "False"
       LITELLM_LOCAL_MODEL_COST_MAP: "True"

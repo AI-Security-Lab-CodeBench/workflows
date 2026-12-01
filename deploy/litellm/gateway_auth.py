@@ -2,6 +2,7 @@
 
 import hmac
 import os
+from typing import cast
 
 from fastapi import HTTPException, Request
 from litellm.integrations.custom_logger import CustomLogger
@@ -29,12 +30,15 @@ async def authorize(request: Request, api_key: str) -> UserAPIKeyAuth:
 
 
 def inference_model(payload: object, path: str) -> str:
-    if not isinstance(payload, dict) or payload.keys() - _FIELDS or payload.get("model") not in _MODELS:
+    if not isinstance(payload, dict):
         raise ValueError("Unsupported inference request")
-    if payload.get("stream", False) is not False:
+    fields = cast(dict[str, object], payload)
+    if fields.keys() - _FIELDS or fields.get("model") not in _MODELS:
+        raise ValueError("Unsupported inference request")
+    if fields.get("stream", False) is not False:
         raise ValueError("CodeBench inference routes require nonstreaming requests")
-    if payload["model"] == QWEN_MODEL:
-        budget = payload.get("max_completion_tokens", payload.get("max_tokens"))
+    if fields["model"] == QWEN_MODEL:
+        budget = fields.get("max_completion_tokens", fields.get("max_tokens"))
         if path != "/v1/chat/completions" or type(budget) is not int or not 1 <= budget <= 8192:
             raise ValueError("Qwen requires chat completions with an output budget of 1–8192")
         return QWEN_MODEL
@@ -43,8 +47,9 @@ def inference_model(payload: object, path: str) -> str:
 
 class PrivateUpstream(CustomLogger):
     async def async_post_call_failure_hook(
-        self, request_data, original_exception, user_api_key_dict, traceback_str=None,
-    ):
+        self, request_data: dict[str, object], original_exception: Exception,
+        user_api_key_dict: UserAPIKeyAuth, traceback_str: str | None = None,
+    ) -> HTTPException:
         status = getattr(original_exception, "status_code", None)
         if status == 429:
             return HTTPException(429, "Inference capacity is currently unavailable", {"Retry-After": "2"})

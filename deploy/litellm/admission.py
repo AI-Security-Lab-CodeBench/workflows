@@ -5,8 +5,10 @@ import hmac
 import json
 import os
 from collections import deque
+from pathlib import Path
 
 from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, inference_model
+from qwen_guard import QwenGuard
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -61,10 +63,13 @@ class Pool:
 
 
 class Admission:
-    def __init__(self, app: ASGIApp, qwen_limit: int, maximum_waiting: int, queue_timeout: int) -> None:
+    def __init__(
+        self, app: ASGIApp, qwen_limit: int, maximum_waiting: int, queue_timeout: int, state_dir: Path,
+    ) -> None:
         self.app = app
         self.pools = {QWEN_MODEL: Pool(qwen_limit, maximum_waiting), LUNA_MODEL: Pool(2, maximum_waiting)}
         self.queue_timeout = queue_timeout
+        self.qwen = QwenGuard(state_dir / "qwen-inflight")
         self.worker_auth = f'Bearer {os.environ["CODEBENCH_LITELLM_API_KEY"]}'.encode()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -77,6 +82,9 @@ class Admission:
                 message["headers"] = [(k, v) for k, v in message["headers"] if k.lower() not in _PRIVATE_HEADERS]
             await send(message)
 
+        if scope["method"] == "GET" and scope["path"] == "/health/readiness" and self.qwen.fenced:
+            await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
+            return
         if scope["method"] == "GET" and scope["path"] in {"/health/liveliness", "/health/readiness"}:
             await self.app(scope, receive, public_send)
             return
@@ -107,6 +115,10 @@ class Admission:
             await error(400, str(rejected))(scope, receive, public_send)
             return
         pool = self.pools[model]
+        guard = self.qwen if model == QWEN_MODEL else None
+        if guard is not None and guard.fenced:
+            await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
+            return
         try:
             await pool.acquire(request.headers.get("x-codebench-inference-agent", "other"), self.queue_timeout)
         except OverflowError:
@@ -118,6 +130,9 @@ class Admission:
 
         try:
             if await request.is_disconnected():
+                return
+            if guard is not None and not guard.begin():
+                await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
                 return
             # Keep LiteLLM independent of the client's socket once admitted.
             # A disconnected client must not cancel an in-flight generation.
@@ -131,7 +146,22 @@ class Admission:
                 await disconnected.wait()
                 return {"type": "http.disconnect"}
 
-            await self.app(scope, replay, public_send)
+            status = 0
+            terminal = False
+
+            async def track(message: Message) -> None:
+                nonlocal status, terminal
+                if message["type"] == "http.response.start":
+                    status = message["status"]
+                if message["type"] == "http.response.body" and not message.get("more_body", False):
+                    terminal = 200 <= status < 500 and status != 408
+                await public_send(message)
+
+            try:
+                await self.app(scope, replay, track)
+            finally:
+                if guard is not None:
+                    guard.finish(terminal)
         finally:
             pool.release()
 
