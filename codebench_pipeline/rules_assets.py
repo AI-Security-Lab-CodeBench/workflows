@@ -146,7 +146,7 @@ def patterns_capture(
         result = capture_patterns(
             train, sample, settings.category, client,
             _agent(context, settings.agent, PATTERN_GUIDE_DIGEST, pattern_capture=True),
-            settings.agent.inference_digest,
+            settings.agent.inference_digest, settings.batching,
         )
     if any(run.status != "finished" for run in result.runs):
         digest = record_rules_evidence(context, result)

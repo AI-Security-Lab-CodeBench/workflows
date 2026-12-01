@@ -157,7 +157,7 @@ def json_string_bytes(text: str) -> int:
 
 def capture_batches(
     train: Corpus, facts: tuple[CaptureFacts, ...], category: Category | None = None,
-    *, evidence_bytes: int | None = None,
+    *, evidence_bytes: int | None = None, rows_per_batch: int = _BATCH_SIZE,
 ) -> tuple[CaptureBatch, ...]:
     """Sort masked CLI roles per category and take bounded, disjoint neighborhoods."""
     if train.split != "train" or not train.rows or len({row.id for row in train.rows}) != len(train.rows):
@@ -186,7 +186,7 @@ def capture_batches(
             # Include a row separator. A single oversized row still gets its own
             # batch so the transport reports the limit without dropping evidence.
             width = json_string_bytes(row.model_dump_json()) + 1
-            if not neighborhoods or len(neighborhoods[-1]) == _BATCH_SIZE or (
+            if not neighborhoods or len(neighborhoods[-1]) == rows_per_batch or (
                 remaining is not None and size + width > remaining
             ):
                 neighborhoods.append([])

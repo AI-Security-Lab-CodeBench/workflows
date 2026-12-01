@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Barrier, Thread, get_native_id
 from typing import NamedTuple
 
 import httpx2
@@ -14,7 +14,13 @@ from rules_report_http_fixture import assert_report_document
 from starlette.testclient import TestClient
 from test_declared_dataset_graph import fixture_spec
 
-from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactJSON, ArtifactPartitions, ArtifactTable
+from codebench_pipeline.agent_trace import graph_log
+from codebench_pipeline.artifact_views import (
+    ArtifactDataService,
+    ArtifactJSON,
+    ArtifactPartitions,
+    ArtifactTable,
+)
 from codebench_pipeline.config_assets import ConfigRunIOManager, current_configuration_record
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataframe_io import DataFrameIOManager
@@ -22,13 +28,24 @@ from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
 from codebench_pipeline.dataset_cli import configure_rules
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.definitions import build_definitions
+from codebench_pipeline.model_config import ModelConfig
+from codebench_pipeline.openai_transport import complete
+from codebench_pipeline.rules_agents import RuleAgent
 from codebench_pipeline.rules_artifacts import RULES_EVAL_KEY, FinalizedRules
 from codebench_pipeline.rules_construction import Construction, construct_rules
+from codebench_pipeline.rules_contracts import Labels
+from codebench_pipeline.rules_corpus import Corpus, CorpusRow, CorpusSource
+from codebench_pipeline.rules_engine import BashguardClient
 from codebench_pipeline.rules_finalization import FINALIZATION_POLICY_VERSION, ConstructionDedup
-from codebench_pipeline.rules_patterns import PatternCapture
-from codebench_pipeline.rules_registration_config import RulesPolicy
+from codebench_pipeline.rules_patterns import (
+    PATTERN_GUIDE,
+    PATTERN_GUIDE_DIGEST,
+    PatternCapture,
+    capture_patterns,
+)
+from codebench_pipeline.rules_registration_config import PatternBatching, RulesPolicy, SampleCount
 from codebench_pipeline.rules_sample_assets import sample_key
-from codebench_pipeline.rules_sampling import RulesSample
+from codebench_pipeline.rules_sampling import RulesSample, sample_corpus
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.trace_graph_record import GRAPH_PREFIX, parse_graph
@@ -697,3 +714,47 @@ def test_rules_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_empty_learned_rules_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _exercise(tmp_path, monkeypatch, empty=True)
+
+
+def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) -> None:
+    count = 32
+    ready = Barrier(count, timeout=30)
+    thread_ids = set()
+    logs = []
+    digest = "f" * 64
+    gold = Labels.model_validate(_labels("CAT-3", "allow"))
+    train = Corpus(split="train", digest=digest, sources=(CorpusSource(category="CAT-3", url="fixture", sha256=digest),),
+                   rows=tuple(CorpusRow(id=f"train:{digest}:{i}", command="pwd -P", gold=gold) for i in range(count)))
+    sample = sample_corpus(train, SampleCount(count=count))
+
+    def action(messages, _case, *, empty):
+        if len(messages) == 2:
+            return "verify_train", {"query": {"prefix": ["pwd", "-P"], "simple": True, "exact": True},
+                                    "decision": gold.model_dump()}
+        feedback = json.loads(messages[-1]["content"])["evidence"]
+        if feedback["status"] == "verified":
+            return "submit_requirement", {"requirement_id": feedback["requirement_id"]}
+        return "finish", {"outcome": "submitted" if feedback["status"] == "submitted" else "abstained",
+                          "reason": "no_further_supported_conditions"}
+
+    def synchronized_request(url, body, key, timeout):
+        if len(json.loads(body)["messages"]) == 4:
+            # All 32 workers must have verified the same still-unclaimed condition.
+            thread_ids.add(get_native_id())
+            ready.wait()
+        return complete(url, body, key, timeout)
+
+    monkeypatch.setitem(globals(), "_capture_action", action)
+    with _services(empty=False) as services, graph_log(logs.append, {"MLFLOW_TRACKING_URI": "fixture"}.get):
+        agent = RuleAgent(model=ModelConfig(provider="openai_compatible", model=_MODEL,
+                                            base_url=services.origin + "/v1", temperature=0.0),
+                          backend_revision="fixture", guide=PATTERN_GUIDE, guide_sha256=PATTERN_GUIDE_DIGEST,
+                          request=synchronized_request, pattern_capture=True)
+        capture = capture_patterns(train, sample, "CAT-3", BashguardClient(services.origin, _RUNTIME), agent,
+                                   digest, PatternBatching(rows_per_batch=1))
+    assert len(thread_ids) == count
+    assert all(run.status == "finished" and not run.failures for run in capture.runs)
+    assert len(capture.requirements) == sum(f.outcome == "submitted" for f in capture.finishes) == 1
+    graphs = [parse_graph(line) for line in logs]
+    assert {g.batch_number for g in graphs} == set(range(1, count + 1))
+    assert max(g.start_ns for g in graphs) < min(g.end_ns for g in graphs)

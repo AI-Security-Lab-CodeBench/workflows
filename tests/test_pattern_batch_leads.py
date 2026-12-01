@@ -38,21 +38,15 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
         )
     search = _Search(train, "CAT-3", analyses)
     pool = _lead_pool(search)
-    offered = set()
-
-    def leads_for(*indices: int):
-        batch = CaptureBatch(id="fixture", category="CAT-3", sources=(), next_rule_id="fixture-01",
-                             rows=tuple(search.witness(rows[i]) for i in indices))
-        return _batch_leads(batch, search, pool, offered)
-
-    for indices, expected in [((0, 3), {3, 4}), ((5, 8), {5, 6})]:
-        leads = leads_for(*indices)
+    indices_by_batch = [(0, 3), (5, 8)]
+    batches = [CaptureBatch(id="fixture", category="CAT-3", sources=(), next_rule_id="fixture-01",
+                            rows=tuple(search.witness(rows[i]) for i in indices)) for indices in indices_by_batch]
+    allocated = _batch_leads(batches, pool)
+    for indices, expected, leads in zip(indices_by_batch, [{3, 4}, {5, 6}], allocated, strict=True):
         lead = leads[0]
         assert lead.origin == "batch_seed" and lead.evidence_id in {rows[i].id for i in indices} and lead.support == 2
-        if indices == (0, 3):
-            assert len(leads) == 2 and leads[1].origin == "additional_train"
-            assert leads[1].evidence_id in {rows[5].id, rows[6].id}
-        session = _PatternBatch(search, len(search.requirements), leads)
+        assert len(leads) == 1
+        session = _PatternBatch(search, tuple(leads))
         feedback = session.verify_lead("{}")
         assert feedback.evidence and feedback.evidence["counterexample_count"] == 0
         (near_miss,) = [w for w in feedback.evidence["witnesses"] if w["kind"] == "near_miss"]
@@ -62,7 +56,6 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
         assert {rows[i].id for i in expected} == set(search.requirements[
             feedback.evidence["requirement_id"]
         ].receipt.positive_ids)
-        assert all(other.origin == "additional_train" for other in leads_for(*indices))
         captured = {rows[i].id for i in expected}
         page = search.grep('{"uncovered_only":true,"limit":8}').evidence
         assert page is not None

@@ -83,6 +83,7 @@ class Node(_Timing):
 
 class Graph(_Timing):
     graph: GraphName
+    batch_number: _ReceiptNumber | None = None
     id: str
     nodes: list[Node]
 

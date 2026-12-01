@@ -175,6 +175,14 @@ is not a measured improvement. Exit codes: `0` all batches passed, `1`
 measured quality failure, `2` incomplete evaluation. For paired trials, add
 `--incumbent /private/path/to/report.json` to compare pinned inputs and rubric.
 
+The registered rules policy accepts `pattern_batching: {"rows_per_batch": 16,
+"parallel_batches": 32}` (the defaults). The byte limit can split a batch earlier.
+Each batch has its own conversation on a worker thread; all threads share the
+gateway's inference limit. Leads are allocated round-robin before inference.
+Full-train verification runs independently, and submission atomically checks
+category-wide novelty. Persisted runs and numbered trace spans use input order,
+including when batches finish out of order.
+
 The optional `pattern_temperature` in the registered rules policy defaults to
 zero and affects capture only. The registered model and actual serving build
 identify the backend; changing the revision string does not change the service.

@@ -27,7 +27,9 @@ from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_contracts import Category
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE
 from codebench_pipeline.rules_registration_config import (
+    DEFAULT_PATTERN_BATCHING,
     DEFAULT_SAMPLE,
+    PatternBatching,
     RegisteredRules,
     RulesPolicy,
     RulesRuntime,
@@ -107,6 +109,7 @@ class RulesPatternSettings(ConfigArtifact):
     train_sample: RulesSampleSettings
     runtime: RulesRuntime
     agent: AgentSettings
+    batching: PatternBatching = DEFAULT_PATTERN_BATCHING
 
 
 class RulesConstructionSettings(ConfigArtifact):
@@ -237,6 +240,7 @@ def rules_mappings() -> list[AssetsDefinition]:
             ),
             runtime=rules.runtime,
             agent=_pattern_agent(global_config, approved),
+            batching=rules.pattern_batching,
         ))
 
     @asset(
