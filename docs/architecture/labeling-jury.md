@@ -72,10 +72,9 @@ The configured model ID must match the actual response model ID exactly.
 The alternate endpoint uses its own reasoning defaults rather than the
 legacy labeler's backend-specific chat-template options.
 
-The Luna profiles target the [host LiteLLM proxy](../../tools/labeling_gateway/README.md).
-Their loopback URL works only for a host caller. A container needs a private
-reachable proxy URL and a model-scoped key; never give it the proxy master
-key or subscription credentials. The alias `gpt-6-luna` routes to
+The Luna profiles target the [Compose LiteLLM proxy](shared-inference.md).
+Workers use the inference-only key; the proxy master key and subscription
+credentials stay with LiteLLM. The alias `gpt-6-luna` routes to
 `chatgpt/gpt-6-luna`. A matching Chat response verifies the alias, not the
 upstream identity. Verify the live subscription on inert inputs before using
 private rows. These example patches do not deploy a proxy or change CAT-3.

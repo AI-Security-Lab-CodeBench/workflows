@@ -91,6 +91,10 @@ def e2e(compose: list[str], node: str, image: str | None = None) -> None:
             "PYTHONPATH=.:tests",
             "-e",
             "CODEBENCH_TRACE_PAYLOAD_DIR=",
+            "-e",
+            "CODEBENCH_INFERENCE_GATEWAY=",
+            "-e",
+            "CODEBENCH_LITELLM_API_KEY=",
             "webserver",
             *(("timeout",) if image is None else ()),
             "--kill-after=5s",
@@ -182,9 +186,10 @@ def main() -> None:
         run(*compose, "up", "--no-build", "--no-recreate", *WAIT, "mlflow")
     elif args.action == "prepare":
         require_clean_revision()
-        run(*compose, "build", "webserver", "daemon", "ingress")
+        run(*compose, "build", "webserver", "daemon", "ingress", "litellm")
         run(*sensor, "stop", "-w", WORKSPACE, "dataset_build_requests")
         run(*cli, "check-idle")
+        run(*compose, "up", "--no-build", "--no-deps", *WAIT, "litellm")
         run(*compose, "up", "--no-deps", "--force-recreate", *WAIT, "webserver", "daemon")
         run(*compose, "up", "--no-build", "--no-deps", *WAIT, "ingress")
         run(*cli, "register", "--config", "business-configs/datasets/cat3.json")

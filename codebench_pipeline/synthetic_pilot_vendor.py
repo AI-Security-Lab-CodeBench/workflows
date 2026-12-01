@@ -13,7 +13,13 @@ from pydantic import JsonValue, TypeAdapter
 
 from codebench_pipeline.agent_events import InferenceError, parse_json
 from codebench_pipeline.inference_capacity import CapacityConfig, guarded_complete
-from codebench_pipeline.openai_transport import complete, parse_completion, strict_schema
+from codebench_pipeline.openai_transport import (
+    complete,
+    inference_agent,
+    inference_gateway,
+    parse_completion,
+    strict_schema,
+)
 from codebench_pipeline.synthetic_pilot_policy import (
     OPERATIONS,
     BackendMode,
@@ -35,6 +41,7 @@ class Runtime:
     output_dir: Path
     capacity: CapacityConfig | None = None
     api_key: str | None = field(default=None, repr=False)
+    shared_gateway: bool = False
 
     def child_environment(self) -> dict[str, str]:
         values = {
@@ -50,18 +57,28 @@ class Runtime:
             )
         if self.api_key is not None:
             values["API_KEY"] = self.api_key
-        return {ENV_PREFIX + name: value for name, value in values.items()}
+        env = {ENV_PREFIX + name: value for name, value in values.items()}
+        if self.shared_gateway and self.api_key is not None:
+            env["CODEBENCH_INFERENCE_GATEWAY"] = self.endpoint
+            env["CODEBENCH_LITELLM_API_KEY"] = self.api_key
+        return env
 
     @classmethod
     def from_environment(cls, mode: BackendMode) -> "Runtime":
         settings = ("ENDPOINT", "MODEL", "VENDOR_DIR", "OUTPUT_DIR")
-        if mode == "sglang_guarded":
+        gateway = inference_gateway()
+        gateway_key = os.environ.get("CODEBENCH_LITELLM_API_KEY")
+        if gateway is not None:
+            if not gateway_key:
+                raise PilotError("Missing pipeline inference credential")
+            settings = ("MODEL", "VENDOR_DIR", "OUTPUT_DIR")
+        elif mode == "sglang_guarded":
             settings += ("MODEL_PATH", "LEDGER_DIR")
         values = {name: os.environ.get(ENV_PREFIX + name, "").strip() for name in settings}
         missing = [ENV_PREFIX + name for name, value in values.items() if not value]
         if missing:
             raise PilotError(f"Missing pilot environment: {', '.join(missing)}")
-        endpoint = values["ENDPOINT"]
+        endpoint = gateway if gateway is not None else values["ENDPOINT"]
         try:
             parts = urlsplit(endpoint)
             port = parts.port
@@ -81,7 +98,7 @@ class Runtime:
             raise PilotError(
                 "Pilot endpoint must be an HTTP(S) OpenAI base URL ending in /v1 without credentials"
             )
-        match mode:
+        match "plain" if gateway is not None else mode:
             case "plain":
                 capacity = None
             case "sglang_guarded":
@@ -106,7 +123,8 @@ class Runtime:
             capacity=capacity,
             vendor_dir=vendor_dir,
             output_dir=Path(values["OUTPUT_DIR"]).resolve(),
-            api_key=os.environ.get(ENV_PREFIX + "API_KEY") or None,
+            api_key=gateway_key if gateway is not None else os.environ.get(ENV_PREFIX + "API_KEY") or None,
+            shared_gateway=gateway is not None,
         )
 
 
@@ -127,6 +145,7 @@ class PilotBackend:
     config: VendorConfig
     receipts: Path
 
+    @inference_agent("synthetic")
     def complete(self, messages: ScopedMessages, call_seed: int) -> tuple[str, dict[str, JsonValue]]:
         """Perform one turn and only return candidates that match reviewed command forms."""
         settings = self.config.sampling
@@ -158,7 +177,7 @@ class PilotBackend:
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         timeout = self.config.backend.timeout
         try:
-            match mode:
+            match "plain" if self.runtime.shared_gateway else mode:
                 case "plain":
                     response = complete(
                         self.runtime.endpoint.rstrip("/") + "/chat/completions",

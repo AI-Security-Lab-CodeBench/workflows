@@ -28,8 +28,10 @@ not authorization to use a new evaluator for an existing experiment.
 ```sh
 cp .env.example .env
 cp .env.pipeline.example .env.pipeline
-chmod 600 .env .env.pipeline
-# Set two different random database passwords and CODEBENCH_LLM_IP in .env.
+cp .env.litellm.example .env.litellm
+chmod 600 .env .env.pipeline .env.litellm
+# Set database passwords in .env and the upstream URL, Qwen cap and proxy keys in .env.litellm.
+# Copy only the inference key (CODEBENCH_LITELLM_API_KEY) into .env.pipeline.
 # Put provider keys (including any numbered keys) in .env.pipeline.
 docker compose --env-file .env -f compose.yaml config --quiet
 python3 scripts/stack.py up
@@ -55,10 +57,13 @@ The UI is published on the **Docker host's loopback**, port `3041`; use a
 loopback-only tunnel when the engine is remote. PostgreSQL, MinIO and the
 pipeline communicate over service DNS on an internal bridge. Webserver and daemon
 also have ordinary outbound bridge access. PostgreSQL and MinIO do not.
-Compose maps `codebench-llm` directly to `CODEBENCH_LLM_IP` for the two workers.
-Keep the address in the private deployment env file; never put it in Git.
-External lookups use `CODEBENCH_DNS_SERVER` (default `1.1.1.1`); no DNS sidecar,
-host-list generator, proxy, or outbound allowlist is needed.
+Workers send inference to `http://litellm:4000/v1` on the internal bridge.
+The proxy publishes no host port. Only LiteLLM receives the real upstream
+address, port and credential through `CODEBENCH_LITELLM_ENV_FILE`. Configure
+authentication or network access on the Qwen server itself to prevent direct
+access from network peers. External lookups use `CODEBENCH_DNS_SERVER`
+(default `1.1.1.1`). See [shared inference](docs/architecture/shared-inference.md)
+for capacity measurement and rollout.
 
 **MLflow tracking:** open `http://127.0.0.1:5000` on the Docker host (or
 use a loopback-only tunnel to a remote host). Ingress publishes this port

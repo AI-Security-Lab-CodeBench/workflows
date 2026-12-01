@@ -72,7 +72,7 @@ from codebench_pipeline.live_grounding import LiveGrounding, LiveReceipt, PageFe
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import SemanticSnippet
 from codebench_pipeline.openai_transport import complete as plain_complete
-from codebench_pipeline.openai_transport import reasoning_template_kwargs
+from codebench_pipeline.openai_transport import inference_agent, reasoning_template_kwargs
 from codebench_pipeline.producer_trace import (
     capture_completion,
     completion_span,
@@ -105,6 +105,7 @@ class _RowModel:
     max_request_bytes: int
     binding: str | None
 
+    @inference_agent("labeling")
     def complete(self, raw: bytes, path: Path) -> bytes:
         model = self.model
         if self.execution.solo is not None:

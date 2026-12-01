@@ -1,0 +1,140 @@
+"""Bounded async admission middleware for the single LiteLLM process."""
+
+import asyncio
+import hmac
+import json
+import os
+from collections import deque
+
+from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, inference_model
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+_REQUEST_LIMIT = 2 * 1024 * 1024
+_PRIVATE_HEADERS = {b"x-litellm-model-api-base"}
+_GROUPS = ("labeling", "discovery", "rules", "synthetic", "evaluation", "benchmark", "other")
+
+
+class Pool:
+    def __init__(self, limit: int, maximum_waiting: int) -> None:
+        self.free = limit
+        self.maximum_waiting = maximum_waiting
+        self.rotation = deque(_GROUPS)
+        self.pending = {group: deque[asyncio.Future[None]]() for group in _GROUPS}
+
+    async def acquire(self, group: str, timeout: float) -> None:
+        queue = self.pending.get(group, self.pending["other"])
+        if len(queue) >= self.maximum_waiting:
+            raise OverflowError
+        ticket = asyncio.get_running_loop().create_future()
+        queue.append(ticket)
+        self.dispatch()
+        try:
+            async with asyncio.timeout(timeout):
+                await ticket
+        except (TimeoutError, asyncio.CancelledError):
+            if ticket in queue:
+                queue.remove(ticket)
+            elif not ticket.cancelled():
+                self.release()
+            raise
+
+    def release(self) -> None:
+        self.free += 1
+        self.dispatch()
+
+    def dispatch(self) -> None:
+        empty = 0
+        while self.free and empty < len(self.rotation):
+            group = self.rotation[0]
+            self.rotation.rotate(-1)
+            queue = self.pending[group]
+            if not queue:
+                empty += 1
+                continue
+            ticket = queue.popleft()
+            if not ticket.done():
+                self.free -= 1
+                empty = 0
+                ticket.set_result(None)
+
+
+class Admission:
+    def __init__(self, app: ASGIApp, qwen_limit: int, maximum_waiting: int, queue_timeout: int) -> None:
+        self.app = app
+        self.pools = {QWEN_MODEL: Pool(qwen_limit, maximum_waiting), LUNA_MODEL: Pool(2, maximum_waiting)}
+        self.queue_timeout = queue_timeout
+        self.worker_auth = f'Bearer {os.environ["CODEBENCH_LITELLM_API_KEY"]}'.encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def public_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [(k, v) for k, v in message["headers"] if k.lower() not in _PRIVATE_HEADERS]
+            await send(message)
+
+        if scope["method"] == "GET" and scope["path"] in {"/health/liveliness", "/health/readiness"}:
+            await self.app(scope, receive, public_send)
+            return
+        if scope["method"] != "POST" or scope["path"] not in ROUTES:
+            await error(403, "Only inference routes are available")(scope, receive, public_send)
+            return
+        request = Request(scope, receive)
+        if not hmac.compare_digest(request.headers.get("authorization", "").encode(), self.worker_auth):
+            await error(401, "Invalid inference credential")(scope, receive, public_send)
+            return
+        body = bytearray()
+        try:
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > _REQUEST_LIMIT:
+                    await error(413, "Inference request is too large")(scope, receive, public_send)
+                    return
+                body.extend(chunk)
+        except ClientDisconnect:
+            return
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError):
+            await error(400, "Invalid inference request")(scope, receive, public_send)
+            return
+        try:
+            model = inference_model(payload, scope["path"])
+        except ValueError as rejected:
+            await error(400, str(rejected))(scope, receive, public_send)
+            return
+        pool = self.pools[model]
+        try:
+            await pool.acquire(request.headers.get("x-codebench-inference-agent", "other"), self.queue_timeout)
+        except OverflowError:
+            await error(503, "Inference wait queue is full")(scope, receive, public_send)
+            return
+        except TimeoutError:
+            await error(504, "Inference wait deadline exceeded")(scope, receive, public_send)
+            return
+
+        try:
+            if await request.is_disconnected():
+                return
+            # Keep LiteLLM independent of the client's socket once admitted.
+            # A disconnected client must not cancel an in-flight generation.
+            incoming = iter(({"type": "http.request", "body": bytes(body), "more_body": False},))
+            disconnected = asyncio.Event()
+
+            async def replay() -> Message:
+                message = next(incoming, None)
+                if message is not None:
+                    return message
+                await disconnected.wait()
+                return {"type": "http.disconnect"}
+
+            await self.app(scope, replay, public_send)
+        finally:
+            pool.release()
+
+
+def error(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"code": str(status), "message": message}}, status)

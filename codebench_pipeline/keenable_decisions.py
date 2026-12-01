@@ -14,7 +14,13 @@ from .keenable_inspection import InspectionTaxonomy
 from .keenable_policy import Digest, KeenableError, Record, digest
 from .model_config import ModelConfig
 from .models import Identifier
-from .openai_transport import complete, parse_completion, reasoning_template_kwargs, strict_schema
+from .openai_transport import (
+    complete,
+    inference_agent,
+    parse_completion,
+    reasoning_template_kwargs,
+    strict_schema,
+)
 
 
 class DiscoveryDecision(Record):
@@ -64,6 +70,7 @@ class DiscoveryModel:
     capacity: CapacityConfig | None = None
     reasoning_effort: ReasoningEffort | None = field(default=None, kw_only=True)
 
+    @inference_agent("discovery")
     def choose(
         self, turn: DiscoveryTurn, evidence: Path, check_output: Callable[[bytes], None]
     ) -> DiscoveryChoice:
