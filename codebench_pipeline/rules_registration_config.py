@@ -56,11 +56,21 @@ type SampleSelection = SampleCount | SamplePercent
 DEFAULT_SAMPLE: Final = SampleCount(count=200)
 
 
+class PatternBatching(ConfigArtifact):
+    rows_per_batch: int = Field(default=16, ge=1)
+    parallel_batches: int = Field(default=32, ge=1, le=32)
+
+
+DEFAULT_PATTERN_BATCHING: Final = PatternBatching()
+
+
 class RulesPolicy(ConfigArtifact):
     runtime: RulesRuntime
     prompt_guide: GuidePin
     categories: tuple[Category, ...] = Field(min_length=1)
     sample: SampleSelection = DEFAULT_SAMPLE
+    pattern_batching: PatternBatching = Field(default=DEFAULT_PATTERN_BATCHING,
+                                               exclude_if=lambda value: value == DEFAULT_PATTERN_BATCHING)
     pattern_temperature: float = Field(default=0.0, ge=0, le=2, allow_inf_nan=False,
                                        exclude_if=lambda value: value == 0)
 

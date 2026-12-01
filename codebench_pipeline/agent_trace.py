@@ -105,6 +105,7 @@ class _NodeRecord(TypedDict):
 
 class _GraphRecord(TypedDict):
     graph: GraphName
+    batch_number: NotRequired[int]
     id: str
     start_ns: int
     end_ns: int
@@ -235,7 +236,7 @@ def graph_log_context() -> Context:
 
 
 @contextmanager
-def record_graph(name: GraphName) -> Generator[GraphTrace]:
+def record_graph(name: GraphName, *, batch_number: int | None = None) -> Generator[GraphTrace]:
     info = _LOG_INFO.get()
     if info is None:
         yield GraphTrace(None)
@@ -244,6 +245,8 @@ def record_graph(name: GraphName) -> Generator[GraphTrace]:
     start = time_ns()
     origin = start - monotonic_ns()
     record = _GraphRecord(graph=name, id=uuid4().hex, start_ns=start, end_ns=start, status="error", nodes=[])
+    if batch_number is not None:
+        record["batch_number"] = batch_number
     try:
         yield GraphTrace(record, origin)
         record["status"] = "ok"

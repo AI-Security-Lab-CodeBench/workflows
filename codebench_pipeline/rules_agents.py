@@ -250,7 +250,7 @@ class Conversation:
     recovery: Callable[[tuple[str, ...]], TerminalRecovery] | None = None
 
     def run(
-        self, agent: RuleAgent, *, graph_name: GraphName, recover_only: bool = False
+        self, agent: RuleAgent, *, graph_name: GraphName, recover_only: bool = False, batch_number: int | None = None,
     ) -> AgentRun:
         messages: list[JsonValue] = [
             {"role": "system", "content": self.prompt + "\nPinned authoring guide:\n" + agent.guide},
@@ -449,7 +449,7 @@ class Conversation:
             return Command(goto=END if status == "finished" or turn >= last_turn else "complete")
 
         graph = StateGraph[_State, None, _State, _State](_State, input_schema=_State, output_schema=_State)
-        with record_graph(graph_name) as trace:
+        with record_graph(graph_name, batch_number=batch_number) as trace:
             graph.add_node("complete", trace.wrap("complete", complete_turn), destinations=("complete", "tools", END))
             graph.add_node("tools", trace.wrap("tools", tool_turn), destinations=("complete", END))
             graph.add_edge(START, "complete")

@@ -195,7 +195,7 @@ class _RunSpans:
         self.graph_counts[graph.graph] += 1
         graph_id = _span_id(f"{self.trace_id}:graph:{graph.id}")
         invocation = _Attempt(
-            graph_id, f"{graph.graph} #{self.graph_counts[graph.graph]}", graph.start_ns, "AGENT"
+            graph_id, f"{graph.graph} #{graph.batch_number or self.graph_counts[graph.graph]}", graph.start_ns, "AGENT"
         )
         starts = [index for index, node in enumerate(graph.nodes) if node.name in ("complete", "choose")]
         self.spans.append(

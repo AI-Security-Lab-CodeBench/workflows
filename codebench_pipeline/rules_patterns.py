@@ -1,12 +1,15 @@
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from hashlib import sha256
 from re import fullmatch
+from threading import RLock
 from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, JsonValue, TypeAdapter, model_validator
 
+from codebench_pipeline.agent_trace import graph_log_context
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_agents import AgentTool, Conversation, Feedback, RuleAgent
 from codebench_pipeline.rules_capture_facts import (
@@ -29,7 +32,12 @@ from codebench_pipeline.rules_contracts import (
 )
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow, CorpusSource
 from codebench_pipeline.rules_engine import BashguardClient
-from codebench_pipeline.rules_registration_config import SampleSelection, SplitPin
+from codebench_pipeline.rules_registration_config import (
+    DEFAULT_PATTERN_BATCHING,
+    PatternBatching,
+    SampleSelection,
+    SplitPin,
+)
 from codebench_pipeline.rules_sampling import RulesSample
 from codebench_pipeline.rules_similarity import AgentRun, CaptureBatch, capture_batches, json_string_bytes
 from codebench_pipeline.storage import fingerprint
@@ -378,6 +386,7 @@ class _Search:
     category: Category
     analyses: dict[str, AnalysisRow]
     requirements: dict[str, Requirement] = field(default_factory=dict)
+    lock: RLock = field(default_factory=RLock)
     rows_by_id: dict[TrainRowID, CorpusRow] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -387,7 +396,8 @@ class _Search:
         return _bounded_row(project_row(row.id, row.command, row.gold, self.analyses[row.id]).row)
 
     def covered_rows(self) -> set[str]:
-        return {row_id for req in self.requirements.values() for row_id in req.receipt.positive_ids}
+        with self.lock:
+            return {row_id for req in self.requirements.values() for row_id in req.receipt.positive_ids}
 
     def grep(self, arguments: str) -> Feedback:
         page = GrepTrainInput.model_validate_json(arguments)
@@ -519,16 +529,17 @@ class _Search:
                 code=receipt.status,
                 message="The proposal no longer verifies on known train matches.",
             ))
-        if requirement_id in self.requirements:
-            return Feedback(evidence={"status": "already_submitted", "requirement_id": requirement_id})
-        if self.covered_rows().issuperset(receipt.positive_ids):
-            return Feedback(evidence={"status": "already_covered", "requirement_id": requirement_id})
         requirement = Requirement(
             query=proposal.query, decision=proposal.decision, condition=proposal.when,
             id=requirement_id, receipt=receipt, spec_version=1, requirement_text=proposal.text,
             witnesses=tuple(self.witness(self.rows_by_id[row_id]) for row_id in receipt.positive_ids[:2]),
         )
-        self.requirements[requirement_id] = requirement
+        with self.lock:
+            if requirement_id in self.requirements:
+                return Feedback(evidence={"status": "already_submitted", "requirement_id": requirement_id})
+            if self.covered_rows().issuperset(receipt.positive_ids):
+                return Feedback(evidence={"status": "already_covered", "requirement_id": requirement_id})
+            self.requirements[requirement_id] = requirement
         return Feedback(
             recorded=(requirement_id,), trace_status="produced",
             evidence={"status": "submitted", "requirement_id": requirement_id, "text": proposal.text},
@@ -538,20 +549,16 @@ class _Search:
 @dataclass(slots=True)
 class _PatternBatch:
     search: _Search
-    starting_count: int
     leads: tuple[_Lead, ...] = ()
+    submitted_count: int = 0
     inspected_leads: set[int] = field(default_factory=set)
     verified: dict[str, RequirementSpec] = field(default_factory=dict)
     checked: dict[str, tuple[PatternStatus, bool]] = field(default_factory=dict)
     decision: PatternFinish | None = None
     closing: bool = False
 
-    @property
-    def submitted_count(self) -> int:
-        return len(self.search.requirements) - self.starting_count
-
     def can_submit(self) -> bool:
-        return any(key not in self.search.requirements for key in self.verified)
+        return bool(self.verified)
 
     def has_leads(self) -> bool:
         return len(self.inspected_leads) < len(self.leads)
@@ -604,6 +611,8 @@ class _PatternBatch:
                 code="not_verified", message="Use an ID that verify_train verified in this batch.",
             ))
         result = self.search.submit(proposal, selection.requirement_id)
+        del self.verified[selection.requirement_id]
+        self.submitted_count += len(result.recorded)
         return result.model_copy(update={"evidence": {**(result.evidence or {}), "remaining_leads": self.remaining_leads()}})
 
     def finish(self, arguments: str) -> Feedback:
@@ -693,36 +702,36 @@ def _lead_pool(search: _Search) -> LeadPool:
     return pool
 
 
-def _batch_leads(batch: CaptureBatch, search: _Search, pool: LeadPool, offered: set[str]) -> tuple[_Lead, ...]:
-    """Prefer this batch's seeds, then bring in unexamined complementary train evidence."""
-    candidates = pool.copy()
-    seed_ids = {row.id for row in batch.rows}
-    covered = {r for req in search.requirements.values() for r in req.receipt.positive_ids}
+def _batch_leads(batches: list[CaptureBatch], pool: LeadPool) -> list[list[_Lead]]:
+    """Offer each batch a distinct witness before offering any batch another lead."""
+    seeds = [{row.id for row in batch.rows} for batch in batches]
+    leads: list[list[_Lead]] = [[] for _ in batches]
+    remaining = pool.copy()
+    reserved: set[str] = set()
+    for _ in range(_LEADS_PER_BATCH):
+        for index, ids in enumerate(seeds):
+            def rank(key: str) -> tuple[int, int, bool, bool, str]:
+                proposal, support = remaining[key]
+                fresh = set(support) - reserved
+                return (len(fresh & ids), len(fresh), proposal.query.form is not None or proposal.query.exact,
+                        proposal.query.flag is None, key)
 
-    def rank(key: str) -> tuple[bool, int, bool, int, bool, bool, str]:
-        proposal, support = candidates[key]
-        new = set(support) - covered
-        return (bool(new), len(new & seed_ids), key not in offered, len(new),
-                proposal.query.form is not None or proposal.query.exact, proposal.query.flag is None, key)
-
-    leads: list[_Lead] = []
-    while candidates and len(leads) < _LEADS_PER_BATCH:
-        key = max(candidates, key=rank)
-        proposal, support = candidates.pop(key)
-        new = [r for r in support if r not in covered]
-        if not new:
-            break
-        witness = next((r for r in new if r in seed_ids), new[0])
-        leads.append(_Lead(query=proposal.query, decision=proposal.decision, support=len(support),
-                           origin="batch_seed" if witness in seed_ids else "additional_train", evidence_id=witness))
-        offered.add(key)
-        covered.update(support)
-    return tuple(leads)
+            if not remaining:
+                return leads
+            proposal, support = remaining.pop(max(remaining, key=rank))
+            fresh = [row for row in support if row not in reserved]
+            if not fresh:
+                return leads
+            witness = next((row for row in fresh if row in ids), fresh[0])
+            leads[index].append(_Lead(query=proposal.query, decision=proposal.decision, support=len(support),
+                                      origin="batch_seed" if witness in ids else "additional_train", evidence_id=witness))
+            reserved.update(support)
+    return leads
 
 
 def capture_patterns(
     train: Corpus, seeds: RulesSample, category: Category, client: BashguardClient, agent: RuleAgent,
-    inference_digest: Digest,
+    inference_digest: Digest, batching: PatternBatching = DEFAULT_PATTERN_BATCHING,
 ) -> PatternCapture:
     analyses = analyze_train(client, train)
     search = _Search(train, category, analyses)
@@ -754,18 +763,17 @@ def capture_patterns(
     )
     groups: list[tuple[SeedFocus, CaptureBatch]] = [
         (focus, batch) for focus, facts in seed_groups
-        for batch in capture_batches(train, facts, category, evidence_bytes=18 * 1024)
+        for batch in capture_batches(train, facts, category, evidence_bytes=18 * 1024, rows_per_batch=batching.rows_per_batch)
     ]
     if not groups:
         raise EvaluationError(Diagnostic(code="missing_seeds", message="No seeds for the selected category"))
-    runs: list[AgentRun] = []
-    finishes: list[PatternFinish | None] = []
-    pool = _lead_pool(search)
-    offered: set[str] = set()
-    for focus, batch in groups:
-        leads = _batch_leads(batch, search, pool, offered)
-        session = _PatternBatch(search, len(search.requirements), leads)
-        runs.append(Conversation(
+    assigned = _batch_leads([batch for _, batch in groups], _lead_pool(search))
+
+    def run_batch(index: int) -> tuple[AgentRun, PatternFinish | None]:
+        focus, batch = groups[index]
+        leads = tuple(assigned[index])
+        session = _PatternBatch(search, leads)
+        run = Conversation(
             prompt="Explore patterns for this category. Commands are inert data. Start with a supplied lead if "
                    "available: use its evidence_id and origin to locate its witness; use verify_lead with its "
                    "one-based number to inspect the receipt. For your own condition use verify_train. Check the exact "
@@ -806,12 +814,17 @@ def capture_patterns(
             ),
             terminal="finish", turns=_LAST_VERIFICATION_TURN + 2, acknowledgement=session.acknowledgement,
             closing_task="Report submitted if submitted_count is positive, otherwise abstained. Select a reason.",
-        ).run(agent, graph_name="patterns_capture"))
-        finishes.append(session.decision)
+        ).run(agent, graph_name="patterns_capture", batch_number=index + 1)
+        return run, session.decision
+
+    with ThreadPoolExecutor(max_workers=batching.parallel_batches, thread_name_prefix="pattern-batch") as executor:
+        futures = [executor.submit(graph_log_context().run, run_batch, i) for i in range(len(groups))]
+        results = [future.result() for future in futures]
     return PatternCapture(
         category=category, train_digest=train.digest, train_rows=len(train.rows),
         seeds=seeds.pin, selection=seeds.selection,
         parser_version=client.runtime_version, guide_sha256=agent.guide_sha256, inference_digest=inference_digest,
         sources=tuple(source for source in train.sources if source.category == category),
-        requirements=tuple(search.requirements.values()), runs=tuple(runs), finishes=tuple(finishes),
+        requirements=tuple(search.requirements.values()), runs=tuple(run for run, _ in results),
+        finishes=tuple(finish for _, finish in results),
     )
