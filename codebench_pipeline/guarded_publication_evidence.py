@@ -8,12 +8,12 @@ from pydantic import JsonValue, TypeAdapter
 from codebench_pipeline.batch_labeling_ranked import QUOTA_DEFERRED, QUOTA_RECEIPT
 from codebench_pipeline.dataframe_schemas import LabelingAttemptsTable, model_records
 from codebench_pipeline.dataset_finalization import normalized_command
-from codebench_pipeline.dataset_records import CandidateRecord
+from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.grounding_sources import CandidateEvidence
-from codebench_pipeline.grounding_tables import verify_live_support
+from codebench_pipeline.grounding_tables import verify_jury_support, verify_live_support
 from codebench_pipeline.guarded_publication_selection import REQUIRED_CONTRIBUTIONS
 from codebench_pipeline.human_review import CompletionToken, HumanReviewError, ReviewDecision
-from codebench_pipeline.labeling_tables import failures_from_attempts
+from codebench_pipeline.labeling_tables import attempted_machine_labels, failures_from_attempts
 from codebench_pipeline.models import Digest
 from codebench_pipeline.release_stage_settings import DatasetReleaseConfig
 from codebench_pipeline.repository_receipts import RepositoryRun, sha256
@@ -84,6 +84,9 @@ class ReleaseExecution:
         if settings.digest != authorization.mapping_digest:
             raise HumanReviewError("stale", "Release mapping differs from the authorized configuration")
         attempts = inputs.attempts()
+        verify_jury_support(attempts, expected_binding=settings.expected_jury_binding)
+        merged = inputs.frame("merged_command_candidates")
+        counts = reconciled_counts(inputs, attempts, merged)
         candidates = model_records(inputs.resolved.reviewed, CandidateRecord)
         verify_live_support(
             attempts,
@@ -97,7 +100,6 @@ class ReleaseExecution:
             captures[candidate.candidate_id] = ReleaseSource(
                 source.origin_id, source.capture_sha256, source.source_binding
             )
-        merged = inputs.frame("merged_command_candidates")
         baseline: set[str] = set()
         if "source_weight" not in inputs.resolved.reviewed:
             for candidate in model_records(merged, CandidateRecord):
@@ -111,7 +113,7 @@ class ReleaseExecution:
             run.dataset_id,
             authorization.mapping_digest,
             attempts,
-            reconciled_counts(inputs, attempts, merged),
+            counts,
             captures,
             frozenset(baseline),
             {
@@ -138,6 +140,13 @@ def reconciled_counts(
     failures = failures_from_attempts(attempts)
     dedup = inputs.frame("deduplicated_annotations")
     eligible = inputs.resolved.reviewed
+    label_by_id = attempted_machine_labels(attempts)
+    if any(
+        label_by_id.get(label.candidate_id) != label
+        for frame in (proposed, dedup, eligible)
+        for label in model_records(frame, LabelDecision)
+    ):
+        raise HumanReviewError("stale", "Snapshot machine labels differ from the verified labeling attempts")
     duplicates = TypeAdapter(list[dict[str, JsonValue]]).validate_python(dedup.attrs.get("duplicates"))
     category_exclusions = TypeAdapter(list[dict[str, JsonValue]]).validate_python(
         eligible.attrs.get("category_exclusions")

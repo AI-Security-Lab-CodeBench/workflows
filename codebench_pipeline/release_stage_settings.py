@@ -101,6 +101,7 @@ class DatasetReleaseConfig(ConfigArtifact):
     limit_per_risk: ReleaseCap
     collection: LabelingSources
     grounding: ReleaseGroundingConfig
+    expected_jury_binding: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def digest(self) -> Digest:

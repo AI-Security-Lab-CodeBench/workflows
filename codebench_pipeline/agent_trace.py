@@ -44,7 +44,7 @@ type ToolName = Literal[
     "test_draft",
     "keep_draft",
 ]
-type _NodeName = Literal["complete", "tools", "choose", "search"]
+type _NodeName = Literal["complete", "tools", "reconcile", "choose", "search"]
 type _Status = Literal["ok", "error"]
 
 _LOG_INFO: Final = ContextVar[Callable[[str], None] | None]("graph_log_info", default=None)

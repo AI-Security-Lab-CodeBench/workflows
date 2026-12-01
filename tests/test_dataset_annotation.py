@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -213,9 +214,11 @@ class DatasetAnnotationTests(unittest.TestCase):
                     )
                     with self.assertRaises(expected_error):
                         annotate([candidate], documentation(), rules, config(), root)
-                captured = list(root.glob("label/*/stdout.jsonl"))
-                self.assertEqual(len(captured), 1)
-                self.assertEqual(captured[0].read_text(), native_response(value).stdout)
+                (captured,) = root.glob("label/*/receipt.json")
+                receipt = json.loads(captured.read_text(encoding="utf-8"))
+                expected_digest = hashlib.sha256(native_response(value).stdout.encode()).hexdigest()
+                self.assertEqual(receipt["stdout_sha256"], expected_digest)
+                self.assertFalse((captured.parent / "stdout.jsonl").exists())
 
     def test_structured_inference_validates_an_off_hint_match_and_grounded_other(self) -> None:
         rules = make_rules()

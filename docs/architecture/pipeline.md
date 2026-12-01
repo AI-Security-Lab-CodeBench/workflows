@@ -269,3 +269,4 @@ after migration, older clients reject the new format at the same path, even
 when no requests are outstanding.
 
 The labeling, review and release decisions are explained in [How commands become release rows](algorithms.md).
+For optional model adjudication inside labeling, see [Labeler and jury configuration](labeling-jury.md). The jury checks a row before proposal admission; it does not replace human review or authorize release.

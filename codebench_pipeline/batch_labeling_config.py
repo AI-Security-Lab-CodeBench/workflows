@@ -5,6 +5,7 @@ from pydantic_core import PydanticCustomError
 
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.inference_capacity import CapacityConfig
+from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import TypedConfig
 
@@ -13,6 +14,12 @@ InferenceMode = Literal["guarded", "plain"]
 RowConcurrency = Annotated[int, Field(ge=1, le=64)]
 MaximumGroundingTurns = Annotated[int, Field(ge=0)]
 ReasoningEffort = Annotated[str, Field(pattern=r"^(none|low|high|max)$")]
+ReconciliationRounds = Annotated[int, Field(ge=0)]
+
+
+class JuryConfig(TypedConfig):
+    model: ModelConfig
+    max_reconciliation_rounds: ReconciliationRounds = 2
 
 
 class BatchPromptConfig(TypedConfig):
@@ -20,6 +27,11 @@ class BatchPromptConfig(TypedConfig):
     reasoning_effort: ReasoningEffort | None = None
     row_concurrency: RowConcurrency = 8
     maximum_grounding_turns: MaximumGroundingTurns = 5
+    labeler_model: ModelConfig | None = Field(default=None, exclude_if=lambda model: model is None)
+    jury: JuryConfig | None = Field(default=None, exclude_if=lambda jury: jury is None)
+
+    def producer(self, registered_model: ModelConfig) -> ModelConfig:
+        return self.labeler_model or registered_model
 
 
 class BatchLabelingConfig(BatchPromptConfig):
@@ -31,9 +43,15 @@ class BatchLabelingConfig(BatchPromptConfig):
 
     @model_validator(mode="after")
     def guarded_requires_capacity(self) -> "BatchLabelingConfig":
-        if self.inference_mode == "guarded" and self.capacity is None:
+        if self.labeler_model is not None and self.inference_mode != "plain":
+            raise PydanticCustomError("strict_producer_transport", "An alternate labeler requires plain inference")
+        if self.uses_guarded_transport and self.capacity is None:
             raise PydanticCustomError("guarded_capacity", "Guarded labeling requires capacity settings")
         return self
+
+    @property
+    def uses_guarded_transport(self) -> bool:
+        return self.inference_mode == "guarded"
 
     def require_capacity(self) -> CapacityConfig:
         if self.capacity is None:
@@ -53,6 +71,8 @@ class DeclaredBatchLabelingConfig(BatchPromptConfig):
             reasoning_effort=self.reasoning_effort,
             row_concurrency=self.row_concurrency,
             maximum_grounding_turns=self.maximum_grounding_turns,
+            labeler_model=self.labeler_model,
+            jury=self.jury,
             backend_revision=self.backend_revision,
             inference_mode=self.inference_mode,
             grounding=self.grounding,

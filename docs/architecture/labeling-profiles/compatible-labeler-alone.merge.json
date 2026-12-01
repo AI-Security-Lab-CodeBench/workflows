@@ -1,0 +1,13 @@
+{
+  "batch": {
+    "inference_mode": "plain",
+    "jury": null,
+    "labeler_model": {
+      "provider": "openai_compatible",
+      "base_url": "https://labeler.example.invalid/v1",
+      "model": "your-served-labeler-id",
+      "api_key_env": "CODEBENCH_LABELER_API_KEY",
+      "structured_output": "json_schema"
+    }
+  }
+}

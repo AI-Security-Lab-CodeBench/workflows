@@ -22,8 +22,10 @@ from codebench_pipeline.dataframe_schemas import (
     LabelingAttemptsTable,
     LabelingFailuresTable,
     ProposedAnnotationsTable,
+    model_records,
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
+from codebench_pipeline.dataset_records import LabelDecision
 from codebench_pipeline.finalization_table_asset import (
     FINALIZATION_TABLE_IO,
     LABELING_INPUT,
@@ -33,12 +35,13 @@ from codebench_pipeline.finalization_table_asset import (
     projection_output,
 )
 from codebench_pipeline.finalization_table_io import retain_failed_finalization
-from codebench_pipeline.grounding_tables import GuardedLabeling, verify_live_support
+from codebench_pipeline.grounding_tables import GuardedLabeling, verify_jury_support, verify_live_support
 from codebench_pipeline.labeling_checkpoint_io import LABELING_ATTEMPTS, labeling_generation_identity
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import (
+    attempted_machine_labels,
     failures_from_attempts,
     proposed_from_attempts,
 )
@@ -77,7 +80,7 @@ def annotation_assets() -> list[AssetsDefinition]:
             raise IntegrityError("Labeling input hooks did not prepare the attempt")
         signature, scratch_root = filtered_commands.attempt
         settings = mapped_config.labeling_attempts
-        if settings.batch.inference_mode == "guarded":
+        if settings.batch.uses_guarded_transport:
             paths = labeling_runtime.require_current(context.partition_key, dataset_io_manager)
             batch = settings.batch.bind_capacity(paths.state_directory, paths.expected_model_path)
             expected_model_path = paths.expected_model_path
@@ -87,7 +90,7 @@ def annotation_assets() -> list[AssetsDefinition]:
         labeling = GuardedLabeling(
             mapped_config,
             batch,
-            labeling_runtime.execution(settings.model.api_key_env, settings.batch.grounding),
+            labeling_runtime.execution(settings.model.api_key_env, settings.batch.grounding, batch),
         )
         identity = labeling_generation_identity(context.partition_key, signature, expected_model_path)
         commands = filtered_commands.commands
@@ -133,6 +136,13 @@ def annotation_assets() -> list[AssetsDefinition]:
         labeling_attempts: ProjectionInput,
         mapped_config: ProposalRules,
     ) -> Output[DataFrame[ProposedAnnotationsTable]]:
+        if labeling_attempts.cached is not None:
+            verify_jury_support(labeling_attempts.attempts, expected_binding=mapped_config.expected_jury_binding)
+            cached = model_records(labeling_attempts.cached, LabelDecision)
+            if {label.candidate_id: label for label in cached} != attempted_machine_labels(
+                labeling_attempts.attempts
+            ):
+                raise IntegrityError("Cached proposal machine labels differ from labeling attempts")
         return projection_output(
             labeling_attempts,
             ProposedAnnotationsTable,

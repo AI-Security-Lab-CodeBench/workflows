@@ -73,6 +73,8 @@ class _Message(BaseModel):
     content: str | None = None
     reasoning_content: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
+    refusal: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    function_call: JsonValue = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _Choice(BaseModel):
@@ -88,6 +90,21 @@ class Completion(BaseModel):
     model: str
     choices: list[_Choice] = Field(min_length=1, max_length=1)
     usage: dict[str, JsonValue] = Field(default_factory=dict)
+    error: JsonValue = Field(default=None, exclude_if=lambda value: value is None)
+    incomplete_details: JsonValue = Field(default=None, exclude_if=lambda value: value is None)
+    status: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def is_complete(self) -> bool:
+        message = self.choices[0].message
+        return (
+            self.error is None
+            and self.incomplete_details is None
+            and self.status in {None, "completed"}
+            and message.refusal is None
+            and message.function_call is None
+            and bool(self.id.strip())
+        )
 
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
@@ -137,11 +154,16 @@ def _unique_score_keys(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValu
     return fields
 
 
-def submitted_value(arguments: str) -> JsonValue:
+def submitted_value(arguments: str, *, strict_quotes: bool = False) -> JsonValue:
     envelope = _OBJECT.validate_json(arguments)
     if envelope.keys() != {"outcome"}:
         raise ValueError("Expected a single outcome object")
-    return envelope["outcome"]
+    outcome = envelope["outcome"]
+    if not strict_quotes:
+        return outcome
+    fields = _OBJECT.validate_python(outcome)
+    quotes = _OBJECT.validate_python(fields["grounding_quotes"])
+    return {**fields, "grounding_quotes": {identity: quote for identity, quote in quotes.items() if quote is not None}}
 
 
 def page_evidence_id(candidate: CandidateRecord, page: LivePage) -> str:
@@ -188,6 +210,7 @@ class LiveSupport(_Strict):
     pages: dict[str, LivePage]
     quotes: dict[str, str]
     rationale: str
+    producer_evidence_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def documentation(self, candidate: CandidateRecord, grounding: GroundingOrigins) -> list[SemanticSnippet]:
         if not self.pages or self.pages.keys() != self.quotes.keys() or not self.rationale.strip():

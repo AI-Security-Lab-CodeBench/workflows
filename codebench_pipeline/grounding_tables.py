@@ -28,6 +28,8 @@ from codebench_pipeline.grounding_sources import CandidateEvidence
 from codebench_pipeline.grounding_tools import GroundingConfig, GroundingOrigins
 from codebench_pipeline.keenable_receipts import CaptureLock
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
+from codebench_pipeline.labeling_jury import verify_jury_consensus
+from codebench_pipeline.labeling_jury_protocol import JuryReceipt
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, validate_attempts
 from codebench_pipeline.labeling_stage_settings import LabelingSources
 from codebench_pipeline.repository_config import SourceWeight
@@ -36,6 +38,8 @@ from codebench_pipeline.stage_configuration import GuardedLabelingConfig
 from codebench_pipeline.storage import IntegrityError
 
 SUPPORT_ATTR: Final = "labeling_support"
+JURY_ATTR: Final = "labeling_jury"
+JURY_BINDING_ATTR: Final = "labeling_jury_binding"
 _HISTORICAL_SUPPORT_ATTR: Final = "v2_labeling_support"
 _SUPPORT: Final = TypeAdapter(dict[str, str])
 
@@ -60,6 +64,30 @@ def verify_live_support(
     for identity in successes.keys() if selected is None else selected:
         attempt = successes[identity]
         LiveSupport.model_validate_json(supports[identity]).verify(attempt, attempt, grounding)
+
+
+def verify_jury_support(
+    frame: DataFrame[LabelingAttemptsTable], *, expected_binding: str | None = None
+) -> None:
+    """Verify exact success coverage and bind every final proposal to its consensus."""
+    binding = frame.attrs.get(JURY_BINDING_ATTR)
+    raw = frame.attrs.get(JURY_ATTR)
+    if binding is None and raw is None and expected_binding is None:
+        return
+    if not isinstance(binding, str) or (expected_binding is not None and binding != expected_binding):
+        raise IntegrityError("Labeling frame lacks the expected jury role binding")
+    receipts = _SUPPORT.validate_python(raw)
+    supports = labeling_supports(frame)
+    successes = {
+        item.candidate_id: item for item in model_records(frame, LabelingAttempt) if item.status == "success"
+    }
+    if receipts.keys() != successes.keys() or not successes.keys() <= supports.keys():
+        raise IntegrityError("Labeling frame jury receipts do not cover its successful rows")
+    for identity, attempt in successes.items():
+        receipt = JuryReceipt.model_validate_json(receipts[identity])
+        if receipt.binding != binding:
+            raise IntegrityError("Labeling frame contains a mismatched jury role binding")
+        verify_jury_consensus(receipt, attempt, LiveSupport.model_validate_json(supports[identity]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +151,7 @@ class GuardedLabeling:
         )
         settings = self.mapped.labeling_attempts
         rules = self.mapped.rules
+        role_binding = self.execution.nonsecret_binding(self.batch, settings.model)
         ranked = RankedLabeling(
             rules,
             settings.model,
@@ -139,6 +168,7 @@ class GuardedLabeling:
                 settings.model,
                 self.batch,
                 implementation=generation.identity if generation is not None else "live-grounding",
+                execution_binding=role_binding,
             )
             return run_prepared_batches(
                 packet,
@@ -178,6 +208,14 @@ class GuardedLabeling:
                 "deferred": deferred,
             },
         }
+        if self.batch.jury is not None:
+            frame.attrs[JURY_BINDING_ATTR] = role_binding
+            frame.attrs[JURY_ATTR] = {
+                attempt.candidate_id: ranked.row_evidence(attempt, "jury.json")
+                for attempt in outcomes
+                if attempt.status == "success"
+            }
+            verify_jury_support(frame, expected_binding=role_binding)
         return frame
 
     def attempts_for_generation(

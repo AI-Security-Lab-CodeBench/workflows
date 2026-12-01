@@ -24,6 +24,7 @@ from codebench_pipeline.dataset_annotation import (
 from codebench_pipeline.dataset_config import AnnotationConfig
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.dataset_tables import proposed_annotations
+from codebench_pipeline.grounding_tables import verify_jury_support
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, label_attempt, validate_attempts
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.models import SemanticSnippet
@@ -100,6 +101,7 @@ def proposed_from_attempts(
     attempts: DataFrame[LabelingAttemptsTable],
     rules: ProposalRules,
 ) -> DataFrame[ProposedAnnotationsTable]:
+    verify_jury_support(attempts, expected_binding=rules.expected_jury_binding)
     outcomes = model_records(attempts, LabelingAttempt)
     candidates = model_records(attempts, CandidateRecord)
     validate_attempts(candidates, outcomes, rules)
@@ -129,3 +131,11 @@ def failures_from_attempts(attempts: DataFrame[LabelingAttemptsTable]) -> DataFr
     frame = LabelingFailuresTable.validate(failed)
     frame.attrs = dict(attempts.attrs)
     return frame
+
+
+def attempted_machine_labels(attempts: DataFrame[LabelingAttemptsTable]) -> dict[str, LabelDecision]:
+    return {
+        attempt.candidate_id: attempt.label
+        for attempt in model_records(attempts, LabelingAttempt)
+        if attempt.label is not None
+    }

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from codebench_pipeline.batch_labeling import BatchExecution
+from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.dataframe_io import DataFrameIOManager
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.grounding_tools import GroundingCredentials, LiveGroundingConfig
@@ -45,10 +46,19 @@ class LabelingRuntime:
     def keenable_admission(self) -> KeenableAdmissionLedger:
         return KeenableAdmissionLedger(self.dataset_home / "keenable-admission")
 
-    def execution(self, model_api_key_env: str | None, grounding: LiveGroundingConfig) -> BatchExecution:
-        return BatchExecution(
-            model_api_key=self.credential(model_api_key_env) if model_api_key_env is not None else None,
-            grounding=GroundingCredentials.bind(
+    def execution(
+        self, model_api_key_env: str | None, grounding: LiveGroundingConfig, batch: BatchLabelingConfig | None = None
+    ) -> BatchExecution:
+        key_env = (
+            batch.labeler_model.api_key_env
+            if batch is not None and batch.labeler_model is not None
+            else model_api_key_env
+        )
+        return BatchExecution.bind(
+            self.credential(key_env) if key_env is not None else None,
+            GroundingCredentials.bind(
                 grounding, self.credential, keenable_ledger=self.keenable_admission
             ),
+            batch,
+            credential=self.credential,
         )

@@ -17,6 +17,7 @@ from codebench_pipeline.dataframe_io import AssetReference
 from codebench_pipeline.dataset_config import AnnotationConfig
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.dataset_registry import read_registered_spec
+from codebench_pipeline.labeling_completion import labeling_role_binding
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, validate_attempts
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.labeling_stage_settings import LabelingRules
@@ -424,6 +425,8 @@ def run_evaluation(
         "row_concurrency": batch.row_concurrency,
         "maximum_grounding_turns": batch.maximum_grounding_turns,
     }
+    if (role_binding := labeling_role_binding(batch, config.model)) is not None:
+        run_settings["labeling_role_binding"] = role_binding
     out.mkdir(parents=True, exist_ok=False)
     _write(
         out / "run-input.json",
@@ -444,7 +447,7 @@ def run_evaluation(
         config.model,
         batch,
         out / "inference",
-        execution=runtime.execution(config.model.api_key_env, batch.grounding) if runtime else None,
+        execution=runtime.execution(config.model.api_key_env, batch.grounding, batch) if runtime else None,
         maximum_context_characters=config.max_request_bytes,
     )
     elapsed = time.monotonic() - started

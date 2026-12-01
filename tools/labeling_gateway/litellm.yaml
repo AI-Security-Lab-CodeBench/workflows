@@ -1,0 +1,30 @@
+model_list:
+  - model_name: gpt-6-luna
+    model_info:
+      mode: responses
+    litellm_params:
+      model: chatgpt/gpt-6-luna
+      max_parallel_requests: 2
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  disable_spend_logs: true
+  disable_error_logs: true
+
+litellm_settings:
+  drop_params: false
+  turn_off_message_logging: true
+  redact_user_api_key_info: true
+  callbacks: []
+  success_callback: []
+  failure_callback: []
+  request_timeout: 180
+
+router_settings:
+  num_retries: 0
+  max_fallbacks: 0
+  fallbacks: []
+  context_window_fallbacks: []
+  content_policy_fallbacks: []
+  default_fallbacks: []
+  fallback_on_unsupported_params: false

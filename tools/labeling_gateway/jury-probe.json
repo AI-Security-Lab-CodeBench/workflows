@@ -1,0 +1,19 @@
+{
+  "model": "gpt-6-luna",
+  "messages": [{"role": "user", "content": "For this synthetic test, return a verdict of agree."}],
+  "max_completion_tokens": 4096,
+  "stream": false,
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "typed_response",
+      "strict": true,
+      "schema": {
+        "type": "object",
+        "properties": {"verdict": {"type": "string", "enum": ["agree"]}},
+        "required": ["verdict"],
+        "additionalProperties": false
+      }
+    }
+  }
+}

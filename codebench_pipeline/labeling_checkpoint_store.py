@@ -26,6 +26,12 @@ class _ConversationCheckpoint(FrozenModel):
     rows: list[BatchRow]
 
 
+def _terminal(row: BatchRow) -> bool:
+    return row.attempt.status == "success" or (
+        row.attempt.failure_code.startswith("jury_") and {"jury.json", "verified.json"} <= row.files.keys()
+    )
+
+
 def _checkpoint_digest(value: str) -> str:
     if re.fullmatch(r"[a-f0-9]{64}", value) is None:
         raise IntegrityError("Labeling checkpoint requires a SHA-256 address")
@@ -57,7 +63,7 @@ class LabelingCheckpointCache:
             checkpoint.generation != generation
             or checkpoint.batch != batch
             or not checkpoint.rows
-            or any(row.attempt.status != "success" for row in checkpoint.rows)
+            or not all(_terminal(row) for row in checkpoint.rows)
         ):
             raise IntegrityError("Labeling checkpoint differs from its complete conversation address")
         return checkpoint.rows
@@ -72,7 +78,7 @@ class LabelingCheckpointCache:
                 raise IntegrityError("Shared operation receipt differs from its content address")
             path = self.operation_root.joinpath(*(repository_component(part) for part in key.split("/")))
             publish_bytes(path, body)
-        if not rows or any(row.attempt.status != "success" for row in rows):
+        if not rows or not all(_terminal(row) for row in rows):
             return
         store = ObjectStore(StorageConfig(local_root=str(self.root), prefix="labeling-checkpoints-v1"))
         checkpoint = _ConversationCheckpoint(generation=generation, batch=batch, rows=rows)
