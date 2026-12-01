@@ -179,6 +179,13 @@ The registered rules policy accepts `pattern_batching: {"rows_per_batch": 16,
 "parallel_batches": 32}` (the defaults). The byte limit can split a batch earlier.
 Each batch has its own conversation on a worker thread; all threads share the
 gateway's inference limit. Leads are allocated round-robin before inference.
+Discovery considers literal short option bundles and long option names. In a
+direct pipeline it can suggest an exact selector-only invocation, without
+claiming a particular destination or runtime effect. Credential-like excerpts
+are withheld before composing the model packet; their row IDs remain available.
+When the same pair of programs appears under different reviewed decisions,
+capture can also present two masked witnesses for contrast. This is discovery
+evidence; the agent must propose a condition and verify it on the full train set.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.

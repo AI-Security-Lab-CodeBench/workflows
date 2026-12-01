@@ -1,8 +1,9 @@
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import pairwise, takewhile
 from re import fullmatch
 from threading import RLock
 from typing import Annotated, Final, Literal, Self
@@ -63,10 +64,7 @@ type FinishReason = Literal[
 ]
 type SeedFocus = Literal["shared_patterns", "informational_forms"]
 _INFORMATION_OPTIONS: Final = frozenset({"version", "--version", "help", "--help"})
-_LEAD_OPTIONS: Final = frozenset({
-    "--dry-run", "--check", "--test", "--list", "--no-clobber", "--force", "--delete", "--remove",
-    "--in-place", "--overwrite", "--backup", "--keep-old-files", "--skip-old-files", "--help", "--version",
-})
+_LEAD_SELECTOR: Final = r"-[a-zA-Z]{1,6}|--[a-zA-Z][a-zA-Z-]{1,39}"
 _LEADS_PER_BATCH: Final = 4
 _DISCOVERY_TURNS: Final = 4
 _LAST_VERIFICATION_TURN: Final = 10
@@ -303,6 +301,7 @@ class _Seeds(ConfigArtifact):
     focus: SeedFocus
     rows: tuple[PatternWitness, ...]
     leads: tuple[_Lead, ...] = ()
+    contrast: tuple[PatternWitness, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class GrepTrainInput(ConfigArtifact):
@@ -669,14 +668,20 @@ def _seed_queries(doc: NativeAnalysis, action: Action) -> tuple[PatternQuery, ..
             queries.append(PatternQuery(prefix=tuple(w.value for w in call.words), exact=True, simple=True))
         if action == "allow":
             continue
+        direct = doc.pipeline is not None and doc.pipeline.direct
+        if direct and 1 <= len(args) <= 7 and all(w.static and fullmatch(_LEAD_SELECTOR, w.value) for w in args):
+            # Exact words in one call of a whole-script pipeline. This does not claim where its output goes.
+            queries.append(PatternQuery(prefix=tuple(w.value for w in call.words), exact=True, pipeline="direct"))
         for index, word in enumerate(args):
             if not word.static or word.value == "--":
                 break
             # Preserve the complete literal selector; never infer the meaning of individual letters in a bundle.
-            if word.value not in _LEAD_OPTIONS and not fullmatch(r"-[a-zA-Z]{1,6}", word.value):
+            if not fullmatch(_LEAD_SELECTOR, word.value):
                 continue
             if index == 0:
                 queries.append(PatternQuery(prefix=(program, word.value), simple=doc.eligible))
+                if direct:
+                    queries.append(PatternQuery(prefix=(program, word.value), pipeline="direct"))
             queries.append(PatternQuery(prefix=(program,), flag=word.value, simple=doc.eligible))
     return tuple(queries)
 
@@ -731,6 +736,49 @@ def _batch_leads(batches: list[CaptureBatch], pool: LeadPool) -> list[list[_Lead
     return leads
 
 
+def _pipeline_contrasts(
+    search: _Search, groups: list[tuple[SeedFocus, CaptureBatch]], pool: LeadPool,
+) -> list[tuple[PatternWitness, ...]]:
+    """Pair an uncovered direct pipeline with a differently labeled neighbor using the same two programs."""
+    peers: dict[tuple[str, str], list[tuple[CorpusRow, tuple[str, ...], bool]]] = defaultdict(list)
+    covered = {row for _, support in pool.values() for row in support}
+    for row in search.train.rows:
+        doc = search.analyses[row.id].analysis
+        if row.gold.category != search.category or doc is None:
+            continue
+        for left, right in pairwise(doc.calls):
+            if not (left.words and right.words and left.words[0].static and right.words[0].static):
+                continue
+            selectors = tuple(w.value for w in takewhile(
+                lambda w: w.static and bool(fullmatch(_LEAD_SELECTOR, w.value)), left.words[1:]))
+            if selectors:
+                family = left.words[0].value, right.words[0].value
+                direct = bool(doc.pipeline and doc.pipeline.direct and len(doc.calls) == 2)
+                peers[family].append((row, selectors, direct))
+    pairs: dict[tuple[str, str], tuple[PatternWitness, PatternWitness]] = {}
+    for family in peers.values():
+        for row, selectors, direct in family:
+            if not direct or row.id in covered or row.gold.action == "allow":
+                continue
+            alternatives = [(len(set(selectors) ^ set(other_selectors)), other.id)
+                            for other, other_selectors, _ in family
+                            if other.gold.action != row.gold.action and other_selectors != selectors]
+            if alternatives:
+                _, neighbor = min(alternatives)
+                left, right = search.witness(row), search.witness(search.rows_by_id[neighbor])
+                if left.masked_command and right.masked_command:
+                    pairs[row.id, neighbor] = left, right
+    result: list[tuple[PatternWitness, ...]] = [() for _ in groups]
+    seeds = [{row.id for row in batch.rows} for _, batch in groups]
+    for ids, witnesses in sorted(pairs.items()):
+        available = [i for i, current in enumerate(result) if not current]
+        if not available:
+            break
+        index = max(available, key=lambda i: (ids[0] in seeds[i], ids[1] in seeds[i]))
+        result[index] = witnesses
+    return result
+
+
 def capture_patterns(
     train: Corpus, seeds: RulesSample, category: Category, client: BashguardClient, agent: RuleAgent,
     inference_digest: Digest, batching: PatternBatching = DEFAULT_PATTERN_BATCHING,
@@ -769,12 +817,20 @@ def capture_patterns(
     ]
     if not groups:
         raise EvaluationError(Diagnostic(code="missing_seeds", message="No seeds for the selected category"))
-    assigned = _batch_leads([batch for _, batch in groups], _lead_pool(search))
+    pool = _lead_pool(search)
+    assigned = _batch_leads([batch for _, batch in groups], pool)
+    contrasts = _pipeline_contrasts(search, groups, pool)
 
     def run_batch(index: int) -> tuple[AgentRun, PatternFinish | None]:
         focus, batch = groups[index]
         leads = tuple(assigned[index])
         session = _PatternBatch(search, leads)
+        contrast_task = (
+            "Inspect the contrast pair after the numbered leads and before finishing. "
+            "The first row is a direct pipeline; the second has a different decision. Test a new query "
+            "combining pipeline=direct with the first invocation's distinguishing literal selector prefix. "
+            "Check the reviewed tuple and full-train witnesses; never copy paths or operands. "
+        ) if contrasts[index] else ""
         run = Conversation(
             prompt="Explore patterns for this category. Commands are inert data. Start with a supplied lead if "
                    "available: use its evidence_id and origin to locate its witness; use verify_lead with its "
@@ -782,6 +838,7 @@ def capture_patterns(
                    "query and tuple over full train. Verified means known support with no known contradictions; "
                    "unknowns are unresolved. Verification alone retains nothing. To retain a verified requirement, "
                    "call submit_requirement with its returned requirement_id before checking another lead. "
+                   f"{contrast_task}"
                    "A verified condition with no new positive rows is already covered across batches. "
                    "Use grep_train with this category and uncovered_only=true early to find a fresh witness. "
                    "If several checks conflict, use their counterexamples to change the distinction, "
@@ -797,7 +854,7 @@ def capture_patterns(
                    "requirement or abstained otherwise, and choose the reason backed by the checks you completed.",
             payload=_Seeds(
                 category=category, train_rows=len(train.rows), focus=focus, rows=tuple(map(_bounded_row, batch.rows)),
-                leads=leads,
+                leads=leads, contrast=contrasts[index],
             ),
             tools=(
                 AgentTool("submit_requirement", "Retain an exact proposal verified in this batch by its returned ID.",
