@@ -5,7 +5,7 @@ import pytest
 from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, NativeCall, NativeWord
 from codebench_pipeline.rules_contracts import Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
-from codebench_pipeline.rules_patterns import _batch_leads, _lead_pool, _PatternBatch, _Search
+from codebench_pipeline.rules_patterns import _batch_leads, _displayable, _lead_pool, _PatternBatch, _Search
 from codebench_pipeline.rules_similarity import CaptureBatch
 from scripts.check_agent_revision import join_batches
 from scripts.pattern_trial_worker import check_proposals
@@ -17,7 +17,7 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
     allow = ask.model_copy(update={"action": "allow"})
     examples = (
         ("reader -n one", ask), ("reader -n two", ask), ("reader -n three", allow),
-        ("reader -q four", ask), ("reader -q five", ask),
+        ("reader -qv four", ask), ("reader -qv five", ask),
         ("viewer -q six", ask), ("viewer -q seven", ask), ("viewer -n eight", allow),
         ("viewer -v nine", ask), ("viewer -v nine", ask),
     )
@@ -37,6 +37,7 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
     search = _Search(train, "CAT-3", analyses)
+    assert _displayable("reader -qv") and not _displayable("reader api_key=" + "X" * 24)
     pool = _lead_pool(search)
     indices_by_batch = [(0, 3), (5, 8)]
     batches = [CaptureBatch(id="fixture", category="CAT-3", sources=(), next_rule_id="fixture-01",

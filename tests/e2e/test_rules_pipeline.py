@@ -29,7 +29,7 @@ from codebench_pipeline.dataset_cli import configure_rules
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.model_config import ModelConfig
-from codebench_pipeline.openai_transport import complete
+from codebench_pipeline.openai_transport import HTTPResponse
 from codebench_pipeline.rules_agents import RuleAgent
 from codebench_pipeline.rules_artifacts import RULES_EVAL_KEY, FinalizedRules
 from codebench_pipeline.rules_construction import Construction, construct_rules
@@ -742,7 +742,7 @@ def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) 
             # All 32 workers must have verified the same still-unclaimed condition.
             thread_ids.add(get_native_id())
             ready.wait()
-        return complete(url, body, key, timeout)
+        return HTTPResponse(json.dumps(_complete(json.loads(body), empty=False)).encode(), None)
 
     monkeypatch.setitem(globals(), "_capture_action", action)
     with _services(empty=False) as services, graph_log(logs.append, {"MLFLOW_TRACKING_URI": "fixture"}.get):
@@ -753,7 +753,8 @@ def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) 
         capture = capture_patterns(train, sample, "CAT-3", BashguardClient(services.origin, _RUNTIME), agent,
                                    digest, PatternBatching(rows_per_batch=1))
     assert len(thread_ids) == count
-    assert all(run.status == "finished" and not run.failures for run in capture.runs)
+    failures = [(run.status, run.diagnostics) for run in capture.runs if run.status != "finished" or run.failures]
+    assert not failures
     assert len(capture.requirements) == sum(f.outcome == "submitted" for f in capture.finishes) == 1
     graphs = [parse_graph(line) for line in logs]
     assert {g.batch_number for g in graphs} == set(range(1, count + 1))

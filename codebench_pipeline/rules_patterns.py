@@ -42,6 +42,7 @@ from codebench_pipeline.rules_sampling import RulesSample
 from codebench_pipeline.rules_similarity import AgentRun, CaptureBatch, capture_batches, json_string_bytes
 from codebench_pipeline.storage import fingerprint
 from codebench_pipeline.typed_config import ConfigArtifact
+from scripts.dataset_schema import SECRET_PATTERNS
 
 _JSON = TypeAdapter(dict[str, JsonValue])
 PATTERN_GUIDE: Final = """{
@@ -351,7 +352,7 @@ def analyze_train(client: BashguardClient, train: Corpus) -> dict[str, AnalysisR
 
 
 def _displayable(excerpt: str) -> bool:
-    return bool(excerpt) and json_string_bytes(excerpt) <= 1800
+    return bool(excerpt) and json_string_bytes(excerpt) <= 1800 and not any(p.search(excerpt) for p in SECRET_PATTERNS)
 
 
 def _bounded_row(row: CaptureRow) -> PatternWitness:
@@ -671,7 +672,8 @@ def _seed_queries(doc: NativeAnalysis, action: Action) -> tuple[PatternQuery, ..
         for index, word in enumerate(args):
             if not word.static or word.value == "--":
                 break
-            if word.value not in _LEAD_OPTIONS and not fullmatch(r"-[a-zA-Z]", word.value):
+            # Preserve the complete literal selector; never infer the meaning of individual letters in a bundle.
+            if word.value not in _LEAD_OPTIONS and not fullmatch(r"-[a-zA-Z]{1,6}", word.value):
                 continue
             if index == 0:
                 queries.append(PatternQuery(prefix=(program, word.value), simple=doc.eligible))
