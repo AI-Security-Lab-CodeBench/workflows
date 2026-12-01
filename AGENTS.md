@@ -106,10 +106,18 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
   changes. Verify deploy changes with synthetic settings and actual service
   connectivity. Do not use real providers, credentials or review data for QA.
 
+## Work on master
+
+- Keep local `master` and `origin/master` in sync. Fetch at the start of work
+  and before publishing. Fast-forward when possible; if both sides have new
+  commits, integrate them while preserving unrelated edits and published history.
+- Commit each verified, scoped checkpoint directly to `master` as soon as it
+  is ready, and push it to `origin/master` immediately. Routine pushes to
+  `origin/master` are authorized without asking again. Verify both refs point
+  to the same commit after the push. No force-push or AI attribution.
+
 ## Change the pipeline
 
-- Work on `master` in `CodeBench-workflows`; preserve unrelated edits. Commit
-  verified, scoped work and push to `origin master`. No force-push or AI attribution.
 - Use the canonical implementation. Read [orchestration](docs/architecture/pipeline.md)
   or [algorithms](docs/architecture/algorithms.md) for the affected contract;
   update a guide when that contract changes. For Dagster work, read
