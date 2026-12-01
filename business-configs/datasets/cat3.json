@@ -25,7 +25,8 @@
     "model": {
       "provider": "openai_compatible",
       "model": "qwen38-27b-fp8",
-      "base_url": "http://codebench-llm:8016/v1",
+      "base_url": "http://litellm:4000/v1",
+      "api_key_env": "CODEBENCH_LITELLM_API_KEY",
       "max_output_tokens": 8192,
       "temperature": 0
     },

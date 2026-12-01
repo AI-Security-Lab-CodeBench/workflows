@@ -1,0 +1,60 @@
+"""Run a single LiteLLM worker using an environment-supplied capacity limit."""
+
+import json
+import logging
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import yaml
+
+_CONFIG = Path(__file__).with_name("config.yaml")
+
+
+def positive_integer(name: str, maximum: int, default: str = "") -> int:
+    raw = os.environ.get(name, default)
+    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= maximum:
+        raise SystemExit(f"Set {name} to an integer in [1, {maximum}]")
+    return int(raw)
+
+
+def main() -> None:
+    limit = positive_integer("CODEBENCH_QWEN_CONCURRENCY", 128)
+    maximum_waiting = positive_integer("CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE", 128, "32")
+    wait_seconds = positive_integer("CODEBENCH_INFERENCE_WAIT_SECONDS", 600, "90")
+    backend = urlsplit(os.environ["CODEBENCH_QWEN_BACKEND_URL"])
+    if (
+        backend.scheme not in {"http", "https"} or not backend.hostname
+        or backend.username or backend.password or backend.query or backend.fragment or backend.path != "/v1"
+    ):
+        raise SystemExit("CODEBENCH_QWEN_BACKEND_URL must be an HTTP(S) base URL ending in /v1")
+    worker = os.environ["CODEBENCH_LITELLM_API_KEY"]
+    admin = os.environ["LITELLM_MASTER_KEY"]
+    if len(worker) < 32 or len(admin) < 32 or worker == admin:
+        raise SystemExit("Set distinct inference and LiteLLM administrator keys of at least 32 characters")
+    config = yaml.safe_load(_CONFIG.read_text())
+    config["model_list"][0]["litellm_params"]["max_parallel_requests"] = limit
+    if not os.environ.get("CODEBENCH_QWEN_API_KEY"):
+        config["model_list"][0]["litellm_params"]["api_key"] = "unused"
+    rendered = Path("/tmp/codebench-litellm/config.yaml")
+    rendered.parent.mkdir(mode=0o700, exist_ok=True)
+    rendered.write_text(json.dumps(config))
+    # LiteLLM resolves custom_auth relative to the generated configuration.
+    rendered.with_name("gateway_auth.py").unlink(missing_ok=True)
+    rendered.with_name("gateway_auth.py").symlink_to(_CONFIG.with_name("gateway_auth.py"))
+    os.environ["CONFIG_FILE_PATH"] = str(rendered)
+    # Import the app after configuring its existing proxy lifespan.
+    import uvicorn
+    from admission import Admission
+    from litellm.proxy.proxy_server import app
+
+    # LiteLLM's built-in exception traces can contain the private upstream URL
+    # and response body. The configured callback still returns an HTTP status.
+    logging.getLogger("LiteLLM Proxy").setLevel(logging.CRITICAL)
+    logging.getLogger("LiteLLM").setLevel(logging.CRITICAL)
+    app.add_middleware(Admission, qwen_limit=limit, maximum_waiting=maximum_waiting, queue_timeout=wait_seconds)
+    uvicorn.run(app, host="0.0.0.0", port=4000, workers=1, access_log=False, timeout_graceful_shutdown=890)
+
+
+if __name__ == "__main__":
+    main()

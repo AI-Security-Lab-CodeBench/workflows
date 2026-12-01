@@ -24,7 +24,7 @@ from .native_tool_intents import (
     native_environment,
     verify_native_model,
 )
-from .openai_transport import complete, parse_completion, strict_schema
+from .openai_transport import complete, inference_agent, parse_completion, strict_schema
 
 T = TypeVar("T", bound=BaseModel)
 JSON: Final = TypeAdapter(JsonValue)
@@ -135,6 +135,7 @@ def typed_request(schema: type[BaseModel], system: str, prompt: str, config: Mod
     return _json(request)
 
 
+@inference_agent("evaluation")
 def infer_typed(
     schema: type[T],
     system: str,

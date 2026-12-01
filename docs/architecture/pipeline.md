@@ -240,7 +240,13 @@ When a model proposes a context outside the selected seed's vocabulary, discover
 
 The dataset bundle sets a separate output token limit and timeout for discovery. Discovery uses the labeling endpoint, served model, credential binding and reasoning policy by default. A distinct plain discovery binding does not inherit the labeling reasoning policy. When guard admission is configured, discovery shares the capacity ledger and never falls back to plain inference. With the updated configuration registered and `KEENABLE_API_KEY` available to the service, run `python3 scripts/stack.py through datasets/keenable/command_candidates` to build the candidate table without running labeling.
 
-**Guarded SGLang admission.** Guarded labeling and discovery may overlap HTTP
+**Shared inference.** Deployed model callers use the [Compose LiteLLM
+gateway](shared-inference.md). Each generation uses one slot from its model's
+pool. Capacity waiting occurs inside LiteLLM, including for historical guarded
+bindings. Registered snapshots and old receipts keep their original binding.
+
+**Standalone guarded SGLang admission.** Outside a deployment that sets
+`CODEBENCH_INFERENCE_GATEWAY`, guarded labeling and discovery may overlap HTTP
 completions across processes. Each request reserves the server's chat-template
 token count plus its requested `max_completion_tokens`, and one request slot.
 The context limit still applies to the same prompt and output budget; the guard

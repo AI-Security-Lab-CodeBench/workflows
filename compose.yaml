@@ -19,8 +19,6 @@ x-app: &app
   env_file:
     - path: ${CODEBENCH_PIPELINE_ENV_FILE:-.env.pipeline}
       format: raw
-  extra_hosts:
-    codebench-llm: ${CODEBENCH_LLM_IP:?Set the model server IP in the private deployment env file}
   dns:
     - ${CODEBENCH_DNS_SERVER:-1.1.1.1}
   environment:
@@ -31,6 +29,7 @@ x-app: &app
     AWS_SHARED_CREDENTIALS_FILE: /run/codebench-s3/credentials
     AWS_ENDPOINT_URL_S3: http://minio:9000
     MLFLOW_TRACKING_URI: http://mlflow:5000
+    CODEBENCH_INFERENCE_GATEWAY: http://litellm:4000/v1
   volumes:
     - type: volume
       source: dataset-data
@@ -44,6 +43,8 @@ x-app: &app
       condition: service_healthy
     minio-init:
       condition: service_completed_successfully
+    litellm:
+      condition: service_healthy
 
 services:
   webserver:
@@ -68,6 +69,46 @@ services:
   daemon:
     <<: *app
     command: ["dagster-daemon", "run", "-w", "/opt/codebench/config/workspace.yaml"]
+
+  litellm:
+    image: ${CODEBENCH_LITELLM_IMAGE:-codebench/litellm:local}
+    pull_policy: never
+    build:
+      context: deploy
+      dockerfile: litellm.Dockerfile
+    labels: *runtime-labels
+    init: true
+    read_only: true
+    restart: unless-stopped
+    stop_grace_period: 15m
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: ${CODEBENCH_LITELLM_ENV_FILE:-.env.litellm}
+        format: raw
+    environment:
+      CHATGPT_TOKEN_DIR: /var/lib/codebench-litellm/chatgpt
+      LITELLM_LOG: ERROR
+      LITELLM_TELEMETRY: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      PYTHONDONTWRITEBYTECODE: "1"
+    dns:
+      - ${CODEBENCH_DNS_SERVER:-1.1.1.1}
+    volumes:
+      - litellm-data:/var/lib/codebench-litellm
+    networks:
+      - backend
+      - inference-egress
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   bashguard:
     image: ${CODEBENCH_BASHGUARD_IMAGE:-codebench/bashguard:unconfigured}
@@ -269,6 +310,8 @@ services:
 networks:
   worker-egress:
     driver: bridge
+  inference-egress:
+    driver: bridge
   backend:
     driver: bridge
     internal: true
@@ -276,6 +319,8 @@ networks:
     driver: bridge
 
 volumes:
+  litellm-data:
+    labels: *runtime-labels
   dataset-data:
     labels: *runtime-labels
   review-postgres:

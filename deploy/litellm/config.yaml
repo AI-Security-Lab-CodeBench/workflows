@@ -1,0 +1,42 @@
+model_list:
+  - model_name: qwen38-27b-fp8
+    litellm_params:
+      model: openai/qwen38-27b-fp8
+      api_base: os.environ/CODEBENCH_QWEN_BACKEND_URL
+      api_key: os.environ/CODEBENCH_QWEN_API_KEY
+      timeout: 800
+      max_retries: 0
+  - model_name: gpt-6-luna
+    model_info:
+      mode: responses
+    litellm_params:
+      model: chatgpt/gpt-6-luna
+      max_parallel_requests: 2
+      timeout: 180
+      max_retries: 0
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  custom_auth: gateway_auth.authorize
+  custom_auth_run_common_checks: true
+  disable_spend_logs: true
+  disable_error_logs: true
+  trusted_proxy_ranges: []
+
+litellm_settings:
+  drop_params: false
+  turn_off_message_logging: true
+  redact_user_api_key_info: true
+  callbacks: [gateway_auth.private_upstream]
+  success_callback: []
+  failure_callback: []
+
+router_settings:
+  num_retries: 0
+  max_fallbacks: 0
+  fallbacks: []
+  context_window_fallbacks: []
+  content_policy_fallbacks: []
+  default_fallbacks: []
+  fallback_on_unsupported_params: false
+  disable_cooldowns: true

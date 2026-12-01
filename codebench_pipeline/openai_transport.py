@@ -1,13 +1,29 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from email.message import Message
 from typing import IO
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from .agent_events import InferenceError, parse_json
+
+_AGENT = ContextVar("inference_agent", default="other")
+
+
+@contextmanager
+def inference_agent(name: str) -> Generator[None]:
+    token = _AGENT.set(name)
+    try:
+        yield
+    finally:
+        _AGENT.reset(token)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -85,8 +101,22 @@ def reasoning_template_kwargs(effort: str | None) -> dict[str, JsonValue] | None
     return {"reasoning_effort": effort}
 
 
+def inference_gateway() -> str | None:
+    return os.environ.get("CODEBENCH_INFERENCE_GATEWAY") or None
+
+
 def complete(url: str, body: bytes, key: str | None, timeout: float) -> HTTPResponse:
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if gateway := inference_gateway():
+        path = urlsplit(url).path
+        route = next((suffix for suffix in ("/chat/completions", "/responses") if path.endswith(suffix)), None)
+        if route is None:
+            raise InferenceError("The inference gateway only supports generation routes")
+        key = os.environ.get("CODEBENCH_LITELLM_API_KEY")
+        if not key:
+            raise InferenceError("Missing pipeline inference credential")
+        url = gateway.rstrip("/") + route
+        headers["X-CodeBench-Inference-Agent"] = _AGENT.get()
     if key is not None:
         headers["Authorization"] = "Bearer " + key
     request = Request(url, data=body, headers=headers, method="POST")

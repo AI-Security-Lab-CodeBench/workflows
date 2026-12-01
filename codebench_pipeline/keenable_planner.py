@@ -26,7 +26,7 @@ from .keenable_policy import (
 )
 from .keenable_receipts import CallReceipt, Lead, SearchDecision, SearchFeedback, SearchPlanReceipt
 from .keenable_transport import search_payload
-from .openai_transport import complete, parse_completion
+from .openai_transport import complete, inference_agent, parse_completion
 from .producer_trace import capture_completion, completion_span
 
 _PROMPT: Final = (
@@ -92,6 +92,7 @@ class SearchPlanner:
             ).encode()
         )
 
+    @inference_agent("discovery")
     def decide(self, ledger: Ledger, turn: "_PlanningTurn") -> tuple[CallReceipt, SearchDecision]:
         prompt = {
             "available": [

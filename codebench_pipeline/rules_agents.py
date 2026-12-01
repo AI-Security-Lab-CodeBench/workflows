@@ -23,7 +23,7 @@ from codebench_pipeline.agent_trace import (
 from codebench_pipeline.batch_labeling_protocol import Completion, ToolCall, tool_schema
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import Digest
-from codebench_pipeline.openai_transport import HTTPResponse, complete
+from codebench_pipeline.openai_transport import HTTPResponse, complete, inference_agent
 from codebench_pipeline.rules_authoring import Inspection, PredicatePreview
 from codebench_pipeline.rules_capture_grounding import (
     DocumentationDiscovery,
@@ -275,6 +275,7 @@ class Conversation:
             recover = turn == last_turn and code == "output_limit" and self.recovery is not None
             return Command(update={"turn": turn}, goto="complete" if turn < last_turn or recover else END)
 
+        @inference_agent("rules")
         def complete_turn(state: _State) -> Command[str]:
             nonlocal repair, status
             turn = state["turn"] + 1

@@ -33,7 +33,7 @@ from .inference_capacity_state import (
     CapacityUnavailable as CapacityUnavailable,
 )
 from .models import Digest
-from .openai_transport import HTTPResponse, NoRedirect, complete
+from .openai_transport import HTTPResponse, NoRedirect, complete, inference_gateway
 from .producer_trace import capture_completion, completion_span
 from .storage import IntegrityError, fingerprint
 from .typed_config import TypedConfig
@@ -791,6 +791,10 @@ def guarded_complete(
     remain quarantined; this API intentionally provides no reset. This bounds
     admission against reported capacity, not hardware or external scheduling.
     """
+    if gateway := inference_gateway():
+        # A deployment has one admission owner. Historical guarded bindings
+        # must not take a second reservation or query the old model endpoint.
+        return complete(gateway.rstrip("/") + "/chat/completions", body, key, timeout)
     if not math.isfinite(timeout) or timeout <= 0:
         raise CapacityUnavailable("invalid_timeout")
     base, root = _endpoint(base_url)
