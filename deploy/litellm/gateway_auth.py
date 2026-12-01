@@ -11,7 +11,6 @@ from litellm.proxy._types import UserAPIKeyAuth
 ROUTES = {"/v1/chat/completions", "/v1/responses"}
 QWEN_MODEL = "qwen38-27b-fp8"
 LUNA_MODEL = "gpt-6-luna"
-_MODELS = [QWEN_MODEL, LUNA_MODEL]
 # Only accept protocol fields used by CodeBench. LiteLLM also supports request
 # fields for changing credentials, API bases, routing and upstream headers.
 _FIELDS = {
@@ -21,19 +20,23 @@ _FIELDS = {
 }
 
 
+def available_models() -> list[str]:
+    return [QWEN_MODEL] if os.environ.get("CODEBENCH_LITELLM_QWEN_ONLY") == "1" else [QWEN_MODEL, LUNA_MODEL]
+
+
 async def authorize(request: Request, api_key: str) -> UserAPIKeyAuth:
     if not hmac.compare_digest(api_key.encode(), os.environ["CODEBENCH_LITELLM_API_KEY"].encode()):
         raise HTTPException(401, "Invalid inference credential")
     if request.method != "POST" or request.url.path not in ROUTES:
         raise HTTPException(403, "Credential is scoped to inference")
-    return UserAPIKeyAuth(api_key=api_key, user_id="codebench-pipeline", models=_MODELS)
+    return UserAPIKeyAuth(api_key=api_key, user_id="codebench-pipeline", models=available_models())
 
 
 def inference_model(payload: object, path: str) -> str:
     if not isinstance(payload, dict):
         raise ValueError("Unsupported inference request")
     fields = cast(dict[str, object], payload)
-    if fields.keys() - _FIELDS or fields.get("model") not in _MODELS:
+    if fields.keys() - _FIELDS or fields.get("model") not in available_models():
         raise ValueError("Unsupported inference request")
     if fields.get("stream", False) is not False:
         raise ValueError("CodeBench inference routes require nonstreaming requests")

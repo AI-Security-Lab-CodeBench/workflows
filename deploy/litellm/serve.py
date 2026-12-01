@@ -13,6 +13,7 @@ _CONFIG = Path(__file__).with_name("config.yaml")
 
 
 class Deployment(TypedDict):
+    model_name: str
     litellm_params: dict[str, object]
 
 
@@ -44,7 +45,11 @@ def main() -> None:
     admin = os.environ["LITELLM_MASTER_KEY"]
     if len(worker) < 32 or len(admin) < 32 or worker == admin:
         raise SystemExit("Set distinct inference and LiteLLM administrator keys of at least 32 characters")
+    from gateway_auth import available_models
+
+    models = available_models()
     config = cast(ProxyConfig, yaml.safe_load(_CONFIG.read_text(encoding="utf-8")))  # pyright: ignore[reportUnknownMemberType]
+    config["model_list"] = [deployment for deployment in config["model_list"] if deployment["model_name"] in models]
     config["model_list"][0]["litellm_params"]["max_parallel_requests"] = limit
     if not os.environ.get("CODEBENCH_QWEN_API_KEY"):
         config["model_list"][0]["litellm_params"]["api_key"] = "unused"

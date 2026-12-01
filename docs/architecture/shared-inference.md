@@ -1,11 +1,12 @@
 # Shared inference
 
-Compose runs one LiteLLM process with one deployment each for
-`qwen38-27b-fp8` and `gpt-6-luna`. Webserver and daemon use
+Production Compose runs one LiteLLM process with a single
+`qwen38-27b-fp8` deployment. Webserver and daemon use
 `http://litellm:4000/v1`, including when a stored configuration has an older
 endpoint. Labeling, discovery, rules, synthetic pilot subprocesses and
-evaluation use the same gateway. It serves nonstreaming Chat Completions
-and Luna Responses; it rejects request-level credentials and URL overrides.
+evaluation use the same Qwen pool. The gateway rejects other models,
+request-level credentials and URL overrides. It serves nonstreaming Chat
+Completions. Workers with the gateway configured cannot launch native inference.
 Tool execution and grounding remain in the callers.
 
 LiteLLM's native per-deployment limit remains a hard backstop. An extension in
@@ -14,7 +15,7 @@ contention. It dispatches round-robin between agent roles and FIFO within
 each role. An agent can use all slots when alone. A slot belongs to a single
 request, including if its caller disconnects during generation. Excess
 pending work beyond the configured per-role bound returns `503`; exceeding
-the queue deadline returns `504`. Qwen and Luna have separate capacity.
+the queue deadline returns `504`.
 Keep one proxy worker and replica; starting additional replicas multiplies
 the physical concurrency limit.
 
@@ -22,7 +23,7 @@ The proxy scrapes the Qwen scheduler every 250 ms, plus scrape time. It
 pauses new Qwen work when the backend has any waiting requests, used KV
 blocks reach the configured threshold (50% by default), or its metrics are
 missing, invalid, or more than two seconds old. Waiting requests keep
-their normal queue deadline. Active generations and Luna continue. The
+their normal queue deadline. Active generations continue. The
 proxy resumes admission automatically on healthy telemetry. It returns
 `503` from readiness during a pause; Compose checks liveness separately.
 
@@ -56,14 +57,24 @@ Through the deployed proxy, 36 requests per setting completed without error.
 One client reached 0.912 req/s; two reached 1.670 req/s (173.68 output tok/s),
 with p95 increases of 0.101 s, 0.151 s and 0.209 s across the three workloads.
 Four clients sharing two slots completed without `429`; queueing raised p95
-to 3.063 s, 3.083 s and 4.051 s. These results support two Qwen slots.
+to 3.063 s, 3.083 s and 4.051 s. This was the initial latency-oriented setting.
 
-Use the private `.env.litellm` template for settings. For Luna, provision its
-dedicated ChatGPT token in the `litellm-data` volume at
-`/var/lib/codebench-litellm/chatgpt/auth.json` with `0600` permissions;
-LiteLLM refreshes it in place. The [host smoke instructions](../../tools/labeling_gateway/README.md)
-describe how to obtain a separate credential. No Luna credential is required
-for Qwen. Never put the upstream URL or master key in the worker environment.
+For batch throughput, the direct backend completed 144 requests at each of
+eight and 16 concurrent clients, without errors. Throughput rose from
+3.182 to **7.215 req/s** (329.54 to **747.24 output tok/s**). At 16, peak KV
+usage was 5.70%, with one sample reporting a single waiting request. The
+24-client trial hit the scheduler queue stop threshold and was discontinued.
+The batch deployment uses **16 shared Qwen slots**. CAT-3 can run up to
+**32 rows** in a labeling packet so it can fill generation slots while
+other rows are grounding. Grounding still has its own organization quota.
+The live gateway delivered **7.401 req/s** (768.04 output tok/s) with 16
+clients. With 32 clients it completed all 144 requests at **7.301 req/s**;
+the backend still peaked at 16 running requests, with no scheduler queue
+observed and 5.48% peak KV usage.
+
+Use the private `.env.litellm` template for settings. Never put the
+upstream URL or master key in the worker environment. Luna remains
+available in the separate synthetic test configuration.
 
 Before changing the cap or replacing the proxy, drain pipeline work and
 check backend metrics for zero running and queued generations. Use
@@ -77,8 +88,8 @@ and `/opt/codebench-litellm/test_proxy.py`.
 The proxy writes `qwen-inflight` on its persistent volume before dispatching
 Qwen work and removes it once all admitted calls have confirmed terminal
 responses. If a timeout, upstream transport error, or process loss leaves
-that marker, the Qwen pool stays fenced across replacement. Luna keeps
-serving. To recover, confirm from the Qwen server that the previous proxy
+that marker, the Qwen pool stays fenced across replacement. To recover,
+confirm from the Qwen server that the previous proxy
 can no longer submit and the scheduler has drained, remove the marker from
 the gateway volume, then restart the proxy. The health readiness endpoint
 reports `503` while Qwen is fenced.

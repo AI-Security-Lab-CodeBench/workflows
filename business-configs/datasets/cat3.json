@@ -35,7 +35,7 @@
       "backend_revision": "qwen38-27b-fp8",
       "inference_mode": "plain",
       "reasoning_effort": "none",
-      "row_concurrency": 8,
+      "row_concurrency": 32,
       "maximum_grounding_turns": 5,
       "grounding": {
         "allowed_domains": [

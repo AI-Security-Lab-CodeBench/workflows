@@ -24,7 +24,7 @@ from .native_tool_intents import (
     native_environment,
     verify_native_model,
 )
-from .openai_transport import complete, inference_agent, parse_completion, strict_schema
+from .openai_transport import complete, inference_agent, inference_gateway, parse_completion, strict_schema
 
 T = TypeVar("T", bound=BaseModel)
 JSON: Final = TypeAdapter(JsonValue)
@@ -49,6 +49,8 @@ def _save(path: Path, text: str, key: str | None) -> None:
 def _native(
     prompt: tuple[str, str], config: ModelConfig, receipt: dict[str, JsonValue], *, exact_model: bool
 ) -> str:
+    if inference_gateway():
+        raise InferenceError("Native inference is unavailable when the shared inference gateway is configured")
     system, user = prompt
     with tempfile.TemporaryDirectory(prefix="codebench-typed-infer-") as temporary:
         workdir = Path(temporary)
@@ -165,7 +167,9 @@ def infer_typed(
     }
     key: str | None = None
     try:
-        if config.api_key_env is not None:
+        if inference_gateway() and config.provider == "openai_compatible":
+            key = os.environ.get("CODEBENCH_LITELLM_API_KEY")
+        elif config.api_key_env is not None:
             key = os.environ.get(config.api_key_env)
             if not key or not key.strip() or "\r" in key or "\n" in key:
                 raise InferenceError("Configured API key environment variable is missing or invalid")
