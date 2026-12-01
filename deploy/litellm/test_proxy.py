@@ -7,11 +7,13 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -20,71 +22,104 @@ MODEL = "qwen38-27b-fp8"
 
 class Fixture(BaseHTTPRequestHandler):
     gate = threading.Condition()
-    starts = []
+    starts: list[str] = []
     active = 0
     peak = 0
+    release_first = threading.Event()
     release = threading.Event()
 
-    def log_message(self, *_):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/codex/responses":
+            assert self.headers["Authorization"] == "Bearer synthetic-luna-token"
+            assert payload["model"] == "gpt-6-luna"
+            self.reply(200, {
+                "id": "resp-synthetic", "object": "response", "model": "gpt-6-luna",
+                "created_at": 1, "status": "completed", "parallel_tool_calls": False,
+                "output": [{
+                    "id": "msg-synthetic", "type": "message", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "synthetic Luna", "annotations": []}],
+                }],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            })
+            return
         tag = payload["messages"][-1]["content"]
+        assert isinstance(tag, str)
         with self.gate:
             self.starts.append(tag)
             Fixture.active += 1
             Fixture.peak = max(Fixture.peak, Fixture.active)
             self.gate.notify_all()
         try:
-            if tag.startswith("long-"):
+            if tag == "long-0":
+                self.release_first.wait(10)
+            elif tag.startswith("long-"):
                 self.release.wait(10)
             if tag == "fail":
                 status = 500
-                result = {"error": {"message": f"private upstream {self.server.server_address}"}}
+                result: dict[str, object] = {"error": {"message": f"private upstream {self.server.server_address}"}}
             else:
                 status = 200
+                choice: dict[str, object] = {
+                    "index": 0, "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "synthetic"},
+                }
                 result = {
                     "id": f"cmpl-{tag}", "object": "chat.completion", "created": 1, "model": MODEL,
-                    "choices": [{
-                        "index": 0, "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": "synthetic"},
-                    }],
+                    "choices": [choice],
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
                 }
                 if payload.get("tools"):
                     assert payload["chat_template_kwargs"] == {"enable_thinking": False}
-                    result["choices"][0]["finish_reason"] = "tool_calls"
-                    result["choices"][0]["message"] = {
+                    choice["finish_reason"] = "tool_calls"
+                    choice["message"] = {
                         "role": "assistant", "content": None,
                         "tool_calls": [{
                             "id": "call_1", "type": "function",
                             "function": {"name": "submit", "arguments": '{"ok":true}'},
                         }],
                     }
-            encoded = json.dumps(result).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.end_headers()
-            self.wfile.write(encoded)
+            self.reply(status, result)
         finally:
             with self.gate:
                 Fixture.active -= 1
 
+    def reply(self, status: int, result: dict[str, object]) -> None:
+        encoded = json.dumps(result).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
 
 class ProxyTest(unittest.TestCase):
-    def test_scoped_route_and_shared_fair_limit(self):
-        with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as upstream:
+    def test_scoped_route_and_shared_fair_limit(self) -> None:
+        with (
+            ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as upstream,
+            tempfile.TemporaryDirectory() as state,
+        ):
             thread = threading.Thread(target=upstream.serve_forever, daemon=True)
             thread.start()
             url = f"http://127.0.0.1:{upstream.server_port}"
             key = "sk-" + secrets.token_hex(32)
+            chatgpt = Path(state) / "chatgpt"
+            chatgpt.mkdir()
+            (chatgpt / "auth.json").write_text(json.dumps({
+                "access_token": "synthetic-luna-token", "account_id": "synthetic-account",
+                "expires_at": time.time() + 3600,
+            }))
             proxy_env = {
                 **os.environ,
                 "CODEBENCH_QWEN_BACKEND_URL": url + "/v1",
                 "CODEBENCH_QWEN_CONCURRENCY": "2",
                 "CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE": "2",
+                "CODEBENCH_INFERENCE_STATE_DIR": state,
+                "CHATGPT_API_BASE": url + "/codex",
+                "CHATGPT_TOKEN_DIR": str(chatgpt),
                 "CODEBENCH_LITELLM_API_KEY": key,
                 "LITELLM_MASTER_KEY": "sk-" + secrets.token_hex(32),
                 "LITELLM_LOCAL_MODEL_COST_MAP": "True",
@@ -93,14 +128,26 @@ class ProxyTest(unittest.TestCase):
             proxy = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py"))], env=proxy_env)
             try:
                 self.wait_ready(proxy)
-                self.exercise(key, url)
+                self.exercise(key, url, Path(state))
             finally:
+                Fixture.release_first.set()
                 Fixture.release.set()
+                proxy.terminate()
+                proxy.wait(timeout=20)
+            proxy = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py"))], env=proxy_env)
+            try:
+                self.wait_ready(proxy)
+                with self.assertRaises(HTTPError) as failure:
+                    urlopen("http://127.0.0.1:4000/health/readiness", timeout=5)
+                with failure.exception as response:
+                    self.assertEqual(response.status, 503)
+                print("Qwen stayed fenced after process replacement")
+            finally:
                 proxy.terminate()
                 proxy.wait(timeout=20)
                 upstream.shutdown()
 
-    def wait_ready(self, proxy):
+    def wait_ready(self, proxy: subprocess.Popen[bytes]) -> None:
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline and proxy.poll() is None:
             try:
@@ -111,10 +158,13 @@ class ProxyTest(unittest.TestCase):
                 time.sleep(0.1)
         self.fail(f"LiteLLM not ready: {proxy.poll()}")
 
-    def exercise(self, key, backend_url):
+    def exercise(self, key: str, backend_url: str, state: Path) -> None:
         endpoint = "http://127.0.0.1:4000"
 
-        def call(tag, group="labeling", *, bearer=key, path="/v1/chat/completions", **fields):
+        def call(
+            tag: str, group: str = "labeling", *, bearer: str = key,
+            path: str = "/v1/chat/completions", **fields: object,
+        ) -> tuple[int, dict[str, Any]]:
             body = json.dumps({
                 "model": MODEL, "max_completion_tokens": 32, "stream": False,
                 "messages": [{"role": "user", "content": tag}], **fields,
@@ -132,7 +182,9 @@ class ProxyTest(unittest.TestCase):
                 self.assertNotIn(backend_url.encode(), result)
                 self.assertNotIn(backend_url, str(response.headers))
                 self.assertNotIn("x-litellm-model-api-base", response.headers)
-                return response.status, json.loads(result)
+                status = response.status
+                assert isinstance(status, int)
+                return status, json.loads(result)
 
         self.assertEqual(call("blocked", bearer="wrong")[0], 401)
         self.assertEqual(call("blocked", api_base="http://example.invalid")[0], 400)
@@ -147,7 +199,6 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(result["model"], MODEL)
-        self.assertEqual(call("fail")[0], 502)
         with concurrent.futures.ThreadPoolExecutor(5) as executor:
             first = [executor.submit(call, f"long-{index}") for index in range(2)]
             with Fixture.gate:
@@ -169,6 +220,17 @@ class ProxyTest(unittest.TestCase):
             self.assertFalse(late.done())
             self.assertTrue(all(not future.done() for future in backlog))
             self.assertEqual(Fixture.active, 2)
+            luna = Request(endpoint + "/v1/responses", data=json.dumps({
+                "model": "gpt-6-luna", "input": "Synthetic probe", "stream": False,
+            }).encode(), headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+            with urlopen(luna, timeout=5) as response:
+                self.assertEqual(json.load(response)["output"][0]["content"][0]["text"], "synthetic Luna")
+            luna_status, luna_result = call("luna-chat", "labeling", model="gpt-6-luna")
+            self.assertEqual(luna_status, 200, luna_result)
+            self.assertEqual(luna_result["choices"][0]["message"]["content"], "synthetic Luna")
+            Fixture.release_first.set()
+            with Fixture.gate:
+                self.assertTrue(Fixture.gate.wait_for(lambda: "late-discovery" in Fixture.starts, timeout=5))
             Fixture.release.set()
             for future in [*first, late, *backlog]:
                 status, result = future.result()
@@ -177,6 +239,11 @@ class ProxyTest(unittest.TestCase):
         self.assertNotIn("abandoned", Fixture.starts)
         self.assertLess(Fixture.starts.index("late-discovery"), Fixture.starts.index("backlog-0"))
         print(f"synthetic upstream peak={Fixture.peak}; queued requests=3; completion order={Fixture.starts}")
+        self.assertFalse((state / "qwen-inflight").exists())
+        self.assertEqual(call("fail")[0], 502)
+        self.assertTrue((state / "qwen-inflight").exists())
+        self.assertEqual(call("fenced")[0], 503)
+        self.assertNotIn("fenced", Fixture.starts)
 
 
 if __name__ == "__main__":
