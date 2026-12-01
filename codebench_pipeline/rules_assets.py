@@ -91,7 +91,9 @@ _DEDUP_TYPE: Final = mapping_type(ConstructionDedup)
 _FINAL_TYPE: Final = PythonObjectDagsterType(FinalizedRules, name="FinalizedRules")
 
 
-def _agent(context: AssetExecutionContext, settings: AgentSettings, guide_sha256: str) -> RuleAgent:
+def _agent(
+    context: AssetExecutionContext, settings: AgentSettings, guide_sha256: str, *, pattern_capture: bool = False,
+) -> RuleAgent:
     credential: Callable[[str], str] = context.resources.rules_model_environment
     key = settings.model.api_key_env
     return RuleAgent(
@@ -100,6 +102,7 @@ def _agent(context: AssetExecutionContext, settings: AgentSettings, guide_sha256
         guide=settings.guide,
         guide_sha256=guide_sha256,
         max_request_bytes=settings.max_request_bytes,
+        pattern_capture=pattern_capture,
         api_key=credential(key) if key is not None else None,
     )
 
@@ -141,7 +144,8 @@ def patterns_capture(
     environment: Callable[[str], str] = context.resources.rules_model_environment
     with graph_log(context.log.info, environment):
         result = capture_patterns(
-            train, sample, settings.category, client, _agent(context, settings.agent, PATTERN_GUIDE_DIGEST),
+            train, sample, settings.category, client,
+            _agent(context, settings.agent, PATTERN_GUIDE_DIGEST, pattern_capture=True),
             settings.agent.inference_digest,
         )
     if any(run.status != "finished" for run in result.runs):
@@ -288,7 +292,7 @@ def rules_finalize(
             or build.capture.parser_version != settings.runtime.version or build.guide_sha256 != settings.policy.guide_sha256
             or build.authoring_sha256 != CONSTRUCTION_PROMPT_DIGEST
             or build.capture.guide_sha256 != PATTERN_GUIDE_DIGEST or build.capture.selection != settings.policy.sample
-            or build.capture.inference_digest != settings.inference_digest
+            or build.capture.inference_digest != (settings.pattern_inference_digest or settings.inference_digest)
             or build.inference_digest != settings.inference_digest
             or build.capture_digest != sha256(build.capture.model_dump_json().encode()).hexdigest()
         ):

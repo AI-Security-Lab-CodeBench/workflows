@@ -145,6 +145,44 @@ For packaged QA before rollout, run an affected scenario with
 `scripts/stack.py e2e <pytest-node> --image codebench/app:<git-sha>`. The harness
 uses a one-off worker and a disposable review database.
 
+**Pattern-capture tuning.** From this checkout, use the repository Python
+environment and OpenCode with the `judge` and `tuner` profiles:
+
+```sh
+.venv/bin/python scripts/check_agent_revision.py --revision HEAD \
+  --category CAT-1 --trial-dir "$HOME/private-trials/capture-001"
+```
+
+The revision must already be deployed to the shared stack. This command runs
+only `capture_patterns` (including its settings mapping). It requires MLflow
+projection and authorized payload tracing: the first model call supplies the
+actual masked evidence for each batch. The trace's accepted requirement IDs
+must account for the immutable run output exactly. Raw packets, model replies,
+session IDs and the report belong in a private directory outside Git.
+Repeat the same command and directory to resume. To inspect an existing run
+without materializing, add `--run-id UUID`; older untagged runs do not establish
+which revision produced them.
+
+Before reading the output, the judge searches the pinned category and proposes
+conditions with witness IDs. The worker applies the deployed capturer's full
+train verifier. The judge then reviews the human and structured statements,
+their witnesses and actual MLflow calls. A batch passes only with at least one
+readable verified requirement, no readability defect and no confirmed missed
+condition with additional support. Zero submissions fail even when the judge
+finds nothing else. The score is the fraction of passing batches. The tuner
+receives development results and proposes the next intervention; its prediction
+is not a measured improvement. Exit codes: `0` all batches passed, `1`
+measured quality failure, `2` incomplete evaluation. For paired trials, add
+`--incumbent /private/path/to/report.json` to compare pinned inputs and rubric.
+
+The optional `pattern_temperature` in the registered rules policy defaults to
+zero and affects capture only. The registered model and actual serving build
+identify the backend; changing the revision string does not change the service.
+Prompts, tool schemas and turn schedules are versioned with the application.
+The capture cycle reserves a submission opportunity after its last verification
+turn. An ordinary release is required before measuring a changed revision on
+the shared stack.
+
 1. On an existing deployment, run
    `rules-register --migrate --runtime-version "$RUNTIME_VERSION" --guide-sha256 "$GUIDE_SHA256"`.
    This copies the exact active categories and evaluator origin from the last

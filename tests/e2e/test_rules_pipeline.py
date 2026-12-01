@@ -224,10 +224,13 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             assert prior[6]["evidence"]["positive_count"] == 2
             return "submit_requirement", {"requirement_id": prior[6]["evidence"]["requirement_id"]}
         if step == 8:
-            return "verify_train", pipe
+            return "verify_train", echo
         if step == 9:
-            assert prior[8]["evidence"]["new_positive_count"] == 2
-            return "submit_requirement", {"requirement_id": prior[8]["evidence"]["requirement_id"]}
+            assert prior[8]["evidence"]["new_positive_count"] == 0
+            return "verify_train", pipe
+        if step == 10:
+            assert prior[9]["evidence"]["new_positive_count"] == 2
+            return "submit_requirement", {"requirement_id": prior[9]["evidence"]["requirement_id"]}
         return finish(True)
     candidates = [spec("allow", prefix=["zrok", "version"], exact=True, simple=True)] if category == "CAT-3" else [
         spec("ask", prefix=["date"], simple=True, exact=True),
@@ -523,6 +526,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             "categories": categories, "runtime": {"base_url": services.origin, "version": _RUNTIME},
             "prompt_guide": {"path": "guide.json", "sha256": sha256(_GUIDE.read_bytes()).hexdigest()},
             "sample": {"count": 3},
+            "pattern_temperature": 0.25 if not empty else 0.0,
         })
         payload = policy.model_dump_json().encode()
         configure_rules(
@@ -577,10 +581,13 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                 assert {req.decision.action for req in capture.requirements} == {"allow", "ask"}
         with pytest.raises(IntegrityError, match="Missing or invalid construction partition"):
             run("learn_rules")
+        temperatures = {request["temperature"] for path, request in services.calls if path == "/v1/chat/completions"}
+        assert temperatures == {policy.pattern_temperature}
 
         services.calls.clear()
         for category in categories:
             run("construct_rules", category)
+        assert all(request["temperature"] == 0 for path, request in services.calls if path == "/v1/chat/completions")
         capture_run = record(_PATTERNS, "CAT-3").run_id
         run("construct_rules", "CAT-3")
         assert record(_PATTERNS, "CAT-3").run_id == capture_run
