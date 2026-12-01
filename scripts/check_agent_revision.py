@@ -105,8 +105,12 @@ def join_batches(data: dict[str, Any], trace: dict[str, Any]) -> list[dict[str, 
         batch = trace["batches"][str(number)]
         ids = batch["ids"]
         calls = batch["calls"]
+        model_calls = [c for c in calls if c["name"].startswith("LLM: ")]
+        if any(c["request_model"] != run["model"] or c["response_model"] != run["model"]
+               or c["temperature"] != data["temperature"] for c in model_calls):
+            raise ValueError(f"Measured model or temperature disagrees with capture settings for batch {number}")
         if (run["status"] != "finished" or not run["request_sha256"]
-                or sum(c["name"].startswith("LLM: ") for c in calls) != len(run["request_sha256"])
+                or len(model_calls) != len(run["request_sha256"])
                 or seen.intersection(ids) or len(set(ids)) != len(ids)):
             raise ValueError(f"Incomplete or ambiguous call evidence for batch {number}")
         retained = [requirements[rid] for rid in ids]
