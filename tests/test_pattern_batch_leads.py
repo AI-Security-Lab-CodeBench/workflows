@@ -75,17 +75,21 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
         assert check_proposals(search, set(), [invalid])[0]["result"] == "not_missed"
 
     persisted = list(search.requirements.values())
-    data = {"capture": {
-        "runs": [{"status": "finished", "request_sha256": ["request"]} for _ in persisted],
+    data = {"temperature": 0.25, "capture": {
+        "runs": [{"status": "finished", "model": "fixture", "request_sha256": ["request"]} for _ in persisted],
         "train_digest": train.digest, "train_rows": len(rows),
         "requirements": [r.model_dump(mode="json") for r in persisted],
     }}
     trace = {"state": "OK", "batches": {
-        str(number): {"ids": [r.id], "calls": [{"name": "LLM: chat_completions"}],
+        str(number): {"ids": [r.id], "calls": [{"name": "LLM: chat_completions", "request_model": "fixture",
+                                                 "response_model": "fixture", "temperature": 0.25}],
                       "rows": [r.witnesses[0].model_dump(mode="json")]}
         for number, r in enumerate(persisted, 1)
     }}
     assert len(join_batches(data, trace)) == len(persisted)
+    trace["batches"]["1"]["calls"][0]["response_model"] = "different-model"
+    with pytest.raises(ValueError, match="Measured model or temperature"):
+        join_batches(data, trace)
     trace["batches"]["1"]["calls"] = []
     with pytest.raises(ValueError, match="Incomplete or ambiguous call evidence"):
         join_batches(data, trace)

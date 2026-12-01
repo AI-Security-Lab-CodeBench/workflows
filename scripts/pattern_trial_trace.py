@@ -50,6 +50,10 @@ def capture_trace(run_id: str) -> dict[str, Any]:
                 "status": span.attributes["codebench.status"],
                 "duration_ms": round((span.end_time_ns - span.start_time_ns) / 1e6, 2),
             }
+            if span.name.startswith("LLM: "):
+                call["request_model"] = span.inputs["model"]
+                call["response_model"] = span.outputs.get("model")
+                call["temperature"] = span.inputs["temperature"]
             if span.name.startswith("Tool: ") and isinstance(span.outputs, dict):
                 content = cast(dict[str, Any], span.outputs).get("content")
                 if isinstance(content, str):
