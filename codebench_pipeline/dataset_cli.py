@@ -115,6 +115,8 @@ def configure_rules(
                     update={"sha256": guide_sha256 or previous.prompt_guide.sha256}
                 ),
                 sample=previous.sample,
+                pattern_temperature=previous.pattern_temperature,
+                pattern_batching=previous.pattern_batching,
             )
             payload = policy.model_dump_json().encode()
             approved = RegisteredRules.approve(
