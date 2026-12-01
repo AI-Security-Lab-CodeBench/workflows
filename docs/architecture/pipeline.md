@@ -182,6 +182,9 @@ Prompts, tool schemas and turn schedules are versioned with the application.
 The capture cycle reserves a submission opportunity after its last verification
 turn. An ordinary release is required before measuring a changed revision on
 the shared stack.
+`grep_train` accepts `uncovered_only: true` to omit the known positive rows
+of already retained requirements from discovery. Verification still scans the
+complete pinned train corpus, including those omitted rows.
 
 1. On an existing deployment, run
    `rules-register --migrate --runtime-version "$RUNTIME_VERSION" --guide-sha256 "$GUIDE_SHA256"`.

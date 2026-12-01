@@ -64,6 +64,9 @@ def test_batches_get_distinct_supported_leads_from_their_own_rows() -> None:
         ].receipt.positive_ids)
         assert all(other.origin == "additional_train" for other in leads_for(*indices))
         captured = {rows[i].id for i in expected}
+        page = search.grep('{"uncovered_only":true,"limit":8}').evidence
+        assert page is not None
+        assert captured.isdisjoint(row["id"] for row in page["rows"])
         independent = {"batch": 1, "witness": lead.evidence_id,
                        "spec": {"query": lead.query.model_dump(mode="json"), "decision": ask.model_dump()}}
         assert check_proposals(search, set(), [independent])[0]["result"] == "missed"
