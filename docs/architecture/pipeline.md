@@ -202,6 +202,11 @@ capture can also present two masked witnesses for contrast. The first turn
 tests the observed pipeline and literal selector prefix against all train.
 The model inspects the witnesses and contradictions before deciding whether
 to submit. Verification alone never adds a requirement.
+An invocation-scoped hard-link form recognizes force and no-target-directory
+on the same `ln` call with two literal local path operands. Those options may
+be separate, bundled, or written in full. An argument mentioning `ln` or a
+force option on a different call is outside the form. It describes a request
+to replace the destination, without claiming that the destination exists.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.
