@@ -38,6 +38,7 @@ type ToolName = Literal[
     "grep_train",
     "lookup_train_row",
     "verify_train",
+    "probe_seeds",
     "verify_lead",
     "verify_contrast",
     "submit_requirement",

@@ -199,8 +199,8 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
     category = case["category"]
     prior = [json.loads(message["content"]) for message in messages[2:] if message["role"] == "tool"]
     if empty:
-        if category == "CAT-3" and not prior:
-            return "finish", {"justification": "S"}
+        if not prior:
+            return "probe_seeds", {"justification": "S"} if category == "CAT-3" else {"hypotheses": []}
         if category == "CAT-3":
             assert prior[0]["diagnostic"]["code"] == "tool_input"
         return finish(False)
@@ -214,7 +214,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
         echo = spec("deny", prefix=["echo"], flag="-n", simple=True)
         pipe = spec("deny", pipeline="direct")
         if step == 0:
-            return "verify_train", {**broad, "condition": "WHEN a"}
+            return "probe_seeds", {**broad, "condition": "WHEN a"}
         if step == 1:
             assert prior[0]["diagnostic"]["code"] == "tool_input"
             return "grep_train", {"text": "printf", "uncovered_only": True, "limit": 1}
@@ -250,6 +250,9 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             assert prior[9]["evidence"]["new_positive_count"] == 2
             return "submit_requirement", {"requirement_id": prior[9]["evidence"]["requirement_id"]}
         return finish(True)
+    if not prior:
+        return "probe_seeds", {"hypotheses": []}
+    step -= 1
     candidates = [spec("allow", prefix=["zrok", "version"], exact=True, simple=True)] if category == "CAT-3" else [
         spec("ask", prefix=["date"], simple=True, exact=True),
         spec("allow", prefix=["pwd", "-P"], exact=True, simple=True),
@@ -727,9 +730,11 @@ def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) 
 
     def action(messages, _case, *, empty):
         if len(messages) == 2:
-            return "verify_train", {"query": {"prefix": ["pwd", "-P"], "simple": True, "exact": True},
-                                    "decision": gold.model_dump()}
+            return "probe_seeds", {"hypotheses": [{"seed": 1, "action": "allow",
+                "query": {"prefix": ["pwd", "-P"], "simple": True, "exact": True}}]}
         feedback = json.loads(messages[-1]["content"])["evidence"]
+        if "hypotheses" in feedback:
+            feedback, = feedback["hypotheses"]
         if feedback["status"] == "verified":
             return "submit_requirement", {"requirement_id": feedback["requirement_id"]}
         return "finish", {"outcome": "submitted" if feedback["status"] == "submitted" else "abstained",

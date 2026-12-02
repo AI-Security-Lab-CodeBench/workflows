@@ -16,6 +16,7 @@ from codebench_pipeline.rules_patterns import (
     _displayable,
     _PatternBatch,
     _Search,
+    _SeedWitness,
 )
 from scripts.check_agent_revision import join_batches
 from scripts.pattern_trial_worker import check_proposals
@@ -47,6 +48,18 @@ def test_agent_queries_earn_verified_submission_references() -> None:
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
     search = _Search(train, "CAT-3", analyses)
+    seed = _SeedWitness(**search.witness(rows[0]).model_dump(), number=1)
+    anchored = _PatternBatch(search, (seed,))
+    result = anchored.probe_seeds(json.dumps({"hypotheses": [
+        {"seed": 1, "action": "ask", "query": {"prefix": ["reader", "-n"], "exact": True}},
+        {"seed": 1, "action": "ask", "query": {"prefix": ["reader", "-n"]}},
+    ]})).evidence
+    assert result
+    wrong_length, contradictory = result["hypotheses"]
+    assert wrong_length["status"] == "witness_not_matched"
+    assert wrong_length["word_counts_of_calls_starting_with_your_prefix"] == [3]
+    assert contradictory["status"] == "conflicting_labels" and contradictory["scanned"] == len(rows)
+    assert not anchored.can_submit()
     session = _PatternBatch(search)
     rejected = {"query": {"prefix": ["reader", "-n"]}, "decision": ask.model_dump()}
     conflict = session.verify(json.dumps(rejected)).evidence

@@ -256,6 +256,19 @@ class RequirementSpec(ConfigArtifact):
     decision: Labels
 
 
+class SeedProposal(ConfigArtifact):
+    seed: int = Field(ge=1, description="Number of the masked witness you selected from this batch.")
+    action: Action
+    query: DiscoveryQuery
+
+
+class SeedProposals(ConfigArtifact):
+    hypotheses: tuple[SeedProposal, ...] = Field(max_length=8, description=(
+        "Your own distinct conditions and decisions to check against their witnesses and all train. "
+        "Prioritize questionable operations. Use an empty list if no condition can be proposed."
+    ))
+
+
 class RequirementInput(_StoredSpec):
     """Stored representation, including the original condition for older captures."""
 
@@ -303,6 +316,10 @@ class PatternWitness(CaptureRow):
     id: TrainRowID
 
 
+class _SeedWitness(PatternWitness):
+    number: int
+
+
 class Requirement(RequirementInput):
     id: str
     receipt: SearchReceipt
@@ -347,7 +364,7 @@ class PatternCapture(ConfigArtifact):
 class _Seeds(ConfigArtifact):
     category: Category
     train_rows: int
-    rows: tuple[PatternWitness, ...]
+    rows: tuple[_SeedWitness, ...]
 
 
 class GrepTrainInput(ConfigArtifact):
@@ -589,6 +606,7 @@ class _Search:
 @dataclass(slots=True)
 class _PatternBatch:
     search: _Search
+    seeds: tuple[_SeedWitness, ...] = ()
     submitted_count: int = 0
     verified: dict[str, _StoredSpec] = field(default_factory=dict)
     checked: dict[str, tuple[PatternStatus, bool]] = field(default_factory=dict)
@@ -612,7 +630,49 @@ class _PatternBatch:
         return self.summary(codes)
 
     def verify(self, arguments: str) -> Feedback:
-        authored = RequirementSpec.model_validate_json(arguments)
+        return self._verify(RequirementSpec.model_validate_json(arguments))
+
+    def probe_seeds(self, arguments: str) -> Feedback:
+        results: list[dict[str, JsonValue]] = []
+        for item in SeedProposals.model_validate_json(arguments).hypotheses:
+            result: dict[str, JsonValue] = {"seed": item.seed}
+            results.append(result)
+            if item.seed > len(self.seeds):
+                result["diagnostic"] = "Select a numbered witness in this batch"
+                continue
+            row = self.seeds[item.seed - 1]
+            if not row.masked_command or not isinstance(row.gold, Labels) or row.gold.action != item.action:
+                result["diagnostic"] = "Select a visible witness with the action it was actually reviewed for"
+                continue
+            try:
+                query = item.query.predicate()
+                doc = self.search.analyses[row.id].analysis
+                match = None if doc is None else query.matches(doc)
+                if match is not True:
+                    result["status"] = "witness_unknown" if match is None else "witness_not_matched"
+                    if doc is not None:
+                        result.update(_JSON.validate_python({
+                            "simple": doc.eligible, "direct_pipeline": bool(doc.pipeline and doc.pipeline.direct),
+                            "missing_node_kinds": sorted(set(query.node_kinds) - {n.kind for n in doc.nodes}),
+                            "prefix_length_requested": len(query.prefix), "exact_requested": query.exact,
+                            "word_counts_of_calls_starting_with_your_prefix": [
+                                len(c.words) for c in doc.calls if tuple(
+                                    w.value if w.static else None for w in c.words[:len(query.prefix)]
+                                ) == query.prefix
+                            ],
+                        }))
+                    continue
+                feedback = self._verify(RequirementSpec(query=item.query, decision=row.gold))
+            except EvaluationError as exc:
+                result["diagnostic"] = exc.diagnostic.message
+                continue
+            except ValueError:
+                result["diagnostic"] = "Invalid query combination; check the field constraints"
+                continue
+            result.update(feedback.evidence or {})
+        return Feedback(evidence=_JSON.validate_python({"hypotheses": results}))
+
+    def _verify(self, authored: RequirementSpec) -> Feedback:
         key = _StoredSpec(query=authored.query.predicate(), decision=authored.decision).model_dump_json()
         if key in self.previous_queries:
             raise EvaluationError(Diagnostic(code="repeat_query", message=(
@@ -685,10 +745,16 @@ def capture_patterns(
 
     def run_batch(index: int) -> tuple[AgentRun, PatternFinish | None]:
         batch = groups[index]
-        session = _PatternBatch(search)
+        witnesses = tuple(_SeedWitness(**_bounded_row(row).model_dump(), number=n)
+                          for n, row in enumerate(batch.rows, 1))
+        session = _PatternBatch(search, witnesses)
         run = Conversation(
-            prompt="Start with one visible seed row from this batch. Identify the operation, decisive argument or "
-                   "command role, and its reviewed decision. Test that hypothesis before browsing other operations. "
+            prompt="First use probe_seeds to propose up to eight distinct conditions for numbered seed witnesses. "
+                   "Choose the operation, witness, structural query and action yourself. Start with questionable "
+                   "operations supported by a visible distinction. Each probe checks the specific witness first. "
+                   "Exact means that no additional words, including operands, may follow the prefix. Inspect "
+                   "witness mismatch diagnostics before your next proposal. Submit a verified ID with a plain "
+                   "language description if it explains the decision; you can submit several IDs on successive turns. "
                    "When several option spellings implement the same operation, you can supply complete alternative "
                    "option_sets for one program. Use verify_train with your proposed "
                    "query and tuple over full train. Verified means known support with no known contradictions; "
@@ -708,9 +774,11 @@ def capture_patterns(
                    "call. Neither establishes runtime effects. Finish with submitted if this batch added a "
                    "requirement or abstained otherwise, and choose the reason backed by the checks you completed.",
             payload=_Seeds(
-                category=category, train_rows=len(train.rows), rows=tuple(map(_bounded_row, batch.rows)),
+                category=category, train_rows=len(train.rows), rows=witnesses,
             ),
             tools=(
+                AgentTool("probe_seeds", "Check your own witness-anchored proposals. Does not submit them.",
+                          SeedProposals, session.probe_seeds, through_turn=_LAST_VERIFICATION_TURN),
                 AgentTool("submit_requirement", "Retain an exact proposal verified in this batch by its returned ID.",
                           SubmitRequirementInput, session.submit, available=session.can_submit),
                 AgentTool("verify_train", "Check all train for exact agreement, conflicts, and unknowns. Saves nothing.",
@@ -723,6 +791,7 @@ def capture_patterns(
                           PatternFinishInput, session.finish),
             ),
             terminal="finish", turns=_LAST_VERIFICATION_TURN + 2, acknowledgement=session.acknowledgement,
+            opening_tool="probe_seeds",
             closing_task="Report submitted if submitted_count is positive, otherwise abstained. Select a reason.",
         ).run(agent, graph_name="patterns_capture", batch_number=index + 1)
         return run, session.decision
