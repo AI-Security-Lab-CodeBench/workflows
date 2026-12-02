@@ -227,6 +227,22 @@ At submission the capturer distinguishes any unchecked assumption from its
 final claim. It supplies the verb phrase for “WHEN the command …”; the stored
 statement appends the verified decision. A malformed phrase can be corrected
 using the same verified ID.
+
+`rules-register` can enable a Keenable manual lookup for `patterns_capture`
+with a scoped `pattern_documentation` configuration. It uses the shared
+organization admission ledger and that configuration’s trusted origins. The
+first configured domain is used as the search site. Each batch chooses a
+numbered seed and public invocation, searches using only its public program
+name and literal option spellings, and fetches a trusted manual. No operand
+values or shell source go to the provider. Qwen explains each distinct shown
+option, what it consumes, and how the operands are used in that invocation.
+Every claimed flag meaning needs a quote from the returned excerpt; otherwise
+the meaning is recorded as unknown. Search receipts, fetched pages and the
+seed-linked explanation are kept with the capture. A lookup failure supplies
+no documentation credit and does not prevent ungrounded train verification.
+The manual is evidence about syntax and semantics; it supplies neither a
+policy decision nor a matcher. Older registrations without this field keep
+their original capture behavior.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.

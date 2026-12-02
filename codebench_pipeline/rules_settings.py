@@ -12,6 +12,7 @@ from dagster import (
     StaticPartitionsDefinition,
     asset,
 )
+from pydantic import Field
 
 from codebench_pipeline.config_assets import (
     GLOBAL_CONFIG,
@@ -110,6 +111,7 @@ class RulesPatternSettings(ConfigArtifact):
     runtime: RulesRuntime
     agent: AgentSettings
     batching: PatternBatching = DEFAULT_PATTERN_BATCHING
+    documentation: LiveGroundingConfig | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RulesConstructionSettings(ConfigArtifact):
@@ -241,6 +243,7 @@ def rules_mappings() -> list[AssetsDefinition]:
             runtime=rules.runtime,
             agent=_pattern_agent(global_config, approved),
             batching=rules.pattern_batching,
+            documentation=rules.pattern_documentation,
         ))
 
     @asset(

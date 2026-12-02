@@ -117,6 +117,7 @@ def configure_rules(
                 sample=previous.sample,
                 pattern_temperature=previous.pattern_temperature,
                 pattern_batching=previous.pattern_batching,
+                pattern_documentation=previous.pattern_documentation,
             )
             payload = policy.model_dump_json().encode()
             approved = RegisteredRules.approve(
