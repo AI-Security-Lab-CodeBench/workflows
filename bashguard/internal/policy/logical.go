@@ -32,6 +32,20 @@ func logicalAPI(env *cel.Env) (*cel.Env, error) {
 	})
 	return env.Extend(
 		cel.CustomTypeProvider(logicalProvider{env.CELTypeProvider()}),
+		cel.Function("unresolved", cel.Overload("unresolved_fact", []*cel.Type{}, cel.DynType,
+			cel.FunctionBinding(func(...ref.Val) ref.Val { return types.NewUnknown(0, nil) }))),
+		cel.Function("optionParts", cel.MemberOverload("logical_option_parts",
+			[]*cel.Type{node, cel.StringType, cel.StringType, cel.StringType, cel.StringType, cel.StringType, cel.IntType},
+			cel.ListType(cel.ObjectType("analyze.CLIOption")), cel.FunctionBinding(func(args ...ref.Val) ref.Val {
+				n := args[0].Value().(*analyze.LogicalNode)
+				opts, known := n.OptionParts(string(args[1].(types.String)), string(args[2].(types.String)),
+					string(args[3].(types.String)), string(args[4].(types.String)), string(args[5].(types.String)),
+					int64(args[6].(types.Int)))
+				if !known {
+					return types.NewUnknown(0, nil)
+				}
+				return env.CELTypeAdapter().NativeToValue(opts)
+			}))),
 		cel.Function("walk",
 			cel.MemberOverload("logical_tree_walk", []*cel.Type{cel.ObjectType(logicalTreeType), cel.IntType, cel.BoolType}, list, walk),
 			cel.MemberOverload("logical_node_walk", []*cel.Type{node, cel.IntType, cel.BoolType}, list, walk)),

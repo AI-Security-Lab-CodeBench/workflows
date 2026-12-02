@@ -46,6 +46,8 @@ type ToolName = Literal[
     "submit_requirement",
     "abstain",
     "test_draft",
+    "search_snippets",
+    "read_snippet",
     "keep_draft",
 ]
 type _NodeName = Literal["complete", "tools", "reconcile", "choose", "search"]

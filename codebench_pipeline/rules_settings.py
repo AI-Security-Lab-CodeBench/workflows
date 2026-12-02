@@ -38,6 +38,7 @@ from codebench_pipeline.rules_registration_config import (
     SampleSelection,
     SplitPin,
 )
+from codebench_pipeline.rules_snippets import SnippetLibrary
 from codebench_pipeline.storage import IntegrityError, fingerprint
 from codebench_pipeline.train_config import MergeSettings, TrainConfig
 from codebench_pipeline.typed_config import ConfigArtifact
@@ -57,6 +58,7 @@ class LearningPolicy(ConfigArtifact):
     categories: tuple[Category, ...]
     runtime_version: str
     guide_sha256: Digest
+    snippet_library_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     sample: SampleSelection = DEFAULT_SAMPLE
     command_similarity: CommandSimilarity = Field(
         default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
@@ -68,6 +70,7 @@ class LearningPolicy(ConfigArtifact):
             categories=tuple(sorted(registration.categories)),
             runtime_version=registration.runtime.version,
             guide_sha256=registration.prompt_guide.sha256,
+            snippet_library_sha256=registration.snippet_library_sha256,
             sample=registration.sample,
             command_similarity=registration.pattern_batching.command_similarity,
         )
@@ -81,6 +84,7 @@ class LearningPins(LearningPolicy):
             self.categories == policy.categories and self.runtime_version == policy.runtime_version
             and self.guide_sha256 == policy.guide_sha256 and self.sample == policy.sample
             and self.command_similarity == policy.command_similarity
+            and self.snippet_library_sha256 == policy.snippet_library_sha256
         )
 
 
@@ -126,6 +130,7 @@ class RulesConstructionSettings(ConfigArtifact):
     guide_sha256: Digest
     agent: AgentSettings
     command_similarity: CommandSimilarity = DEFAULT_COMMAND_SIMILARITY
+    snippet_library: SnippetLibrary | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RulesFinalizeSettings(ConfigArtifact):
@@ -271,6 +276,7 @@ def rules_mappings() -> list[AssetsDefinition]:
             raise IntegrityError("Construction partition is not selected by the approved rules policy")
         return _output(RulesConstructionSettings(
             category=context.partition_key, runtime=rules.runtime, guide_sha256=rules.prompt_guide.sha256,
+            snippet_library=approved.snippet_library,
             agent=_agent(global_config, approved),
             command_similarity=rules.pattern_batching.command_similarity,
         ))

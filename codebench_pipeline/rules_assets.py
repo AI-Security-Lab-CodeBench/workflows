@@ -198,6 +198,7 @@ def rules_construction(
             capture, sha256(capture.model_dump_json().encode()).hexdigest(),
             BashguardClient(settings.runtime.base_url, settings.runtime.version),
             _agent(context, settings.agent, settings.guide_sha256), settings.agent.inference_digest,
+            settings.snippet_library,
         )
     if any(decision.run.status != "finished" or decision.finish is None for decision in result.decisions):
         digest = record_rules_evidence(context, result)
@@ -301,6 +302,7 @@ def rules_finalize(
             or build.capture.train_rows != len(train.rows) or build.runtime_version != settings.runtime.version
             or build.capture.parser_version != settings.runtime.version or build.guide_sha256 != settings.policy.guide_sha256
             or build.authoring_sha256 != CONSTRUCTION_PROMPT_DIGEST
+            or build.snippet_library_sha256 != settings.policy.snippet_library_sha256
             or build.capture.guide_sha256 != PATTERN_GUIDE_DIGEST or build.capture.selection != settings.policy.sample
             or not build.capture.uses_command_similarity(settings.policy.command_similarity)
             or build.capture.inference_digest != (settings.pattern_inference_digest or settings.inference_digest)

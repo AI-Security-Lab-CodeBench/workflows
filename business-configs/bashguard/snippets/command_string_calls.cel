@@ -1,0 +1,3 @@
+tree.Statements.filter(s,
+  (s.optionParts('bash', '', '-c', '', '', 0) + s.optionParts('python3', '', '-c', '', '', 0))
+    .exists(o, o.Flag == '-c'))

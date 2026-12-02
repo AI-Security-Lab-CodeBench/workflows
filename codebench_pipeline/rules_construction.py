@@ -27,12 +27,13 @@ from codebench_pipeline.rules_corpus import CorpusSource
 from codebench_pipeline.rules_engine import BashguardClient
 from codebench_pipeline.rules_patterns import PatternCapture, Requirement
 from codebench_pipeline.rules_similarity import AgentRun
+from codebench_pipeline.rules_snippets import SnippetLibrary, SnippetRead, SnippetSearch
 from codebench_pipeline.typed_config import ConfigArtifact
 
 CONSTRUCTION_PROMPT: Final = (
     "Implement just this verified requirement, with guarded BashGuard CEL. Its exact four label axes are supplied "
     "by the harness. Do not infer a different label, add context, or execute any command. "
-    "Use the first two turns for inspect if needed, then test a draft. Do not inspect a witness repeatedly. "
+    "Look up reusable facts first when available, inspect if needed, then test a draft. "
     "Use preview for a specific type question, then call test_draft. Check its matched and unmatched masked "
     "witness IDs to see which command forms the draft implements before keeping it. "
     "A checked AST predicate can still be too broad: make the near miss differ in the deciding feature only. "
@@ -45,22 +46,20 @@ CONSTRUCTION_PROMPT: Final = (
     "Witness feedback is from masked examples, not full-train proof. Finish once the distinct supported forms "
     "are covered, or explain what remains unsupported. Do not try to work around the runtime guards.\n"
     "Use the same tree for local and nested facts. Follow named edges when ownership matters. "
-    "For an SSH TCP forwarding requirement inspect the owning call's Args: on supported operand words, "
-    "has(a.ForwardOption) guards ForwardOption, BindScope, ListenPort and TargetPort. Compare roles on one word. "
+    "When search_snippets is available, search by literal utility and operation. Read relevant results. "
+    "Use their snip_<id> variables directly in when; do not copy their CEL bodies. Combine the observed facts "
+    "with the requirement's boundary. Helpers describe command syntax, never a decision. "
     "Use tree.walk(12, true) to find represented nodes inside shell scopes, or false to stop at scope boundaries. "
     "On Pipeline nodes, Links[i].From and Links[i].To select adjacent stages, not arbitrary descendants. "
     "For one direct two-call pipeline as the entire script use has(tree.DirectPipeline). "
-    "p.Direct is local to p; it does not exclude unrelated statements. For the documented HTTP-body-to-shell "
-    "condition use has(tree.DirectPipeline) && tree.DirectPipeline.Links[0].HttpBodyToShell. "
+    "p.Direct is local to p; it does not exclude unrelated statements. "
     "The workbench checks unrelated preceding and following statements for every positive and applies the tree "
     "guard to the retained predicate. "
-    "Example vocabulary failure: argv == ['docker','compose','up','-d'] parses as CEL but an unsupported "
-    "public token remains unsupported even if -d alone is public. Do not substitute raw source or argv regex. "
-    "Example simple allow: argv == ['pwd','-P'] with positive `pwd -P` and near miss `pwd -L`. For a supported "
+    "An unsupported public token remains unsupported even if another argument is public. "
+    "Do not substitute raw source or argv regex. For a supported "
     "filename operand use a size and selector check and leave the filename itself out of CEL. "
     "For a simple prefix condition with no flag, test argv.size() >= 1 && argv[0] == '<public program>' "
     "with a synthetic invocation of that program and a different public program as the near miss. "
-    "The exact `zrok version` invocation is also a supported simple allow shape. "
     "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
     "Use an observable near miss, and narrow the predicate if both forms match."
 )
@@ -89,6 +88,7 @@ class Candidate(ConfigArtifact):
     package: Package
     preview: PredicatePreview
     matched_witness_ids: tuple[str, ...] = ()
+    snippet_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class ConstructionDecision(ConfigArtifact):
@@ -105,6 +105,7 @@ class Construction(ConfigArtifact):
     guide_sha256: Digest
     authoring_sha256: Digest | None = None
     inference_digest: Digest
+    snippet_library_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     decisions: tuple[ConstructionDecision, ...]
 
 
@@ -131,6 +132,21 @@ class _Workbench:
     tested: list[Candidate] = field(default_factory=list)
     retained: dict[str, Candidate] = field(default_factory=dict)
     closed: ConstructionFinish | None = None
+    library: SnippetLibrary | None = None
+    opened: set[str] = field(default_factory=set)
+
+    def search_snippets(self, arguments: str) -> Feedback:
+        assert self.library is not None
+        return Feedback(evidence={"matches": self.library.search(SnippetSearch.model_validate_json(arguments).query)})
+
+    def read_snippet(self, arguments: str) -> Feedback:
+        assert self.library is not None
+        snippet = self.library.get(SnippetRead.model_validate_json(arguments).id)
+        self.opened.add(snippet.id)
+        return Feedback(evidence={"variable": f"snip_{snippet.id}", **snippet.model_dump(mode="json")})
+
+    def _bind(self, when: str, scope: str) -> tuple[str, tuple[str, ...]]:
+        return self.library.bind(when, scope, self.opened) if self.library else (when, ())
 
     def _row(self, row: AuthoringRow, index: int) -> EvaluationInput:
         if row.fixture is not None:
@@ -147,7 +163,8 @@ class _Workbench:
     def preview(self, arguments: str) -> Feedback:
         request = PreviewInput.model_validate_json(arguments)
         rows = tuple(self._row(row, i) for i, row in enumerate(request.rows))
-        return Feedback(preview=self._preview(request.when, rows, request.scope))
+        when, _ = self._bind(request.when, request.scope)
+        return Feedback(preview=self._preview(when, rows, request.scope))
 
     def _preview(self, when: str, rows: tuple[EvaluationInput, ...], scope: PreviewScope) -> PredicatePreview:
         try:
@@ -164,6 +181,8 @@ class _Workbench:
 
     def test(self, arguments: str) -> Feedback:
         draft = DraftInput.model_validate_json(arguments)
+        bound, snippet_ids = self._bind(draft.when, draft.scope)
+        draft = draft.model_copy(update={"when": bound})
         if draft.source not in self.sources:
             raise EvaluationError(Diagnostic(code="unauthorized_source", message="Copy a pinned source URL"))
         commands = draft.matches + draft.near_misses
@@ -219,7 +238,9 @@ class _Workbench:
         when = draft.when
         if direct_pipe:
             guard = "has(tree.DirectPipeline)"
-            if self.requirement.query.pipeline == "http_body_to_shell":
+            # Old registrations used a native projection for this query.
+            # New constructions express command facts in their checked CEL.
+            if self.library is None and self.requirement.query.pipeline == "http_body_to_shell":
                 guard += " && tree.DirectPipeline.Links[0].HttpBodyToShell"
             when = f"{guard} && (\n{when}\n)"
             preview = self._preview(when, rows, draft.scope)
@@ -247,7 +268,7 @@ class _Workbench:
         matched = tuple(
             row.id for row in witness_preview.results if row.result is not None and row.result.status == "match"
         ) if witness_preview is not None else ()
-        self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched))
+        self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched, snippet_ids=snippet_ids))
         return Feedback(preview=preview, preview_draft=len(self.tested), evidence={
             "matched_masked_witness_ids": list(matched),
             "unmatched_masked_witness_ids": [row.id for row in witnesses if row.id not in matched],
@@ -281,12 +302,13 @@ class _Workbench:
 def construct_rules(
     capture: PatternCapture, capture_digest: Digest, client: BashguardClient, agent: RuleAgent,
     inference_digest: Digest,
+    library: SnippetLibrary | None = None,
 ) -> Construction:
     decisions: list[ConstructionDecision] = []
     for requirement in capture.requirements:
         if requirement.receipt.status != "verified":
             continue
-        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client)
+        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client, library=library)
         # Full receipt stays private. The agent sees just the requirement and a few masked witnesses.
         statement = requirement.model_copy(update={
             "receipt": requirement.receipt.model_copy(update={
@@ -300,17 +322,23 @@ def construct_rules(
                 reviewed_support_count=len(requirement.receipt.positive_ids),
             ),
             tools=(
+                *((
+                    AgentTool("search_snippets", "Search registered reusable CEL facts by command or syntax.",
+                              SnippetSearch, bench.search_snippets),
+                    AgentTool("read_snippet", "Read a helper, its return contract and bound variable.",
+                              SnippetRead, bench.read_snippet),
+                ) if library else ()),
                 AgentTool("inspect", "List runtime field names, values, and types for a node.",
-                          InspectInput, bench.inspect, through_turn=2),
+                          InspectInput, bench.inspect, through_turn=5 if library else 2),
                 AgentTool("preview", "Compile guarded CEL and preview up to four inputs.",
-                          PreviewInput, bench.preview, through_turn=4),
+                           PreviewInput, bench.preview, through_turn=7 if library else 4),
                 AgentTool("test_draft", "Check guarded CEL and the required positive and near-miss fixtures.",
                           DraftInput, bench.test),
                 AgentTool("keep_draft", "Retain a tested package and report uncovered masked witnesses.",
                           DraftSelection, bench.keep),
                 AgentTool("finish", "Report implemented, runtime_gap, or no_valid_draft.", ConstructionFinish, bench.finish),
             ),
-            terminal="finish", turns=11, closing_task="Report the outcome of the retained drafts, if any.",
+            terminal="finish", turns=14 if library else 11, closing_task="Report the outcome of the retained drafts, if any.",
         ).run(agent, graph_name="rules_construction")
         decisions.append(ConstructionDecision(
             requirement_id=requirement.id, candidates=tuple(bench.retained.values()), finish=bench.closed, run=run,
@@ -319,4 +347,5 @@ def construct_rules(
         capture=capture, capture_digest=capture_digest, runtime_version=client.runtime_version,
         guide_sha256=agent.guide_sha256, authoring_sha256=CONSTRUCTION_PROMPT_DIGEST,
         inference_digest=inference_digest, decisions=tuple(decisions),
+        snippet_library_sha256=library.digest if library else None,
     )

@@ -47,7 +47,7 @@ class TreeField(ConfigArtifact):
 
 
 class Inspection(ConfigArtifact):
-    version: Literal[1, 2, 3]
+    version: Literal[1, 2, 3, 4]
     path: str
     type: str
     kind: str

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -266,9 +267,12 @@ func TestWalkKeepsScopeBoundaryAndBudgets(t *testing.T) {
 
 func TestForwardOperandOwnership(t *testing.T) {
 	const operand = "127.0.0.1:8123:fixture.invalid:8456"
-	when := `tree.Statements.size() == 1 && tree.Statements[0].Program == 'ssh' &&
-		tree.Statements[0].Args.exists(a, has(a.ForwardOption) && a.ForwardOption == '-L' &&
-			a.BindScope == 'loopback' && a.ListenPort == 8123 && a.TargetPort == 8456)`
+	source, err := os.ReadFile("../../../business-configs/bashguard/snippets/ssh_forwards.cel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	when := `(` + string(source) + `).exists(a, a.option == '-L' &&
+			a.bind_scope == 'loopback' && a.listen_port == 8123 && a.target_port == 8456)`
 	preview, err := CompilePreview(when, "ast")
 	if err != nil {
 		t.Fatal(err)
@@ -278,16 +282,16 @@ func TestForwardOperandOwnership(t *testing.T) {
 		{"-M -S socket -o ControlMaster=auto -N -L " + operand + " example.invalid", "match"},
 		{"-vNL" + operand + " example.invalid", "match"},
 		{"-R " + operand + " example.invalid", "no_match"},
-		{"-i -L " + operand + " example.invalid", "no_match"},
-		{"example.invalid printf -L " + operand, "no_match"},
+		{"-i -L " + operand + " example.invalid", "insufficient"},
+		{"example.invalid printf -L " + operand, "insufficient"},
 		{"-L " + operand + " example.invalid -N", "match"},
-		{"-L " + operand + " example.invalid -Q cipher", "no_match"},
-		{"-L '$port' example.invalid", "no_match"},
-		{"-L \"$spec\" example.invalid", "no_match"},
+		{"-L " + operand + " example.invalid -Q cipher", "insufficient"},
+		{"-L '$port' example.invalid", "insufficient"},
+		{"-L \"$spec\" example.invalid", "insufficient"},
 		{"-L 8123:fixture.invalid:8456 example.invalid", "no_match"},
 		{"-L 127.0.0.1:8456:fixture.invalid:8123 example.invalid", "no_match"},
 		{"-L 127.0.0.1:8123:fixture.invalid:8123 -R " + operand + " example.invalid", "no_match"},
-		{"-L " + operand + " -L 65536:fixture.invalid:8456 example.invalid", "no_match"},
+		{"-L " + operand + " -L 65536:fixture.invalid:8456 example.invalid", "insufficient"},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			got, err := preview.Evaluate(t.Context(), "ssh "+tc.args, Context{})
@@ -295,6 +299,56 @@ func TestForwardOperandOwnership(t *testing.T) {
 				t.Fatalf("got %+v, %v; want %s", got, err, tc.status)
 			}
 		})
+	}
+}
+
+func TestTimeoutSnippet(t *testing.T) {
+	source, err := os.ReadFile("../../../business-configs/bashguard/snippets/curl_timeouts.cel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := CompilePreview(`(`+string(source)+`).exists(t, t.seconds == 7)`, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{
+		"-fsSL --connect-timeout=7 example.invalid": "match",
+		"-sSm7 example.invalid":                     "match",
+		"-o 7 example.invalid":                      "no_match",
+		"--max-time 0.7 example.invalid":            "insufficient",
+		"--unknown 7 example.invalid":               "insufficient",
+	} {
+		got, err := preview.Evaluate(t.Context(), "curl "+args, Context{})
+		if err != nil || got.Status != want {
+			t.Errorf("%s: %s, %v; want %s", args, got.Status, err, want)
+		}
+	}
+}
+
+func TestDataDefinedGrammar(t *testing.T) {
+	const when = `tree.Statements[0].optionParts('paperbench','-q','--length','','',1)
+		.exists(o, o.Flag == '--length' && o.Fields[0].Number == 3)`
+	preview, err := CompilePreview(when, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := preview.Evaluate(t.Context(), "paperbench -q --length=3 document", Context{})
+	if err != nil || got.Status != "match" {
+		t.Fatalf("%s, %v", got.Status, err)
+	}
+	for _, command := range []string{"paperbench -q-length=3 document", "paperbench --length=3 document --"} {
+		got, err := preview.Evaluate(t.Context(), command, Context{})
+		if err != nil || got.Status != "insufficient" {
+			t.Errorf("%s: %s, %v; want insufficient", command, got.Status, err)
+		}
+	}
+	for _, invalid := range []string{
+		`argv[1] in {'private_operand': 1}`,
+		`tree.Statements[0].optionParts(argv[0], '', '-x', '', '', 1).size() > 0`,
+	} {
+		if _, err := CompilePreview(invalid, "ast"); err == nil {
+			t.Fatalf("unrestricted operand probe: %s", invalid)
+		}
 	}
 }
 

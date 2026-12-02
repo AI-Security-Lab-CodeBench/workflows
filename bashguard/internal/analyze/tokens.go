@@ -23,7 +23,7 @@ var publicTokens = func() map[string]bool {
 		-l -a -d -h -la -al --all -L -P --logical --physical --dereference --file-system
 		-c -m -w --bytes --lines --decode -i --ignore-garbage
 		zrok version curl wget bash ssh declare local typeset nameref let
-		-s -qO- --connect-timeout --max-time
+		-- -s -qO- --connect-timeout --max-time
 	`) {
 		tokens[token] = true
 	}

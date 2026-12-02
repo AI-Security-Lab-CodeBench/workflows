@@ -1,0 +1,14 @@
+tree.Statements.size() != 1 ? [] :
+cel.bind(opts, tree.Statements[0].optionParts(
+  'ssh', '-4 -6 -C -M -N -n -q -T -v', '-i -o -p -S -l -L -R', '-N', ':', 1
+).filter(o, o.Flag == '-L' || o.Flag == '-R'),
+opts.all(o, cel.bind(f, o.Fields, cel.bind(n, f.size(),
+  (n == 3 || n == 4) &&
+  (n == 3 || f[0].Class in ['wildcard','empty','loopback','address']) &&
+  f[n-3].Number >= (o.Flag == '-R' ? 0 : 1) && f[n-3].Number <= 65535 &&
+  f[n-2].Class in ['address','loopback','wildcard','decimal'] &&
+  f[n-1].Number >= 1 && f[n-1].Number <= 65535))) ?
+opts.map(o, cel.bind(f, o.Fields, cel.bind(n, f.size(), {
+  'option': o.Flag, 'bind_scope': n == 3 ? 'default' : (f[0].Class == 'empty' ? 'wildcard' : f[0].Class),
+  'listen_port': f[n-3].Number, 'target_port': f[n-1].Number
+}))) : unresolved())
