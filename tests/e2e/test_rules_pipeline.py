@@ -747,7 +747,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             with monkeypatch.context() as recapture:
                 recapture.setattr(
                     "codebench_pipeline.rules_assets.capture_patterns",
-                    lambda *_: old_capture.model_copy(update={"requirements": (changed, *others)}),
+                    lambda *_, **_options: old_capture.model_copy(update={"requirements": (changed, *others)}),
                 )
                 run("capture_patterns", "CAT-6")
             with pytest.raises(IntegrityError, match="Construction disagrees with the persisted pattern capture: CAT-6"):
