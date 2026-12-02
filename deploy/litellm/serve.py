@@ -21,17 +21,19 @@ class ProxyConfig(TypedDict):
     model_list: list[Deployment]
 
 
-def positive_integer(name: str, maximum: int, default: str = "") -> int:
+def integer_setting(name: str, maximum: int, default: str = "", *, minimum: int = 1) -> int:
     raw = os.environ.get(name, default)
-    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= maximum:
-        raise SystemExit(f"Set {name} to an integer in [1, {maximum}]")
+    if not raw.isascii() or not raw.isdecimal() or not minimum <= int(raw) <= maximum:
+        raise SystemExit(f"Set {name} to an integer in [{minimum}, {maximum}]")
     return int(raw)
 
 
 def main() -> None:
-    limit = positive_integer("CODEBENCH_QWEN_CONCURRENCY", 128)
-    maximum_waiting = positive_integer("CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE", 128, "32")
-    wait_seconds = positive_integer("CODEBENCH_INFERENCE_WAIT_SECONDS", 600, "90")
+    limit = integer_setting("CODEBENCH_QWEN_CONCURRENCY", 128)
+    maximum_waiting = integer_setting("CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE", 128, "32")
+    wait_seconds = integer_setting("CODEBENCH_INFERENCE_WAIT_SECONDS", 600, "90")
+    retries = integer_setting("CODEBENCH_QWEN_MAX_RETRIES", 3, "3", minimum=0)
+    retry_base = integer_setting("CODEBENCH_QWEN_RETRY_BASE_SECONDS", 10, "5")
     state_dir = Path(os.environ["CODEBENCH_INFERENCE_STATE_DIR"])
     if not state_dir.is_dir() or not os.access(state_dir, os.W_OK):
         raise SystemExit("The inference state directory must be writable and persist across replacement")
@@ -72,9 +74,10 @@ def main() -> None:
     logging.getLogger("LiteLLM").setLevel(logging.CRITICAL)
     app.add_middleware(
         Admission, qwen_limit=limit, maximum_waiting=maximum_waiting, queue_timeout=wait_seconds, state_dir=state_dir,
+        qwen_max_retries=retries, qwen_retry_base_seconds=retry_base,
         telemetry=QwenTelemetry(
             backend.geturl(), os.environ.get("CODEBENCH_QWEN_API_KEY"),
-            positive_integer("CODEBENCH_QWEN_MAX_KV_PERCENT", 50, "50"),
+            integer_setting("CODEBENCH_QWEN_MAX_KV_PERCENT", 50, "50"),
         ),
     )
     uvicorn.run(app, host="0.0.0.0", port=4000, workers=1, access_log=False, timeout_graceful_shutdown=890)

@@ -24,6 +24,7 @@ BACKEND_KEY = "synthetic-upstream-key"
 class Fixture(BaseHTTPRequestHandler):
     gate = threading.Condition()
     starts: list[str] = []
+    repeated_failures: list[float] = []
     active = 0
     peak = 0
     release_first = threading.Event()
@@ -82,6 +83,8 @@ class Fixture(BaseHTTPRequestHandler):
         assert isinstance(tag, str)
         with self.gate:
             self.starts.append(tag)
+            if tag == "fail-always":
+                self.repeated_failures.append(time.monotonic())
             Fixture.active += 1
             Fixture.peak = max(Fixture.peak, Fixture.active)
             self.gate.notify_all()
@@ -90,7 +93,7 @@ class Fixture(BaseHTTPRequestHandler):
                 self.release_first.wait(10)
             elif tag.startswith("long-"):
                 self.release.wait(10)
-            if tag == "fail-once" and self.starts.count(tag) == 1:
+            if tag == "fail-always" or (tag == "fail-once" and self.starts.count(tag) == 1):
                 status = 500
                 result: dict[str, object] = {"error": {"message": f"private upstream {self.server.server_address}"}}
             else:
@@ -186,6 +189,20 @@ class ProxyTest(unittest.TestCase):
                 with rejected.exception as response:
                     self.assertEqual(response.status, 400)
                 print("Qwen-only deployment rejected Luna")
+            finally:
+                proxy.terminate()
+                proxy.wait(timeout=20)
+
+            marker = Path(state) / "qwen-inflight"
+            self.assertTrue(marker.exists())
+            marker.unlink()
+            proxy_env["CODEBENCH_QWEN_MAX_RETRIES"] = "0"
+            proxy = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py"))], env=proxy_env)
+            try:
+                self.wait_ready(proxy)
+                self.assertEqual(self.fail_always(key, timeout=9), 502)
+                self.assertEqual(len(Fixture.repeated_failures), 5)
+                print("Setting retry count to zero returned the first 502")
             finally:
                 proxy.terminate()
                 proxy.wait(timeout=20)
@@ -342,9 +359,27 @@ class ProxyTest(unittest.TestCase):
         self.assertFalse((state / "qwen-inflight").exists())
         print("A transient upstream 502 retried once after Qwen drained, without restarting the proxy")
 
-        # A marker inherited on startup still requires operator reconciliation.
-        (state / "qwen-inflight").write_text("Qwen work may be outstanding\n")
+        self.assertEqual(self.fail_always(key, timeout=55), 502)
+        starts = Fixture.repeated_failures
+        self.assertEqual(len(starts), 4)
+        delays = [round(after - before, 2) for before, after in zip(starts, starts[1:])]
+        for delay, expected in zip(delays, (5, 10, 20), strict=True):
+            self.assertGreaterEqual(delay, expected - 0.1)
+        print(f"Three retries exhausted: observed delay between attempts={delays}s; client received 502")
         self.assertTrue((state / "qwen-inflight").exists())
+
+    def fail_always(self, key: str, *, timeout: float) -> int:
+        body = json.dumps({
+            "model": MODEL, "max_completion_tokens": 32,
+            "messages": [{"role": "user", "content": "fail-always"}],
+        }).encode()
+        with self.assertRaises(HTTPError) as failure:
+            urlopen(Request(
+                "http://127.0.0.1:4000/v1/chat/completions", data=body,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            ), timeout=timeout)
+        with failure.exception:
+            return failure.exception.code
 
 
 if __name__ == "__main__":

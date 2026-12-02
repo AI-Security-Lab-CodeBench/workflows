@@ -91,9 +91,13 @@ responses. After an uncertain response, the same proxy stops dispatching
 Qwen requests and waits for its admitted calls to exit. It clears the fence
 only after five seconds of fresh, idle scheduler telemetry. Missing, stale,
 busy, or pressured telemetry restarts that interval. Pending work stays in
-the bounded admission queue. A nonstreaming Qwen request that returned
-`502` goes back through admission for one retry; a second failure is returned
-to the caller. The proxy logs only the upstream exception class and status.
+the bounded admission queue. The proxy retries a nonstreaming Qwen `502`
+up to `CODEBENCH_QWEN_MAX_RETRIES` times (default `3`, range `0`–`3`).
+Backoff starts at `CODEBENCH_QWEN_RETRY_BASE_SECONDS` (default `5`, range
+`1`–`10`) and doubles each time: 5, 10, and 20 seconds by default. Backoff
+holds no inference slot. Each retry waits for the scheduler drain as well,
+and the final `502` is returned if it exhausts the retry budget. The proxy
+logs only the upstream exception class and status.
 
 An inherited marker keeps Qwen fenced across process replacement. To recover
 that case, confirm from the Qwen server that the previous proxy can no longer
