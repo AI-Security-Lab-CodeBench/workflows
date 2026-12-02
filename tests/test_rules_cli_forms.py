@@ -48,4 +48,15 @@ def test_literal_cli_form(command, form):
 
 
 def test_historical_queries_do_not_serialize_new_field():
-    assert "form" not in PatternQuery(prefix=("pwd",)).model_dump()
+    assert {"form", "option_sets"}.isdisjoint(PatternQuery(prefix=("pwd",)).model_dump())
+
+
+def test_agent_can_define_alternative_complete_option_sets_on_an_unfamiliar_program() -> None:
+    query = PatternQuery(prefix=("catalogue",), option_sets=(("-n", "-a"), ("-na",)))
+    for words in ("-n -a", "-a -n", "-na", "-na --"):
+        assert query.matches(analysis("cd workspace", f"catalogue {words} records"))
+    for text in ("catalogue -n records", "catalogue -an records", "catalogue -na --extra records",
+                 "catalogue -- -na", "catalogue records -na", "echo catalogue -na"):
+        assert query.matches(analysis(text)) is False
+    assert query.matches(analysis("catalogue -n", "audit -a")) is False
+    assert query.matches(analysis("catalogue options records", dynamic=True)) is None

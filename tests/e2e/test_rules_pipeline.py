@@ -329,6 +329,8 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 case _:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Fixtures passed."}
     offered = {entry["function"]["name"] for entry in request["tools"]}
+    if tool == "submit_requirement":
+        arguments["operation"] = "the synthetic operation meets the reviewed scope chosen by the test agent"
     assert offered.isdisjoint({"verify_lead", "verify_contrast"})
     assert tool in offered
     if case.get("category") == "CAT-6" and turn == 5:
@@ -451,6 +453,7 @@ def _assert_data_tabs(
                         req.requirement_text is not None
                         and req.requirement_text.startswith("WHEN ")
                         and ", Bashguard SHALL " in req.requirement_text
+                        and req.spec_version == 2 and "chosen by the test agent" in req.requirement_text
                         for req in capture.requirements
                     )
                 for req in capture.requirements:

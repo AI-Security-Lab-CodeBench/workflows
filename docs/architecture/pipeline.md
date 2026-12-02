@@ -197,6 +197,14 @@ size and masked seed rows. Credential-like excerpts are withheld; their row
 IDs remain available. Neither the packet nor the tool schemas supply business
 forms or proposed conditions. Legacy form matchers are retained only to read
 and replay persisted requirements. Verification alone never adds a requirement.
+The agent can specify alternative complete sets of leading option tokens on
+one invocation. It must name the spellings itself. Ordering within a set may
+vary; extra option tokens or tokens on another invocation do not count.
+Repeating a rejected query and decision in a batch returns feedback without
+rescanning train. At submission the agent describes the operation in plain
+language. The version-2 requirement keeps that statement beside the verified
+predicate and receipt so the judge can compare scope. Version-1 statements
+retain their original mechanically rendered meaning.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.
