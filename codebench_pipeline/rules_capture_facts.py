@@ -316,8 +316,9 @@ def _rewrite(source: bytes, edits: Iterable[tuple[int, int, bytes]]) -> str:
     return b"".join(parts).decode()
 
 
-def _unused_prefix(source: bytes, prefix: str) -> str:
-    while prefix.encode() in source:
+def _unused_prefix(source: bytes, document: NativeAnalysis, prefix: str) -> str:
+    decoded = tuple(word.value for call in document.calls for word in call.words if word.static)
+    while prefix.encode() in source or any(prefix in word for word in decoded):
         prefix = "_" + prefix
     return prefix
 
@@ -332,7 +333,7 @@ def _mask_edits(
         if node.kind == "Comment" and source[node.start:node.end].startswith(b"#")
     )
     retained = _rewrite(source, comments).encode() if comments else source
-    prefix = _unused_prefix(retained, "__codebench_file_")
+    prefix = _unused_prefix(retained, document, "__codebench_file_")
     filenames = tuple(_filename_edits(_filenames(source, document), lambda number: f"{prefix}{number}__"))
     return filenames, comments
 
@@ -426,7 +427,7 @@ def filename_probes(row: EvaluationInput, analysis: AnalysisRow) -> tuple[Evalua
         return ()
     probes: list[EvaluationInput] = []
     for index, name in enumerate(_RENAME):
-        prefix = _unused_prefix(original, name)
+        prefix = _unused_prefix(original, document, name)
         edits = _filename_edits(files, lambda number: prefix if number == 1 else f"{prefix}-{number}")
         probes.append(row.model_copy(update={"id": f"probe:{index}:{row.id}", "command": _rewrite(original, edits)}))
     return tuple(probes)

@@ -10,7 +10,7 @@ from pydantic import Field
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import ConfigArtifact
 
-SIMILARITY_REVISION: Final = "masked-command-complete-link-v3"
+SIMILARITY_REVISION: Final = "masked-command-complete-link-v4"
 
 
 class CommandSimilarity(ConfigArtifact):
