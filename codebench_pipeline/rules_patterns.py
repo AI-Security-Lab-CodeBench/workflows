@@ -597,8 +597,20 @@ class _Search:
         return proposal, receipt, requirement_id
 
     def verification_evidence(
-        self, proposal: _StoredSpec, receipt: SearchReceipt, requirement_id: str,
+        self, proposal: _StoredSpec, receipt: SearchReceipt, requirement_id: str, *, compact: bool = False,
     ) -> dict[str, JsonValue]:
+        covered = self.covered_rows()
+        counts = {
+            "status": receipt.status, "requirement_id": requirement_id, "scanned": receipt.rows_scanned,
+            "positive_count": len(receipt.positive_ids), "counterexample_count": len(receipt.counterexample_ids),
+            "unknown_count": len(receipt.unknown_ids), "new_positive_count": len(set(receipt.positive_ids) - covered),
+        }
+        if compact:
+            return _JSON.validate_python({
+                **counts, "counterexamples": [
+                    self.witness(self.rows_by_id[rid]).model_dump(mode="json") for rid in receipt.counterexample_ids[:1]
+                ],
+            })
         examples = [
             {"kind": ref.kind, **self.witness(self.rows_by_id[ref.row_id]).model_dump(mode="json")}
             for ref in receipt.evidence_refs(limit_per_kind=2)
@@ -617,13 +629,10 @@ class _Search:
                         and doc is not None and family.matches(doc) is True and query.matches(doc) is False):
                     examples.append({"kind": "near_miss", **self.witness(row).model_dump(mode="json")})
                     break
-        covered = self.covered_rows()
         return _JSON.validate_python({
-            "status": receipt.status, "requirement_id": requirement_id, "text": proposal.text,
+            **counts, "text": proposal.text,
             "verification_scope": receipt.verification_scope,
-            "train_digest": receipt.train_digest, "scanned": receipt.rows_scanned,
-            "positive_count": len(receipt.positive_ids), "counterexample_count": len(receipt.counterexample_ids),
-            "unknown_count": len(receipt.unknown_ids), "new_positive_count": len(set(receipt.positive_ids) - covered),
+            "train_digest": receipt.train_digest,
             "witnesses": examples,
         })
 
@@ -663,12 +672,17 @@ class _PatternBatch:
     verified: dict[str, _StoredSpec] = field(default_factory=dict)
     checked: dict[str, tuple[PatternStatus, bool]] = field(default_factory=dict)
     previous_queries: set[str] = field(default_factory=set)
+    probed: set[str] = field(default_factory=set)
+    probes_exhausted: bool = False
     contrast_cache: dict[tuple[str, str], PatternWitness | None] = field(default_factory=dict)
     decision: PatternFinish | None = None
     closing: bool = False
 
     def can_submit(self) -> bool:
         return bool(self.verified)
+
+    def can_probe(self) -> bool:
+        return not self.probes_exhausted
 
     def summary(self, codes: tuple[str, ...] = ()) -> _Closing:
         statuses = Counter(status for status, _ in self.checked.values())
@@ -710,9 +724,17 @@ class _PatternBatch:
     def probe_seeds(self, arguments: str) -> Feedback:
         results: list[dict[str, JsonValue]] = []
         contrast_shown = False
-        for item in SeedProposals.model_validate_json(arguments).hypotheses:
+        hypotheses = SeedProposals.model_validate_json(arguments).hypotheses
+        fresh = False
+        for item in hypotheses:
             result: dict[str, JsonValue] = {"seed": item.seed}
             results.append(result)
+            probe_key = item.model_dump_json()
+            if probe_key in self.probed:
+                result["status"] = "previously_probed"
+                continue
+            fresh = True
+            self.probed.add(probe_key)
             if item.seed > len(self.seeds):
                 result["diagnostic"] = "Select a numbered witness in this batch"
                 continue
@@ -744,7 +766,7 @@ class _PatternBatch:
                             ],
                         }))
                     continue
-                feedback = self._verify(RequirementSpec(query=item.query, decision=row.gold))
+                feedback = self._verify(RequirementSpec(query=item.query, decision=row.gold), compact=True)
             except EvaluationError as exc:
                 result["diagnostic"] = exc.diagnostic.message
                 continue
@@ -752,9 +774,18 @@ class _PatternBatch:
                 result["diagnostic"] = "Invalid query combination; check the field constraints"
                 continue
             result.update(feedback.evidence or {})
-        return Feedback(evidence=_JSON.validate_python({"hypotheses": results}))
+        self.probes_exhausted = bool(hypotheses) and not fresh
+        evidence = _JSON.validate_python({"hypotheses": results})
+        if self.probes_exhausted:
+            evidence["next_step"] = (
+                "These probes already returned results. Submit a justified verified ID or use verify_train "
+                "with a changed condition and reviewed tuple. Abstain if you cannot explain the decision."
+            )
+        if self.verified:
+            evidence["available_to_submit"] = list(self.verified)
+        return Feedback(evidence=evidence)
 
-    def _verify(self, authored: RequirementSpec) -> Feedback:
+    def _verify(self, authored: RequirementSpec, *, compact: bool = False) -> Feedback:
         key = _StoredSpec(query=authored.query.predicate(), decision=authored.decision).model_dump_json()
         if key in self.previous_queries:
             raise EvaluationError(Diagnostic(code="repeat_query", message=(
@@ -762,7 +793,7 @@ class _PatternBatch:
                 "or change the distinguishing condition. Submit a previously verified ID or abstain if appropriate."
             )))
         proposal, receipt, requirement_id = self.search.evaluate(authored)
-        evidence = self.search.verification_evidence(proposal, receipt, requirement_id)
+        evidence = self.search.verification_evidence(proposal, receipt, requirement_id, compact=compact)
         if receipt.status != "verified":
             self.previous_queries.add(key)
         # This grants a batch-local submission reference; verification never alters the capture.
@@ -865,7 +896,8 @@ def capture_patterns(
             ),
             tools=(
                 AgentTool("probe_seeds", "Check your own witness-anchored proposals. Does not submit them.",
-                          SeedProposals, session.probe_seeds, through_turn=_LAST_VERIFICATION_TURN),
+                          SeedProposals, session.probe_seeds, available=session.can_probe,
+                          through_turn=_LAST_VERIFICATION_TURN),
                 AgentTool("submit_requirement", "Retain an exact proposal verified in this batch by its returned ID.",
                           SubmitRequirementInput, session.submit, available=session.can_submit),
                 AgentTool("verify_train", "Check all train for exact agreement, conflicts, and unknowns. Saves nothing.",

@@ -210,6 +210,10 @@ witnesses the agent selects by number. An empty list is valid. For a witness
 mismatch the tool reports structural facts, including the actual lengths of
 calls with the proposed prefix, rather than suggesting a corrected query. A
 matching witness still requires a full-train receipt and separate submission.
+Seed probe feedback includes match counts, one matched counterexample per
+conflicting query and the IDs still available for submission in that batch.
+If an entire nonempty call repeats earlier probes, the agent can still verify
+a revised query individually or submit; repeated probes stop consuming turns.
 Seed packets also group visible literal option tokens by their parsed call and
 show that call's enclosing syntax and attached redirects. The agent can author
 a `relation` over one invocation or a direct producer-to-consumer pipe. Tests
