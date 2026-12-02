@@ -86,6 +86,13 @@ adjacent stages. `ConnectsStdoutToStdin` identifies the supported ordinary
 producer and shell stdin consumer at those endpoints. The legacy `pipeline`
 binding is a projection of the same tree.
 
+For curl, a supported response-to-stdout form may include `--connect-timeout`,
+`--max-time`, or `-m` followed by unsigned seconds (an integer or a decimal with
+digits on both sides, at most 12 characters). The operand is consumed before
+checking the next option. Output-to-file and informational modes remain outside
+that proof. Public argument observations include the exact `-s` and `-qO-`
+spellings; their meaning still depends on which invocation owns the argument.
+
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`
 belong to the statement that owns them and retain their order.

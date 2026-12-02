@@ -112,6 +112,30 @@ def requirements(snapshot: Snapshot, report: Document, measured: Document) -> li
     return retained
 
 
+def attach_examples(snapshot: Snapshot, retained: list[Document]) -> list[Document]:
+    """Resolve train IDs after confirmation, so disputed positives cannot become examples."""
+    indexed = {row.id: row for row in snapshot.rows}
+    for requirement in retained:
+        support = set(requirement["support"])
+        ids = dict.fromkeys([*requirement["seeds"], *requirement["support"]])
+        candidates = [rid for rid in ids if rid in support]
+        selected: list[str] = []
+        seen_shapes: set[str] = set()
+        for rid in candidates:
+            row = indexed[rid]
+            shape = json.dumps([row.calls, row.direct_pipe], sort_keys=True)
+            if shape not in seen_shapes:
+                selected.append(rid)
+                seen_shapes.add(shape)
+            if len(selected) == 3:
+                break
+        remaining = [rid for rid in candidates if rid not in selected]
+        selected.extend(remaining[:3 - len(selected)])
+        requirement["examples"] = [indexed[rid].model_dump(mode="json") for rid in selected]
+        requirement["contrast_example"] = indexed[requirement["contrast"]].model_dump(mode="json")
+    return retained
+
+
 def refine(snapshot: Snapshot, report: Document, verdicts: Document, wave: Wave, workers: int) -> Document:
     """Return a separate frozen trial generation; never overwrite a failed claim or its evidence."""
     jobs: list[tuple[str, Document, Document, str]] = []
@@ -134,7 +158,10 @@ def refine(snapshot: Snapshot, report: Document, verdicts: Document, wave: Wave,
                        "seeds": [wave.view(i) for i in sorted(seeds)]}, Repair, wave.generate).hypothesis
         if revised is None:
             return batch, {"status": "abstained", "parent": key}
-        wave.check_ids(revised, seeds)
+        try:
+            wave.check_ids(revised, seeds)
+        except ValueError as exc:
+            return batch, {"status": "invalid_revision", "parent": key, "reason": str(exc)}
         if snapshot.rows[revised.seeds[0]].gold.model_dump() != record["decision"]:
             return batch, {"status": "changed_target", "parent": key}
         candidate = wave.pattern(revised, seeds, 2)
@@ -242,7 +269,7 @@ def main() -> None:
     if a.confirm:
         retained = confirm(data, generations, a.out, LocalText(a.out, a.judge_model, "medium"), a.workers,
                            a.chunk, a.order_seed + ":confirmation", a.judge_model)
-    atomic(a.out / "requirements.json", json.dumps(retained).encode())
+    atomic(a.out / "requirements.json", json.dumps(attach_examples(data, retained)).encode())
     print(f"Retained {len(retained)} prose requirements on known visible train.")
 
 

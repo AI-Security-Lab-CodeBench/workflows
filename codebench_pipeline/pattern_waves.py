@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -145,7 +146,10 @@ class Wave:
     def discover(self, batch: str) -> Discovery:
         ids = tuple(int(r.rsplit(":", 1)[1]) for r in self.data.batches[batch])
         packet: dict[str, object] = {"witnesses": [self.view(i) for i in ids]}
-        task = ("Discover distinct plain-language decision patterns. Compare operations, not coincidental tokens, "
+        task = ("Discover distinct command-specific decision patterns. Examine deny witnesses first. "
+                "Name the literal executable and the deciding flags, selectors, redirection or relationship. "
+                "Distinguish required syntax from options that merely occur in an example. A wrapper alone "
+                "does not identify the operation inside it. Compare operations, not coincidental tokens, "
                 "labels or particular filenames. Cite visible witnesses using their row numbers, and a close "
                 "out-of-scope witness when available. Choose your own operation and scope. No matcher. "
                 "Ask to clarify only commands whose meaning you need.")
@@ -165,6 +169,12 @@ class Wave:
         target = self.data.rows[hypothesis.seeds[0]].gold
         if any(not self.data.rows[i].masked_command or self.data.rows[i].gold != target for i in cited):
             raise ValueError("Supporting seeds must be visible and have one reviewed decision")
+        for i in cited:
+            programs = (call.get("program") for call in self.data.rows[i].calls)
+            if not any(isinstance(name, str) and name and re.search(
+                rf"(?<![\w.+-]){re.escape(name)}(?![\w.+-])", hypothesis.claim
+            ) for name in programs):
+                raise ValueError("Name the literal invocation evidenced by each cited witness")
 
     def matches(self, regex: str) -> set[int]:
         # Polars uses Rust regex: bounded execution, no backreferences or lookaround.
@@ -215,7 +225,8 @@ class Wave:
             ids = review_ids[start:start + 8]
             review = ask("review", "Independently decide which rows actually request the operation stated in "
                          "the prose. Do not infer effects from text mentions. Unknown when unclear. "
-                         "Mark meaningful false if vague, tautological, or tied to a single incidental spelling. "
+                          "Mark meaningful false if the deciding selector, operands or shell relationship is "
+                          "unspecified, or if only an incidental wrapper, path or token is named. "
                          "Omitted rows are out of scope.", {"claim": h.claim, "rows": [self.view(i, labels=False)
                          for i in ids]}, Review, self.judge)
             yes, unknown = set(review.in_scope), set(review.uncertain)
