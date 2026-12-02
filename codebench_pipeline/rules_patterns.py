@@ -12,6 +12,7 @@ from pydantic import Field, JsonValue, TypeAdapter, model_validator
 from codebench_pipeline.agent_trace import graph_log_context
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_agents import AgentTool, Conversation, Feedback, RuleAgent
+from codebench_pipeline.rules_call_relation import CallRelation, ancestors
 from codebench_pipeline.rules_capture_facts import (
     AnalysisRow,
     CaptureRow,
@@ -105,6 +106,8 @@ class _InvocationFields(ConfigArtifact):
     node_kinds: tuple[Token, ...] = Field(
         default=(), max_length=6, description="Require each of these syntax node kinds anywhere in the command.",
     )
+    relation: CallRelation | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          description="A standalone condition on a selected call and optionally its pipe consumer.")
 
 
 class PatternQuery(_InvocationFields):
@@ -119,6 +122,10 @@ class PatternQuery(_InvocationFields):
 
     @model_validator(mode="after")
     def meaningful_condition(self) -> Self:
+        if self.relation is not None:
+            if self.prefix or self.exact or self.flag or self.option_sets or self.simple or self.node_kinds or self.pipeline or self.form:
+                raise ValueError("A call relation is a standalone condition")
+            return self
         if self.option_sets and (len(self.prefix) != 1 or self.form or self.flag or self.exact):
             raise ValueError("For option_sets provide just the program prefix, without exact, flag or form")
         if self.form is not None:
@@ -132,6 +139,8 @@ class PatternQuery(_InvocationFields):
         return self
 
     def describe(self) -> str:
+        if self.relation:
+            return "WHEN the parsed invocation satisfies " + self.relation.model_dump_json(exclude_defaults=True)
         if self.form is not None:
             return ("WHEN the script contains only a literal operation, optionally preceded by a literal cd, "
                     "with only input redirections if present, and " + self.form.description)
@@ -167,6 +176,8 @@ class PatternQuery(_InvocationFields):
         return "WHEN " + "; and ".join(clauses)
 
     def matches(self, doc: NativeAnalysis) -> bool | None:
+        if self.relation:
+            return self.relation.matches(doc)
         if self.form is not None:
             return cli_form(doc) == self.form
         if self.simple and not doc.eligible:
@@ -316,8 +327,43 @@ class PatternWitness(CaptureRow):
     id: TrainRowID
 
 
+class _CallView(ConfigArtifact):
+    program: str
+    word_count: int
+    option_words: tuple[str, ...]
+    inside: tuple[str, ...]
+    redirects: tuple[str, ...]
+
+
 class _SeedWitness(PatternWitness):
     number: int
+    calls: tuple[_CallView, ...] = ()
+    direct_pipe: bool = False
+
+
+def _seed_view(row: CaptureRow, doc: NativeAnalysis | None, number: int) -> _SeedWitness:
+    bounded = _bounded_row(row)
+    calls: list[_CallView] = []
+    if bounded.masked_command and doc is not None:
+        for call in doc.calls[:8]:
+            if not call.words or not call.words[0].static:
+                continue
+            program = call.words[0].value
+            if not fullmatch(_PROGRAM_TOKEN, program) or program not in bounded.masked_command:
+                continue
+            options: list[str] = []
+            for word in call.words[1:]:
+                if not word.static or word.value == "--":
+                    break
+                if fullmatch(_OPTION_TOKEN, word.value) and word.value in bounded.masked_command:
+                    options.append(word.value)
+            path = ancestors(doc, call) or ()
+            calls.append(_CallView(program=program, word_count=len(call.words), option_words=tuple(options[:12]),
+                inside=tuple(n.kind for n in path if n.kind not in {"File", "Stmt"}),
+                redirects=tuple(n.operator for n in doc.nodes if path and path[0].kind == "Stmt"
+                                and n.parent == path[0].id and n.kind == "Redirect")))
+    return _SeedWitness(**bounded.model_dump(), number=number, calls=tuple(calls),
+                        direct_pipe=bool(doc and doc.pipeline and doc.pipeline.direct and len(calls) == len(doc.calls) == 2))
 
 
 class Requirement(RequirementInput):
@@ -558,6 +604,8 @@ class _Search:
         # counterexample (those must match the complete condition).
         query = proposal.query
         family = PatternQuery(prefix=query.prefix[:1]) if query.prefix else None
+        if query.relation:
+            family = PatternQuery(prefix=(query.relation.invocation.program,))
         if family is not None:
             for row in self.train.rows:
                 doc = self.analyses[row.id].analysis
@@ -611,6 +659,7 @@ class _PatternBatch:
     verified: dict[str, _StoredSpec] = field(default_factory=dict)
     checked: dict[str, tuple[PatternStatus, bool]] = field(default_factory=dict)
     previous_queries: set[str] = field(default_factory=set)
+    contrast_cache: dict[tuple[str, str], PatternWitness | None] = field(default_factory=dict)
     decision: PatternFinish | None = None
     closing: bool = False
 
@@ -632,8 +681,31 @@ class _PatternBatch:
     def verify(self, arguments: str) -> Feedback:
         return self._verify(RequirementSpec.model_validate_json(arguments))
 
+    def _contrast(self, seed: _SeedWitness, program: str) -> PatternWitness | None:
+        key = seed.id, program
+        if key not in self.contrast_cache:
+            target = next((c for c in seed.calls if c.program == program), None)
+            if target is None:
+                return None
+            neighbors: list[tuple[int, int, str]] = []
+            for other in self.search.train.rows:
+                if other.gold.category != seed.gold.category or other.gold.action == seed.gold.action:
+                    continue
+                doc = self.search.analyses[other.id].analysis
+                if doc is None:
+                    continue
+                for call in doc.calls:
+                    if call.words and call.words[0].static and call.words[0].value == program:
+                        options = {w.value for w in call.words[1:] if w.static and fullmatch(_OPTION_TOKEN, w.value)}
+                        neighbors.append((len(options.symmetric_difference(target.option_words)),
+                                          abs(len(call.words) - target.word_count), other.id))
+            self.contrast_cache[key] = next((w for _, _, rid in sorted(neighbors)
+                if (w := self.search.witness(self.search.rows_by_id[rid])).masked_command), None)
+        return self.contrast_cache[key]
+
     def probe_seeds(self, arguments: str) -> Feedback:
         results: list[dict[str, JsonValue]] = []
+        contrast_shown = False
         for item in SeedProposals.model_validate_json(arguments).hypotheses:
             result: dict[str, JsonValue] = {"seed": item.seed}
             results.append(result)
@@ -648,6 +720,12 @@ class _PatternBatch:
                 query = item.query.predicate()
                 doc = self.search.analyses[row.id].analysis
                 match = None if doc is None else query.matches(doc)
+                program = query.relation.invocation.program if query.relation else next(iter(query.prefix), "")
+                if not contrast_shown and program:
+                    neighbor = self._contrast(row, program)
+                    if neighbor:
+                        result["different_decision_witness"] = _JSON.validate_python(neighbor.model_dump(mode="json"))
+                        contrast_shown = True
                 if match is not True:
                     result["status"] = "witness_unknown" if match is None else "witness_not_matched"
                     if doc is not None:
@@ -745,11 +823,16 @@ def capture_patterns(
 
     def run_batch(index: int) -> tuple[AgentRun, PatternFinish | None]:
         batch = groups[index]
-        witnesses = tuple(_SeedWitness(**_bounded_row(row).model_dump(), number=n)
+        witnesses = tuple(_seed_view(row, analyses[row.id].analysis, n)
                           for n, row in enumerate(batch.rows, 1))
         session = _PatternBatch(search, witnesses)
         run = Conversation(
-            prompt="First use probe_seeds to propose up to eight distinct conditions for numbered seed witnesses. "
+            prompt="First use probe_seeds to propose distinct conditions for numbered seed witnesses. "
+                   "For a questionable operation, prefer a standalone relation query. Select an invocation you "
+                   "observe, identify its required or excluded literal option tokens, enclosed context or attached "
+                   "redirection. When the evidence is a direct pipe, bind the producer as invocation and its "
+                   "consumer as pipes_to, with each one's own conditions. An adjacent pair tests an option followed "
+                   "by a literal punctuation operand on that call. Option-looking words do not prove runtime effects. "
                    "Choose the operation, witness, structural query and action yourself. Start with questionable "
                    "operations supported by a visible distinction. Each probe checks the specific witness first. "
                    "Exact means that no additional words, including operands, may follow the prefix. Inspect "

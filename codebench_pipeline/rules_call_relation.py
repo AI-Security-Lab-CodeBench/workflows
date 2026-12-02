@@ -1,0 +1,109 @@
+"""Verify agent-selected facts on the invocation that owns them."""
+
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, model_validator
+
+from codebench_pipeline.rules_capture_facts import NativeAnalysis, NativeCall, NativeNode
+from codebench_pipeline.typed_config import ConfigArtifact
+
+type Option = Annotated[str, Field(pattern=r"^(?:-[A-Za-z0-9]+|--[A-Za-z0-9][A-Za-z0-9-]*)$", max_length=64)]
+type Program = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_.+-]*$", max_length=64)]
+
+
+def ancestors(doc: NativeAnalysis, call: NativeCall) -> tuple[NativeNode, ...] | None:
+    owners = [n for n in doc.nodes if n.kind == "CallExpr" and (n.start, n.end) == (call.start, call.end)]
+    if len(owners) != 1:
+        return None
+    by_id = {n.id: n for n in doc.nodes}
+    path: list[NativeNode] = []
+    seen: set[int] = set()
+    parent = by_id.get(owners[0].parent)
+    while parent is not None and parent.id not in seen:
+        path.append(parent)
+        if parent.kind == "File":
+            return tuple(path)
+        seen.add(parent.id)
+        parent = by_id.get(parent.parent)
+    return None
+
+
+class AdjacentWords(ConfigArtifact):
+    option: Option
+    symbol: str = Field(pattern=r"^[-@%+:=.,_]{1,6}$", description="A literal punctuation-only operand immediately after the option.")
+
+
+class CallCondition(ConfigArtifact):
+    program: Program
+    has: tuple[Option, ...] = Field(default=(), max_length=6, description="All literal option tokens required before --.")
+    lacks: tuple[Option, ...] = Field(default=(), max_length=6, description="Literal option tokens that must be absent before --.")
+    adjacent: AdjacentWords | None = None
+    redirect: Literal["<", ">", ">>", "<<", "<<-", "<<<", "<>", ">&", "<&", ">|"] | None = Field(
+        default=None, description="A redirection directly on this invocation's statement.")
+    inside: str | None = Field(default=None, pattern=r"^[A-Z][A-Za-z]{0,40}$",
+                               description="An ancestor node kind of this invocation, e.g. Subshell.")
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if set(self.has).intersection(self.lacks) or (self.adjacent and self.adjacent.option in self.lacks):
+            raise ValueError("A required option cannot also be excluded")
+        return self
+
+    def bounded(self) -> bool:
+        return bool(self.has or self.adjacent or self.redirect or self.inside)
+
+    def _attachment(self, doc: NativeAnalysis, call: NativeCall) -> bool | None:
+        path = ancestors(doc, call)
+        if not path:
+            return None
+        if self.redirect:
+            if path[0].kind != "Stmt":
+                return None
+            if not any(n.parent == path[0].id and n.kind == "Redirect" and n.operator == self.redirect for n in doc.nodes):
+                return False
+        return not self.inside or any(n.kind == self.inside for n in path)
+
+    def matches(self, doc: NativeAnalysis, call: NativeCall) -> bool | None:
+        if not call.words or not call.words[0].static:
+            return None
+        if call.words[0].value != self.program:
+            return False
+        tokens: list[str] = []
+        if self.has or self.lacks or self.adjacent:
+            for word in call.words[1:]:
+                if not word.static:
+                    return None
+                if word.value == "--":
+                    break
+                tokens.append(word.value)
+            if not set(self.has).issubset(tokens) or set(self.lacks).intersection(tokens):
+                return False
+            if self.adjacent and (self.adjacent.option, self.adjacent.symbol) not in zip(tokens, tokens[1:]):
+                return False
+        return self._attachment(doc, call) if self.inside or self.redirect else True
+
+
+class CallRelation(ConfigArtifact):
+    invocation: CallCondition
+    pipes_to: CallCondition | None = Field(default=None, description=(
+        "If supplied, the whole script must be a direct pipe from invocation to this consumer, in that order."))
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        if not self.invocation.bounded() and not (self.pipes_to and self.pipes_to.bounded()):
+            raise ValueError("Select an observed positive constraint in addition to the program name")
+        return self
+
+    def matches(self, doc: NativeAnalysis) -> bool | None:
+        if self.pipes_to:
+            if not doc.pipeline or not doc.pipeline.direct:
+                return False
+            if len(doc.calls) != 2:
+                return None
+            left, right = sorted(doc.calls, key=lambda call: call.start)
+            if left.end > right.start:
+                return None
+            results = (self.invocation.matches(doc, left), self.pipes_to.matches(doc, right))
+            return False if False in results else None if None in results else True
+        matches = [self.invocation.matches(doc, call) for call in doc.calls]
+        return True if True in matches else None if None in matches else False
