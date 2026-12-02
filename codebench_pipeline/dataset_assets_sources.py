@@ -1,7 +1,6 @@
-from dagster import AssetIn, AssetKey, DataVersion, MetadataValue, Output, ResourceParam, asset
+from dagster import AssetIn, AssetKey, DataVersion, MetadataValue, Output, asset
 from pandera.typing import DataFrame
 
-from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.command_similarity import CommandSimilarity
 from codebench_pipeline.config_assets import (
@@ -101,14 +100,11 @@ def filtered_commands(
 def deduplicated_commands(
     commands: CommandSelectionInput,
     mapped_config: CommandSimilarity,
-    bashguard_analyzer: ResourceParam[BashGuardAnalyzer],
 ) -> Output[DataFrame[FilteredCommandsTable]]:
-    if commands.signature is None or commands.analyzer_digest is None:
+    if commands.signature is None or commands.analyzer_digest is None or commands.analyze is None:
         raise IntegrityError("Command selection input hooks did not prepare the table")
     table = (
-        select_commands(
-            commands.commands, mapped_config, bashguard_analyzer.command_analyses, commands.analyzer_digest,
-        )
+        select_commands(commands.commands, mapped_config, commands.analyze, commands.analyzer_digest)
         if commands.cached is None
         else FilteredCommandsTable.validate(commands.cached)
     )

@@ -2,8 +2,10 @@ import json
 import os
 import subprocess
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import file_digest
 from itertools import batched
 from pathlib import Path
 from typing import Final, Literal, get_args
@@ -20,7 +22,7 @@ from codebench_pipeline.dataframe_schemas import (
     validated_frame,
 )
 from codebench_pipeline.rules_capture_facts import NativeAnalysis
-from codebench_pipeline.storage import IntegrityError, digest
+from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import ConfigArtifact
 
 AUDIT_STAGE: Final = "bashguard_syntax_audit"
@@ -121,13 +123,29 @@ type CommandAnalysis = NativeAnalysis | NativeAnalysisRejection
 @dataclass(frozen=True)
 class BashGuardAnalyzer:
     binary: str
+    pass_fds: tuple[int, ...] = ()
 
     @classmethod
     def from_environment(cls) -> "BashGuardAnalyzer":
         return cls(os.environ.get("CODEBENCH_BASHGUARD_AUDIT_BINARY", "/opt/codebench/bin/bashguard-audit"))
 
     def command_analysis_digest(self) -> str:
-        return digest(Path(self.binary).resolve(strict=True))
+        with Path(self.binary).open("rb") as binary:
+            return file_digest(binary, "sha256").hexdigest()
+
+    @contextmanager
+    def pinned_command_analysis(self, expected: str) -> Generator["BashGuardAnalyzer"]:
+        """Use one verified executable for all batches of a selection."""
+        with Path(self.binary).open("rb") as binary:
+            descriptor = binary.fileno()
+            before = os.fstat(descriptor)
+            analyzer = BashGuardAnalyzer(f"/proc/self/fd/{descriptor}", (descriptor,))
+            if analyzer.command_analysis_digest() != expected:
+                raise IntegrityError("Native command analyzer changed before selection")
+            yield analyzer
+            after = os.fstat(descriptor)
+            if before.st_ctime_ns != after.st_ctime_ns:
+                raise IntegrityError("Native command analyzer changed during selection")
 
     def command_analyses(self, commands: Iterable[str]) -> Iterator[CommandAnalysis]:
         contract = TypeAdapter(CommandAnalysis)
@@ -141,6 +159,7 @@ class BashGuardAnalyzer:
                     capture_output=True,
                     check=True,
                     timeout=30,
+                    pass_fds=self.pass_fds,
                 )
             except (OSError, UnicodeError, subprocess.SubprocessError):
                 raise IntegrityError("Native command analysis did not complete") from None

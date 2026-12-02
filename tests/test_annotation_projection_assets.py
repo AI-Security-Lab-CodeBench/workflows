@@ -41,6 +41,7 @@ from test_dataset_annotation import documentation
 from test_dataset_rules import make_candidate, make_label, make_rules
 from test_declared_dataset_graph import fixture_spec
 
+from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.batch_labeling import (
     BatchExecution,
     LabelingGeneration,
@@ -182,6 +183,7 @@ class AnnotationProjectionAssetTests(unittest.TestCase):
                 "config_run_io_manager": ConfigRunIOManager(home=str(self.home)),
                 "dataset_io_manager": IOManagerDefinition(resource_fn=lambda _: self.io),
                 FINALIZATION_TABLE_IO: finalization_table_io,
+                "bashguard_analyzer": BashGuardAnalyzer.from_environment(),
             },
             instance=self.instance,
             partition_key=self.partition,

@@ -24,6 +24,7 @@ from test_dataset_rules import make_candidate, make_rules
 from test_declared_dataset_graph import fixture_spec
 
 from codebench_pipeline.category_rules import CategoryRules
+from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.config_assets import (
     GLOBAL_CONFIG,
     REGISTERED_CONFIG_TYPE,
@@ -222,6 +223,7 @@ class NativeConfigEdgesTests(TestCase):
             "config_run_io_manager": ConfigRunIOManager(home=str(home)),
             "dataset_io_manager": IOManagerDefinition.hardcoded_io_manager(store),
             FINALIZATION_TABLE_IO: finalization_table_io,
+            "bashguard_analyzer": BashGuardAnalyzer.from_environment(),
         }
 
         def run_configuration(run_id: str, dataset_id: str) -> RegisteredConfig:

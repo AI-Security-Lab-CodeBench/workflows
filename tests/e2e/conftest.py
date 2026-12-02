@@ -20,6 +20,9 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 
 @pytest.fixture(autouse=True)
 def isolated_review_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in tuple(os.environ):
+        if re.fullmatch(r"KEENABLE_(?:API_KEY|ORG)(?:_[0-9]+)?", name):
+            monkeypatch.delenv(name)
     database = os.environ.get("CODEBENCH_E2E_DATABASE", "")
     if not re.fullmatch(r"codebench_e2e_[0-9a-f]{32}", database):
         pytest.fail("E2E requires a disposable Compose QA database; use make e2e with E2E_NODE.")

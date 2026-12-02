@@ -259,6 +259,7 @@ class _Filename:
     start: int
     end: int
     name: str
+    prefix: str = ""
 
 
 def _filenames(source: bytes, document: NativeAnalysis) -> tuple[_Filename, ...]:
@@ -278,9 +279,12 @@ def _filenames(source: bytes, document: NativeAnalysis) -> tuple[_Filename, ...]
         if match is None:
             continue
         quote = "" if word.raw == word.value else word.raw[:1]
-        if quote not in {"", "'", '"'} or word.raw != f"{quote}{word.value}{quote}":
-            continue
         prefix = match["prefix"] or ""
+        if quote not in {"", "'", '"'} or word.raw != f"{quote}{word.value}{quote}":
+            # Replace the whole word for escaped and mixed quoting. Otherwise
+            # two spellings of the same operand could lose their alias link.
+            files.append(_Filename(word.start, word.end, match["name"], prefix))
+            continue
         files.append(_Filename(word.start + len(quote + prefix), word.end - len(quote), match["name"]))
     return tuple(files)
 
@@ -292,7 +296,7 @@ def _filename_edits(
     for file in files:
         if file.name not in aliases:
             aliases[file.name] = name_for(len(aliases) + 1).encode()
-        yield file.start, file.end, aliases[file.name]
+        yield file.start, file.end, file.prefix.encode() + aliases[file.name]
 
 
 def _rewrite(source: bytes, edits: Iterable[tuple[int, int, bytes]]) -> str:
@@ -313,21 +317,25 @@ def _unused_prefix(source: bytes, prefix: str) -> str:
     return prefix
 
 
-def _mask_filename_edits(source: bytes, document: NativeAnalysis) -> tuple[tuple[int, int, bytes], ...]:
-    prefix = _unused_prefix(source, "__codebench_file_")
-    return tuple(_filename_edits(_filenames(source, document), lambda number: f"{prefix}{number}__"))
+def _mask_edits(
+    source: bytes, document: NativeAnalysis,
+) -> tuple[tuple[tuple[int, int, bytes], ...], tuple[tuple[int, int, bytes], ...]]:
+    # Only parser-identified comments are removed. Leave line breaks and
+    # literal '#' characters in command arguments alone.
+    comments = tuple(
+        (node.start, node.end, b"") for node in document.nodes
+        if node.kind == "Comment" and source[node.start:node.end].startswith(b"#")
+    )
+    retained = _rewrite(source, comments).encode() if comments else source
+    prefix = _unused_prefix(retained, "__codebench_file_")
+    filenames = tuple(_filename_edits(_filenames(source, document), lambda number: f"{prefix}{number}__"))
+    return filenames, comments
 
 
 def _mask_command(command: str, document: NativeAnalysis) -> str:
     source = command.encode()
-    edits = list(_mask_filename_edits(source, document))
-    # Only parser-identified comments are removed. Leave line breaks and
-    # literal '#' characters in command arguments alone.
-    edits.extend(
-        (node.start, node.end, b"") for node in document.nodes
-        if node.kind == "Comment" and source[node.start:node.end].startswith(b"#")
-    )
-    return _rewrite(source, edits)
+    filenames, comments = _mask_edits(source, document)
+    return _rewrite(source, (*filenames, *comments))
 
 
 def comparison_command(
@@ -341,12 +349,12 @@ def comparison_command(
     if document.eligible and len(document.calls) == 1:
         (call,) = document.calls
         arguments = roles(call)
-        if 1 <= len(arguments) <= 32 and arguments[0].token in OPERATIONS and all(
+        if 1 <= len(arguments) <= 32 and arguments[0].token in OPERATIONS.keys() | _CODECS and all(
             item.role in _LITERAL_SHAPE_ROLES for item in arguments
         ):
             program = arguments[0].token
             source = command.encode()
-            edits = _mask_filename_edits(source, document)
+            edits, _ = _mask_edits(source, document)
             words = tuple(
                 _rewrite(
                     source[word.start:word.end],
