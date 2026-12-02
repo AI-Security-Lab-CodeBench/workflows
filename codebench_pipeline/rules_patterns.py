@@ -433,9 +433,14 @@ class SubmitRequirementInput(ConfigArtifact):
         pattern=r"^cat-[1-9][0-9]*\.req-[0-9a-f]{20}$",
         description="The ID returned by successful verify_train in this batch.",
     )
-    operation: str = Field(min_length=8, max_length=480, pattern=r"^[^\r\n]+$",
-        description="Describe the requested operation and its exact verified scope in plain language. "
-        "No decision tuple, example commands, filenames, or inferred runtime effects.")
+    unchecked_assumption: str = Field(max_length=400, description=(
+        "Which role or effect is illustrated by the witness but not tested by the query? "
+        "Do not include it in the statement. Leave empty if none."
+    ))
+    verb_phrase: str = Field(min_length=8, max_length=460, pattern=r"^[^\r\n]+$",
+        description="Complete 'WHEN the command ___, Bashguard SHALL classify the command as the reviewed decision.' "
+        "Start with a verb. Explain the requested operation in ordinary language without an action, subject, "
+        "example command, or unchecked assumption.")
 
 
 class _Closing(ConfigArtifact):
@@ -608,6 +613,8 @@ class _Search:
                 **counts, "counterexamples": [
                     self.witness(self.rows_by_id[rid]).model_dump(mode="json") for rid in receipt.counterexample_ids[:1]
                 ],
+                **({"verified_query": proposal.query.model_dump(mode="json", exclude_defaults=True)}
+                   if receipt.status == "verified" else {}),
             })
         examples = [
             {"kind": ref.kind, **self.witness(self.rows_by_id[ref.row_id]).model_dump(mode="json")}
@@ -807,7 +814,12 @@ class _PatternBatch:
             raise EvaluationError(Diagnostic(
                 code="not_verified", message="Use an ID that verify_train verified in this batch.",
             ))
-        result = self.search.submit(proposal, selection.requirement_id, selection.operation)
+        phrase = selection.verb_phrase.strip().rstrip(".").rstrip()
+        if not phrase or phrase.split(maxsplit=1)[0].lower() in {"when", "deny", "allow", "ask", "the"}:
+            raise EvaluationError(Diagnostic(code="operation", message=(
+                "Supply just the verb phrase after 'the command'; the host adds the subject and decision."
+            )))
+        result = self.search.submit(proposal, selection.requirement_id, f"the command {phrase}")
         del self.verified[selection.requirement_id]
         self.submitted_count += len(result.recorded)
         return result
@@ -875,7 +887,9 @@ def capture_patterns(
                    "option_sets for one program. Use verify_train with your proposed "
                    "query and tuple over full train. Verified means known support with no known contradictions; "
                    "unknowns are unresolved. Verification alone retains nothing. To retain a verified requirement, "
-                   "call submit_requirement with its returned requirement_id. "
+                   "call submit_requirement with its returned requirement_id. Check which witness details the "
+                   "query actually tests. If the remaining claim explains the decision, complete 'the command ___' "
+                   "with just that requested operation; otherwise refine the matcher or abstain. "
                    "A verified condition with no new positive rows is already covered across batches. "
                    "If you need another witness, search for your chosen operation in this category. "
                    "If several checks conflict, use their counterexamples to change the distinction, "

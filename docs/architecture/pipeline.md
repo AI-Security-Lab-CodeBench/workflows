@@ -223,6 +223,10 @@ satisfy the test. Unresolved attachments and dynamic arguments remain unknown.
 When the agent combines a relation with a word prefix, both must match the
 same invocation (the producer for a pipe). Whole-command constraints such as
 `simple` and `pipeline` still apply to the entire script.
+At submission the capturer distinguishes any unchecked assumption from its
+final claim. It supplies the verb phrase for “WHEN the command …”; the stored
+statement appends the verified decision. A malformed phrase can be corrected
+using the same verified ID.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.

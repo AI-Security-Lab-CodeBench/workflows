@@ -333,7 +333,8 @@ def _complete(request: dict, *, empty: bool) -> dict:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Fixtures passed."}
     offered = {entry["function"]["name"] for entry in request["tools"]}
     if tool == "submit_requirement":
-        arguments["operation"] = "the synthetic operation meets the reviewed scope chosen by the test agent"
+        arguments["unchecked_assumption"] = ""
+        arguments["verb_phrase"] = "requests the synthetic operation in the verified scope chosen by the test agent"
     assert offered.isdisjoint({"verify_lead", "verify_contrast"})
     assert tool in offered
     if case.get("category") == "CAT-6" and turn == 5:
