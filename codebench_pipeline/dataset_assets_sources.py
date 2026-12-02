@@ -112,4 +112,7 @@ def deduplicated_commands(
         if commands.cached is None
         else FilteredCommandsTable.validate(commands.cached)
     )
-    return Output(table, data_version=DataVersion(commands.signature))
+    return Output(table, data_version=DataVersion(fingerprint({
+        "selection": commands.signature,
+        "analyzer_sha256": commands.analyzer_digest,
+    })))
