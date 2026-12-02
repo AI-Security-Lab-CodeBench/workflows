@@ -115,6 +115,12 @@ class DiscoveryMappingTests(TestCase):
     def test_plain_override_routes_to_its_own_provider_and_resolves_its_credential(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         spec = fixture_spec(home)
+        assert spec.declared_collection is not None
+        declaration = spec.declared_collection.keenable_declaration
+        assert isinstance(declaration, KeenableSnippetDeclaration)
+        spec = with_keenable_declaration(
+            spec, declaration.model_copy(update={"search": declaration.search.model_copy(update={"enabled": True})})
+        )
         batch = spec.annotation.batch
         assert batch is not None
         labeling = spec.annotation.model_copy(

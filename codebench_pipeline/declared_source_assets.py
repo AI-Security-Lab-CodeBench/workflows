@@ -96,6 +96,8 @@ def declared_source_assets(branch: CollectionBranch) -> list[AssetsDefinition]:
             settings = mapped_config.for_operation(KeenableCandidateSettings)
 
             def compute(evidence: Path) -> DataFrame[CommandCandidatesTable]:
+                if not settings.search.enabled:
+                    return provider_snippet_candidates(settings.search)
                 inference = settings.inference
                 discovery = None
                 if inference is not None:

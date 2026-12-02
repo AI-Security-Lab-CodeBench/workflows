@@ -33,6 +33,7 @@ PROVIDER: Final = "https://api.keenable.ai/v1/search"
 
 
 class KeenableSnippetSettings(ConfigArtifact):
+    enabled: bool = Field(default=True, exclude_if=lambda enabled: enabled)
     queries: (
         tuple[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)], ...]
         | None

@@ -140,7 +140,7 @@ class KeenableCandidateSettings(ConfigArtifact):
     ) -> Self:
         search = source.source.keenable_search()
         taxonomy: tuple[InspectionTaxonomy, ...] = ()
-        if search.authored_seeds:
+        if search.enabled and search.authored_seeds:
             if rules is None or inference is None:
                 raise IntegrityError(
                     "Authored inspection seeds require taxonomy and mapped discovery inference"

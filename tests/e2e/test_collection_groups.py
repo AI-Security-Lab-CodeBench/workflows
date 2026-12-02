@@ -202,3 +202,55 @@ def test_configured_empty_keenable_merges_but_failed_replacement_cannot_reuse_it
             )
         (latest_merge,) = instance.fetch_materializations(listing, limit=1).records
         assert latest_merge.storage_id == previous_merge.storage_id
+
+
+def test_disabled_keenable_replaces_prior_candidates_without_provider_calls(tmp_path: Path) -> None:
+    with collection_fixture(fixture_spec(tmp_path)) as spec, dataset_instance(tmp_path) as instance:
+        registry = DatasetRegistry(tmp_path)
+        registry.register(spec)
+        instance.add_dynamic_partitions("dataset_builds", [spec.dataset_id])
+        definitions = build_definitions(tmp_path)
+        with keenable_mcp_fixture() as queries:
+            assert materialize_collection_outputs(definitions, instance, spec.dataset_id).success
+        assert queries == [INSPECTIONS["terraform_preview"].query]
+
+        data = DatasetDataService(tmp_path, instance)
+        previous = data.read_current(spec.dataset_id, "keenable/command_candidates")
+        assert isinstance(previous.value, pd.DataFrame) and len(previous.value) == 1
+        assert spec.declared_collection is not None
+        declaration = spec.declared_collection.keenable_declaration
+        assert isinstance(declaration, KeenableSnippetDeclaration)
+        seed = AuthoredInspection(
+            id="terraform_preview",
+            instruction="Find a bare Terraform preview.",
+            risk_id="CAT-3.1",
+            severity="low",
+        )
+        search = declaration.search.model_copy(update={"enabled": False, "seeds": (seed,)})
+        disabled = with_keenable_declaration(spec, declaration.model_copy(update={"search": search}))
+        registry.register(disabled)
+        assert DeclaredGlobalConfig.from_spec(disabled).project_keenable_candidates(disabled.rules).inference is None
+
+        with (
+            patch("codebench_pipeline.declared_source_assets.DiscoveryModel") as model,
+            patch("codebench_pipeline.declared_source_assets.KeenableCredentials.bind") as credentials,
+            keenable_mcp_fixture(failed=True) as blocked_queries,
+        ):
+            assert materialize_collection_outputs(definitions, instance, spec.dataset_id).success
+        model.assert_not_called()
+        credentials.assert_not_called()
+        assert blocked_queries == []
+
+        output = data.read_current(spec.dataset_id, "keenable/command_candidates")
+        assert output.reference.digest != previous.reference.digest
+        assert isinstance(output.value, pd.DataFrame) and output.value.empty
+        receipt = SnippetCollectionReceipt.model_validate_json(output.value.attrs[PROVIDER_RECEIPT])
+        assert receipt.stop == "disabled"
+        assert receipt.settings_sha256 == sha256(search.model_dump_json().encode()).hexdigest()
+        assert not receipt.searches and not receipt.snippets and not receipt.candidates
+        merged = data.read_current(spec.dataset_id, "merged_command_candidates")
+        assert isinstance(merged.value, pd.DataFrame)
+        assert set(merged.value["command"]) == {"docker compose ps --all", "docker ps --all"}
+        assert merged.value.attrs[FINALIZATION_BINDING]["keenable"] == {
+            "state": "configured", "digest": output.reference.digest,
+        }
