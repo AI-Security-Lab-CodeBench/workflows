@@ -23,3 +23,6 @@ You may vary the prompt, few-shot examples, tool contract, discovery/verificatio
 submission cycle, stop rule, temperature, or serving backend build. Keep the Qwen
 weights and development inputs fixed; a backend label alone is not a new build.
 Never weaken verification, copy private rows into examples, or consult test.
+Never turn a missed business form into a built-in recognizer, prefilled lead
+or prompt answer. Propose a general discovery or representation change that
+also works on an unrelated operation. Require the capturer to author the query.

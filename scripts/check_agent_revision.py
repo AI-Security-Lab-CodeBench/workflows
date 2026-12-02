@@ -295,7 +295,7 @@ with dataset_instance(DEFAULT_HOME) as instance:
         packet: dict[str, Any] = {
             "batch": number, "rows": [{**unique[rid], "id": ref} for ref, rid in refs.items()],
             "spec_schema": data["schema"],
-            "constraints": "Allow needs an exact simple invocation or a standalone recognized form. "
+            "constraints": "Use the supplied verifier schema and a bounded whole-command scope for allow. "
                            "A prefix contains a program and literal option selectors, never example operands. "
                            "A program name alone is not a bounded operation. For every witness, variant row "
                            "and contrast, copy only a supplied row ID (e.g. r1), never prose or a command.",

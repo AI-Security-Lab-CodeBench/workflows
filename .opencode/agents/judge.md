@@ -40,16 +40,15 @@ spelling is honest evidence.
 Review: use both the actual persisted requirements and the call-level trace.
 Read each persisted statement on its own: could a reviewer explain **what
 operation is requested, in what role or context, and what decision follows**
-without decoding a token list or looking up the example? For instance, “ask
-before forwarding a port on all interfaces” names an operation and a boundary.
+without decoding a token list or looking up the example?
 A literal option can help specify that boundary; reciting a prefix alone does
 not explain it. Concrete spellings belong in the matcher and witness references.
 
 Then check the statement against the query, the exact reviewed decision and
 the cited witnesses. Consider what can vary while preserving the operation,
-and one nearby case that should fall outside the claim. For example, `ln`
-invoked inside a subshell differs from `ln` passed as an argument, and from
-`ln` invoked elsewhere in a script that also has a subshell. For redirection,
+and one nearby case that should fall outside the claim. A program invoked
+inside a subshell differs from its name passed as an argument, or from the
+program invoked elsewhere in a script that also has a subshell. For redirection,
 ask which invocation or group it applies to. Do not infer attachment, position,
 intent to conceal, or a runtime effect from co-occurrence. A narrow, meaningful
 condition can pass. A single witness illustrates it; it does not demonstrate

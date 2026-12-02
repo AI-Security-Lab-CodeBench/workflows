@@ -99,7 +99,7 @@ and evaluation subgroups.
 | Stage | Data available | Decision |
 | --- | --- | --- |
 | `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize private, stratified discovery seeds and a fixed holdout. |
-| `patterns_capture` | Category seeds, plus the complete pinned `train/merged_rows` across categories | Offer up to four leads. Prioritize uncovered batch seeds, then complementary conditions from the pinned train category. Each lead identifies its origin and an exact evidence row. Non-exact suggested leads need two distinct supporting commands. The agent can verify a numbered lead, grep or look up train on its first four turns, or propose its own observable condition. Every submission is independently checked on full train and must add support. An allow condition must be an exact simple invocation or a recognized whole-script literal form. These forms distinguish local patch/rsync selectors and explicit forwarding bind-address classes; unrelated calls and output redirections do not match. They describe syntax, not observed runtime effects. The same facts drive verification and the rendered `WHEN …, Bashguard SHALL …` statement. |
+| `patterns_capture` | Masked category seeds, plus read-only search of the pinned train corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all train and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. New allow queries must be exact simple invocations. |
 | `rules_construction` | Persisted requirements, authorized sources, and a few masked witnesses | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, and retain exact checked drafts. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
 | `rules_dedup` | Selected construction partitions | Group exact effective packages, including their fixtures and provenance, ignoring only the generated rule ID. Keep every candidate linked to its original requirement. |
 | `rules_finalize` | Selected constructions, their capture lineage, deduplication manifest, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every effective package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Freeze one passing representative of each exact package. |
@@ -192,16 +192,11 @@ measured quality failure, `2` incomplete evaluation. For paired trials, add
 The registered rules policy accepts `pattern_batching: {"rows_per_batch": 16,
 "parallel_batches": 32}` (the defaults). The byte limit can split a batch earlier.
 Each batch has its own conversation on a worker thread; all threads share the
-gateway's inference limit. Leads are allocated round-robin before inference.
-Discovery considers literal short option bundles and long option names. In a
-direct pipeline it can suggest an exact selector-only invocation, without
-claiming a particular destination or runtime effect. Credential-like excerpts
-are withheld before composing the model packet; their row IDs remain available.
-When the same pair of programs appears under different reviewed decisions,
-capture can also present two masked witnesses for contrast. The first turn
-tests the observed pipeline and literal selector prefix against all train.
-The model inspects the witnesses and contradictions before deciding whether
-to submit. Verification alone never adds a requirement.
+gateway's inference limit. The initial packet contains the category, train
+size and masked seed rows. Credential-like excerpts are withheld; their row
+IDs remain available. Neither the packet nor the tool schemas supply business
+forms or proposed conditions. Legacy form matchers are retained only to read
+and replay persisted requirements. Verification alone never adds a requirement.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.
