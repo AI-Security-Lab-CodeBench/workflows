@@ -170,6 +170,13 @@ arguments can strengthen an otherwise supported operation but cannot turn a
 generic lookup into one. This ranking still fills the configured budget; the
 last admitted score is not a calibrated minimum quality.
 
+A private registration may freeze the exact queue after comparing rankings or
+screening examples. Set `shortlist.frozen.ranked_ids` in priority order and
+`shortlist.frozen.winners_sha256` to `winners_digest` of the full dedup output
+before the budget or source-context check. A changed winner, unknown ID,
+ineligible row, duplicate or wrong queue length fails selection before labeling.
+Keep the snapshot-specific registration and screening evidence out of Git.
+
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.
 
 Capture workers reuse HTTP connections. A pinned GET gets at most four attempts for transient network failures, interrupted transfers, or HTTP 408, 429, 500, 502, 503 and 504. Delays grow exponentially with jitter, with a ten-second maximum wait between attempts. Certificate failures, redirects and integrity mismatches are not reasons to retry. If attempts are exhausted, the stage fails rather than silently dropping the file.
