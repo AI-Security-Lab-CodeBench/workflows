@@ -1,5 +1,6 @@
 """Verify agent-selected facts on the invocation that owns them."""
 
+from collections.abc import Callable
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
@@ -91,7 +92,14 @@ class CallRelation(ConfigArtifact):
     def bounded(self) -> bool:
         return self.invocation.bounded() or bool(self.pipes_to and self.pipes_to.bounded())
 
-    def matches(self, doc: NativeAnalysis) -> bool | None:
+    def matches(self, doc: NativeAnalysis, words_match: Callable[[NativeCall], bool | None] | None = None) -> bool | None:
+        def invocation_matches(call: NativeCall) -> bool | None:
+            result = self.invocation.matches(doc, call)
+            if words_match is None or result is False:
+                return result
+            words = words_match(call)
+            return False if words is False else None if result is None else words
+
         if self.pipes_to:
             if not doc.pipeline or not doc.pipeline.direct:
                 return False
@@ -100,7 +108,7 @@ class CallRelation(ConfigArtifact):
             left, right = sorted(doc.calls, key=lambda call: call.start)
             if left.end > right.start:
                 return None
-            results = (self.invocation.matches(doc, left), self.pipes_to.matches(doc, right))
+            results = (invocation_matches(left), self.pipes_to.matches(doc, right))
             return False if False in results else None if None in results else True
-        matches = [self.invocation.matches(doc, call) for call in doc.calls]
+        matches = [invocation_matches(call) for call in doc.calls]
         return True if True in matches else None if None in matches else False
