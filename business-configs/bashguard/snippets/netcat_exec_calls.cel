@@ -1,0 +1,6 @@
+tree.walk(16, true).filter(c, c.cliIs('nc') &&
+  cel.bind(listener, c.Args.exists(a, a.cliIs('-l')),
+    cel.bind(opts, listener
+      ? c.optionParts('nc','-l -n -v -z','-p -s -w -e','','',0)
+      : c.optionParts('nc','-n -v -z','-p -s -w -e','','',2),
+      opts.exists(o, o.Flag == '-e' && o.Fields[0].Class != 'empty'))))

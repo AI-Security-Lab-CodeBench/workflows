@@ -1,0 +1,5 @@
+!has(tree.DirectPipeline) ? [] : tree.DirectPipeline.Links.filter(l,
+  l.To.cliIs('curl') && l.To.Args.size() == 3 &&
+  l.To.Args[0].cliIs('--data-binary') && l.To.Args[1].cliIs('@-') &&
+  l.To.optionParts('curl', '', '--data-binary', '', '', 1)
+    .exists(o, o.Flag == '' && o.Fields[0].Class == 'http_url'))

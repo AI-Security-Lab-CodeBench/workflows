@@ -40,6 +40,8 @@ type LogicalNode struct {
 	read         func(string, string, any)
 	ordinaryCall bool
 	words        []Word
+	cliLiteral   string
+	cliStatic    bool
 }
 
 func (n *LogicalNode) Observe(field string, value any) {
@@ -107,6 +109,9 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 		node.Kind = "Call"
 		node.ordinaryCall = ordinaryPipelineCall(stmt)
 		call := b.calls[int(cmd.Pos().Offset())]
+		if len(call.Words) > 0 {
+			node.cliLiteral, node.cliStatic = call.Words[0].Value, call.Words[0].Static
+		}
 		if node.ordinaryCall {
 			node.words = call.Words
 			facts := pipelineCallFacts(call)
@@ -252,6 +257,12 @@ func (b logicalBuilder) word(word *syntax.Word, argument bool) *LogicalNode {
 	if from <= to && to <= len(b.source) {
 		value, static := staticWord(word, b.source[from:to])
 		node.Static = static
+		if argument && static {
+			node.cliStatic = true
+			if IsCLISelector(value) {
+				node.cliLiteral = value
+			}
+		}
 		if argument && static && PublicToken(value) {
 			node.PublicToken = value
 			if strings.HasPrefix(value, "-") {

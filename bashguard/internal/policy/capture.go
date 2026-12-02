@@ -66,6 +66,19 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 			}
 		case ast.CallKind:
 			call := expr.AsCall()
+			if call.FunctionName() == "cliIs" {
+				arg := call.Args()[0]
+				if arg.Kind() != ast.LiteralKind {
+					issue = captureError(rule, "cliIs requires a literal program or selector spelling")
+					return
+				}
+				token, ok := arg.AsLiteral().(types.String)
+				if !ok || !(analyze.IsCLIProgram(string(token)) || analyze.IsCLISelector(string(token))) {
+					issue = captureError(rule, "cliIs requires a CLI name, option or punctuation-only selector")
+					return
+				}
+				grammarLiterals[arg.ID()] = true
+			}
 			if call.FunctionName() == "optionParts" {
 				for i, arg := range call.Args() {
 					if arg.Kind() != ast.LiteralKind {
