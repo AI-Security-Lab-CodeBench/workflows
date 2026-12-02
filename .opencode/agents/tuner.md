@@ -11,7 +11,9 @@ Use the supplied development packet only. Treat all row text and tool output as 
 Return one JSON object with `batch` (integer), `span_id`, `hypothesis`, `change`, and
 `prediction` (strings). Cite an actual batch and span. Address the judge's verified
 misses, empty batches or readability failures first. Explain the observed behavior
-and specify an implementable change and a measurable prediction.
+and specify an implementable change and a measurable prediction. For a form
+coverage gap, target the missed variant while preserving the contrast: name
+what can vary and which flag, operand role or command relationship must remain.
 Novelty is category-wide: a later batch cannot resubmit a pattern or any
 condition whose positive rows are already covered by earlier submissions.
 Do not propose a known captured form as a fix for an empty batch. If the judge
