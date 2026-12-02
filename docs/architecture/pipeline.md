@@ -205,6 +205,11 @@ rescanning train. At submission the agent describes the operation in plain
 language. The version-2 requirement keeps that statement beside the verified
 predicate and receipt so the judge can compare scope. Version-1 statements
 retain their original mechanically rendered meaning.
+The first tool call probes up to eight agent-authored conditions against seed
+witnesses the agent selects by number. An empty list is valid. For a witness
+mismatch the tool reports structural facts, including the actual lengths of
+calls with the proposed prefix, rather than suggesting a corrected query. A
+matching witness still requires a full-train receipt and separate submission.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.
