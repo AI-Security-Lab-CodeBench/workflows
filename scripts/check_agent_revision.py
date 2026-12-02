@@ -33,10 +33,18 @@ class Candidate(Reply):
     spec: dict[str, Any]
 
 
+class BusinessForm(Reply):
+    operation: str = Field(min_length=1)
+    boundary: str = Field(min_length=1)
+    variants: dict[str, list[str]] = Field(min_length=1)
+    contrasts: list[str]
+
+
 class Discovery(Reply):
     batch: int
     rationale: str = Field(min_length=1)
     proposals: list[Candidate] = Field(max_length=16)
+    forms: list[BusinessForm]
 
 
 class Search(Reply):
@@ -49,6 +57,8 @@ class Review(Reply):
     span_id: str
     unreadable_ids: list[str]
     advice: str = Field(min_length=1)
+    # One list per blind form, in discovery order. A family can span batches.
+    form_requirement_ids: list[list[str]]
 
 
 class Proposal(Reply):
@@ -133,6 +143,35 @@ def join_batches(data: dict[str, Any], trace: dict[str, Any]) -> list[dict[str, 
 def check_citation(batch: dict[str, Any], number: int, span: str) -> None:
     if number != batch["batch"] or span not in {c["id"] for c in batch["calls"]}:
         raise ValueError("Agent cited an unknown batch or call span")
+
+
+def assess_form(form: BusinessForm, ids: list[str], receipts: dict[str, Any]) -> dict[str, Any]:
+    if len(set(ids)) != len(ids) or set(ids) - receipts.keys():
+        raise ValueError("Invalid requirement IDs for a business form")
+    matched: set[str] = set()
+    unknown: set[str] = set()
+    for rid in ids:
+        matched.update(receipts[rid]["positive_ids"])
+        unknown.update(receipts[rid]["unknown_ids"])
+    expected = {row for rows in form.variants.values() for row in rows}
+    contrasts = set(form.contrasts)
+    unknown -= matched
+    missed = expected - matched - unknown
+    false_positives = contrasts & matched
+    unresolved = (expected | contrasts) & unknown
+    if missed or false_positives:
+        status = "observed_gap"
+    elif unresolved or len(form.variants) < 2 or not contrasts:
+        status = "insufficient_evidence"
+    else:
+        status = "supported_on_sample"
+    return {
+        **form.model_dump(), "requirement_ids": ids, "status": status,
+        "matched_by_requirement": {rid: sorted(expected.intersection(receipts[rid]["positive_ids"])) for rid in ids},
+        "matched_by_variant": {name: sorted(matched.intersection(rows)) for name, rows in form.variants.items()},
+        "missed": sorted(missed), "false_positives": sorted(false_positives),
+        "excluded_contrasts": sorted(contrasts - matched - unknown), "unknown": sorted(unresolved),
+    }
 
 
 def inspect(args: argparse.Namespace) -> dict[str, Any]:
@@ -226,6 +265,7 @@ with dataset_instance(DEFAULT_HOME) as instance:
         searches.append(search.model_dump())
     pages = json.loads(command(read, json.dumps({"run_id": run_id, "searches": searches})))
     candidates: list[dict[str, Any]] = []
+    forms_by_batch: dict[int, list[BusinessForm]] = {}
     for batch in batches:
         number = batch["batch"]
         available = [*batch["rows"], *(r for page in pages[str(number)] for r in page["rows"])]
@@ -238,27 +278,42 @@ with dataset_instance(DEFAULT_HOME) as instance:
         allowed = {r["id"] for r in available}
         if discovery.batch != number or any(p.witness not in allowed for p in discovery.proposals):
             raise ValueError("Judge cited a witness outside its discovery batch")
+        for form in discovery.forms:
+            groups = [*form.variants.values(), form.contrasts]
+            row_ids = [rid for group in groups for rid in group]
+            if (not all(form.variants.values()) or len(set(row_ids)) != len(row_ids)
+                    or set(row_ids) - allowed):
+                raise ValueError("Business form evidence must cite distinct rows from its discovery packet")
+        forms_by_batch[number] = discovery.forms
         candidates.extend({"batch": number, **p.model_dump()} for p in discovery.proposals)
     checks = json.loads(command(read, json.dumps({"run_id": run_id, "proposals": candidates})))["checks"]
     write(directory / "checks.json", checks)
     results: list[dict[str, Any]] = []
+    requirements = data["capture"]["requirements"]
+    catalog = {r["id"]: r["requirement_text"] for r in requirements}
+    receipts = {r["id"]: r["receipt"] for r in requirements}
     for batch in batches:
         number = batch["batch"]
         own = [c for c in checks if c["batch"] == number]
-        review = agent("judge", "review", {**batch, "independent_checks": own},
+        forms = forms_by_batch[number]
+        review = agent("judge", "review", {**batch, "independent_checks": own, "category_requirements": catalog,
+                       "forms": [f.model_dump() for f in forms], "search_pages": pages[str(number)]},
                        Review, directory / f"review-{number}.json")
         check_citation(batch, review.batch, review.span_id)
         ids = [r["id"] for r in batch["requirements"]]
         if set(review.unreadable_ids) - set(ids):
             raise ValueError("Judge cited an unknown requirement")
         misses = sorted({c["id"] for c in own if c["result"] == "missed"})
+        coverage = [assess_form(form, linked, receipts)
+                    for form, linked in zip(forms, review.form_requirement_ids, strict=True)]
+        coverage_gap = any(f["status"] == "observed_gap" for f in coverage)
         results.append({
             **review.model_dump(), "patterns": len(ids), "confirmed_misses": misses,
-            "needs_more_patterns": not ids or bool(misses),
+            "form_coverage": coverage, "needs_more_patterns": not ids or bool(misses) or coverage_gap,
             "model_calls": sum(c["name"].startswith("LLM: ") for c in batch["calls"]),
             "tool_calls": sum(c["name"].startswith("Tool: ") for c in batch["calls"]),
             "independent_proposals": len(own),
-            "passes": bool(ids) and not review.unreadable_ids and not misses,
+            "passes": bool(ids) and not review.unreadable_ids and not misses and not coverage_gap,
         })
     proposal = agent("tuner", "experiment", {"batches": batches, "results": results}, Proposal,
                      directory / "proposal.json")

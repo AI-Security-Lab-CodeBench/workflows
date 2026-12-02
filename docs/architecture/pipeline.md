@@ -177,6 +177,14 @@ restatement fails even with a verified receipt. A positional claim must also
 be enforced by the query: finding an invocation and a subshell somewhere in
 one script does not place that invocation inside the subshell. Witnesses
 illustrate the condition; the judge does not infer coverage of untested forms.
+During blind discovery the judge groups observed examples of a questionable
+operation by variant and identifies close out-of-scope examples. During review
+it links requirements for that operation and decision across the category.
+The host intersects their verified receipts with each group. A missed in-scope
+row or a matched contrast fails the batch. Unknown matches remain unresolved.
+Fewer than two observed variants or no contrast cannot establish generality;
+the report distinguishes insufficient evidence from a demonstrated gap. Counts
+describe the inspected sample, not population recall or held-out accuracy.
 Exit codes: `0` all batches passed, `1`
 measured quality failure, `2` incomplete evaluation. For paired trials, add
 `--incumbent /private/path/to/report.json` to compare pinned inputs and rubric.

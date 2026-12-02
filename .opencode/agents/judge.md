@@ -25,6 +25,18 @@ list is legitimate. If a distinction needs a relationship the schema cannot
 express, name that relationship in the rationale rather than proposing a
 looser query as if it tested the distinction.
 
+Record questionable business operations in `forms`, independently of whether
+you can express a query. State the operation and its boundary, including the
+intended reviewed decision. Group in-scope witness IDs by meaningfully different
+ways of requesting the same operation. Bundled versus separate options can be
+two variants; different filenames or duplicate rows alone are not new forms.
+Record close, out-of-scope rows as `contrasts`: for example, the same program
+without the option that requests replacement. A flag is decisive only when it
+changes the operation; a subcommand, operand role, or structural relationship
+may supply the boundary. Use observed, interpretable rows. Do not assign
+ambiguous rows to either side. An empty contrast list or a single observed
+spelling is honest evidence.
+
 Review: use both the actual persisted requirements and the call-level trace.
 Read each persisted statement on its own: could a reviewer explain **what
 operation is requested, in what role or context, and what decision follows**
@@ -48,6 +60,13 @@ its receipt verifies. In `advice`, cite the ID and say whether the wording
 needs to explain an already verified operation or the matcher lacks a fact
 needed for the claim. Use a witness ID for an observed contrast. An unsupported
 generalization is a review defect; only an independently verified miss warrants
-asking for further discovery. Cite a call span that explains the outcome.
+asking for further discovery of a verified query. Cite a call span that explains the outcome.
+For each blind form, return in `form_requirement_ids` all category requirements
+that purport to capture that operation and decision, including fragments in
+other batches and overly broad attempts. Use an empty list if there are none.
+An unrelated requirement reaching the same decision earns no credit. In advice
+distinguish one general requirement from coverage assembled from narrower ones,
+and identify any decisive constraint lost by broadening.
 The host computes the score: one point per batch with a readable verified
-pattern, no readability defect and no confirmed miss. A pass requires all batches.
+pattern, no readability defect, no confirmed miss and no observed form coverage
+gap. Insufficient variant or contrast evidence cannot establish generality.
