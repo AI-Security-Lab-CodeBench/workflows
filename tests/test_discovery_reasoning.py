@@ -9,7 +9,7 @@ from urllib.request import Request
 import pytest
 from dagster import build_asset_context
 from pydantic import JsonValue, TypeAdapter
-from test_declared_dataset_graph import fixture_spec
+from test_declared_dataset_graph import fixture_spec, with_enabled_keenable_crawl
 from test_keenable_snippets import SNIPPET_KEY, model_reply
 
 from codebench_pipeline.collection_stage_settings import KeenableCandidateSettings
@@ -49,7 +49,7 @@ class ReasoningCase:
 def test_registered_plain_discovery_applies_reasoning_at_the_wire(
     tmp_path: Path, case: ReasoningCase
 ) -> None:
-    spec = fixture_spec(tmp_path)
+    spec = with_enabled_keenable_crawl(fixture_spec(tmp_path))
     annotation = spec.annotation
     batch = annotation.batch
     assert batch is not None
