@@ -1,4 +1,6 @@
 """Rank original dedup winners for a finite labeling budget; never assign labels."""
+import hashlib
+import json
 import math
 import re
 from collections import defaultdict
@@ -21,6 +23,11 @@ class RetrievalQuery(ConfigArtifact):
     intents: list[str] = Field(default_factory=list)
 
 
+class FrozenShortlist(ConfigArtifact):
+    winners_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    ranked_ids: list[str] = Field(min_length=1)
+
+
 class LabelingShortlist(ConfigArtifact):
     budget: int = Field(ge=1)
     require_source_context: bool = False
@@ -28,6 +35,7 @@ class LabelingShortlist(ConfigArtifact):
     context_terms: str = ""
     administrative_objects: str = Field(default="", exclude_if=lambda value: not value)
     queries: dict[str, RetrievalQuery] = Field(min_length=1)
+    frozen: FrozenShortlist | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CommandSelectionSettings(CommandSimilarity):
@@ -122,7 +130,18 @@ class ShortlistResult:
     missing_context: list[str]
 
 
+def winners_digest(rows: list[dict[str, JsonValue]]) -> str:
+    """Bind the frozen queue to the complete, order-independent dedup output."""
+    digest = hashlib.sha256()
+    for row in sorted(rows, key=lambda row: str(row["candidate_id"])):
+        digest.update(json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False).encode())
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def rank_commands(rows: list[dict[str, JsonValue]], policy: LabelingShortlist) -> ShortlistResult:
+    if policy.frozen is not None and winners_digest(rows) != policy.frozen.winners_sha256:
+        raise ValueError("Frozen shortlist does not match the dedup winners")
     queries = {family: QueryTerms.compile(query) for family, query in sorted(policy.queries.items())}
     scope_terms = _terms(policy.scope_terms)
     context_terms = _terms(policy.context_terms)
@@ -181,5 +200,16 @@ def rank_commands(rows: list[dict[str, JsonValue]], policy: LabelingShortlist) -
             diversified.append(RankedCommand(
                 row.identity, row.family, row.score - math.log2(index + 1), row.shape,
             ))
-    diversified.sort(key=lambda r: (-r.score, r.identity))
-    return ShortlistResult(diversified[:policy.budget], sorted(missing_context))
+    if policy.frozen is not None:
+        eligible = {r.identity: r for r in diversified}
+        ids = policy.frozen.ranked_ids
+        if (
+            len(ids) != min(policy.budget, len(eligible)) or len(ids) != len(set(ids))
+            or not set(ids) <= eligible.keys()
+        ):
+            raise ValueError("Frozen shortlist must contain one eligible winner per available budget slot")
+        ranked = [eligible[identity] for identity in ids]
+    else:
+        diversified.sort(key=lambda r: (-r.score, r.identity))
+        ranked = diversified[:policy.budget]
+    return ShortlistResult(ranked, sorted(missing_context))

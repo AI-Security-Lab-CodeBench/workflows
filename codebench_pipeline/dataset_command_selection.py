@@ -90,6 +90,7 @@ def selection_reconciles(eligible_ids: set[str], selected: DataFrame[FilteredCom
             not set(missing) <= set(emitted) or len(missing) != len(set(missing))
             or (missing and not settings.shortlist.require_source_context)
             or len(delivered) != min(settings.shortlist.budget, len(eligible)) or not set(delivered) <= eligible
+            or (settings.shortlist.frozen is not None and delivered != settings.shortlist.frozen.ranked_ids)
         ):
             return False
     return (

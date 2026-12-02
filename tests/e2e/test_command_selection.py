@@ -15,10 +15,12 @@ from codebench_pipeline.artifact_views import ArtifactKey, ArtifactQuery, Artifa
 from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.collection_config import SourceDeclaration
 from codebench_pipeline.data_views import DatasetDataService
-from codebench_pipeline.dataframe_schemas import CommandCandidatesTable, FilteredCommandsTable, LabelingAttemptsTable
+from codebench_pipeline.dataframe_schemas import CommandCandidatesTable, FilteredCommandsTable, LabelingAttemptsTable, frame_records
 from codebench_pipeline.dataset_branches import BRANCH_BY_NAMESPACE
 from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, command_similarity_groups
-from codebench_pipeline.command_shortlist import CommandSelectionSettings, LabelingShortlist, RetrievalQuery
+from codebench_pipeline.command_shortlist import (
+    CommandSelectionSettings, FrozenShortlist, LabelingShortlist, RetrievalQuery, rank_commands, winners_digest,
+)
 from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, select_commands, selection_reconciles
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
@@ -90,6 +92,27 @@ class CommandSelectionTests(TestCase):
         attempts = LabelingAttemptsTable.validate(read("labeling_attempts"))
         assert set(attempts["candidate_id"]) == calls
         assert selected.iloc[0].equals(eligible.loc[eligible["candidate_id"].isin(calls)].iloc[0])
+
+        # A screened queue can choose a different, lower-ranked original.
+        winners = {i for group in evidence["groups"] for i in group["selected_ids"]}
+        records = frame_records(eligible.loc[eligible["candidate_id"].isin(winners)])
+        alternative = next(row for row in records if row["command"] == "docker compose version")
+        frozen = FrozenShortlist(winners_sha256=winners_digest(records), ranked_ids=[str(alternative["candidate_id"])])
+        assert settings.shortlist is not None
+        shortlist = settings.shortlist.model_copy(update={"frozen": frozen})
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            rank_commands([{**alternative, "context": "changed"}, *[r for r in records if r != alternative]], shortlist)
+        with self.assertRaisesRegex(ValueError, "eligible winner"):
+            rank_commands(records, shortlist.model_copy(update={"frozen": frozen.model_copy(update={"ranked_ids": ["unknown"]})}))
+        updated = settings.model_copy(update={"shortlist": shortlist})
+        DatasetRegistry(home).register(spec.model_copy(update={"command_similarity": updated}))
+        refresh_registered_configuration(spec.dataset_id, home)
+        calls.clear()
+        cycle.drain(instance, through_labeling=True, partition=spec.dataset_id)
+        frozen_output = FilteredCommandsTable.validate(read("deduplicated_commands"))
+        assert selection_reconciles(set(eligible["candidate_id"]), frozen_output)
+        assert set(frozen.ranked_ids) == calls == set(frozen_output["candidate_id"])
+        assert list(frozen_output["command"]) == ["docker compose version"]
 
     def test_native_masking_preserves_aliases_and_shell_word_boundaries(self) -> None:
         analyzer = BashGuardAnalyzer.from_environment()
