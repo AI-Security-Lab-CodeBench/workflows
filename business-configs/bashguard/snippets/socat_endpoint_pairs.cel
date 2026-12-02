@@ -2,8 +2,8 @@ tree.Statements.size() != 1 ? [] : cel.bind(c, tree.Statements[0],
   !c.cliIs('socat') || c.Redirects.size() != 0 || c.Assignments.size() != 0 ||
   c.Background || c.Negated || c.Coprocess || c.Disown ||
   c.Args.size() < 2 || c.Args.size() > 4 ? [] :
-  cel.bind(n, c.Args.size(), (n > 2 && !c.Args[0].cliIs('-d')) ||
-    (n > 3 && !c.Args[1].cliIs('-d')) ? [] :
+  cel.bind(n, c.Args.size(),
+    c.Args.filter(a, a.cliIs('-d') || a.cliIs('-v') || a.cliIs('-x')).size() != n-2 ? [] :
     cel.bind(pair, [c.Args[n-2], c.Args[n-1]],
       cel.bind(net, pair.filter(a, a.taggedIs('TCP', '', true) || a.taggedIs('TCP4', '', true) ||
         a.taggedIs('TCP6', '', true) || a.taggedIs('TCP-LISTEN', '', true) ||

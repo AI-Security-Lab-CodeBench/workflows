@@ -211,6 +211,10 @@ def test_tagged_pair_preserves_operand_identity(checked_client: _CheckedClient) 
     )))
     assert [r.result.status if r.result else None for r in checked_client.preview(when, rows[:4]).results] == [
         "match", "no_match", "no_match", "no_match"]
+    modes = tuple(EvaluationInput(id=str(i), command=f"socat {option} TCP:fixture EXEC:sort")
+                  for i, option in enumerate(("-v", "-x", "-V", "-u")))
+    assert [r.result.status if r.result else None for r in checked_client.preview(when, modes).results] == [
+        "match", "match", "no_match", "no_match"]
     for i, row in enumerate(checked_client.analyze(rows)):
         assert row.analysis and condition.matches(row.analysis, row.analysis.calls[0]) is (i == 0)
 
