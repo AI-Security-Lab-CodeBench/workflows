@@ -19,7 +19,7 @@ _CATEGORY_FILES: Final = (
 )
 _EXCLUDED_CATEGORY_ENTRIES: Final = {
     ".": frozenset({"reference-examples"}),
-    "collection": frozenset({"README.md", "cheatsheets_front_matter.py", "markdown_shell.py"}),
+    "collection": frozenset({"README.md", "cheatsheet_examples.py", "cheatsheets_front_matter.py", "markdown_shell.py"}),
     "keenable": frozenset({"README.md"}),
 }
 

@@ -30,11 +30,17 @@ _LEGACY_CHEATSHEETS: Final = (
 )
 _CHEATSHEETS_FRONT_MATTER: Final = "business-configs/categories/cat3/collection/cheatsheets_front_matter.py"
 _HISTORICAL_CHEATSHEETS_PATH: Final = "business-configs/categories/cat3/collection/cheatsheets_v2.py"
-RepositoryParserId = Literal["cheatsheets_front_matter", "tldr", "aws_cli_examples", "markdown_shell"]
+RepositoryParserId = Literal["cheatsheets_front_matter", "cheatsheet_examples", "tldr", "aws_cli_examples", "markdown_shell"]
 _REVIEWED_PARSERS: Final[dict[RepositoryParserId, tuple[str, str, str, Literal["function", "class"]]]] = {
     "cheatsheets_front_matter": (
         _CHEATSHEETS_FRONT_MATTER,
         "c72984484228cb6366f7747b242e08118cd7093895ae41c654c082d56a4d1055",
+        "transform",
+        "function",
+    ),
+    "cheatsheet_examples": (
+        "business-configs/categories/cat3/collection/cheatsheet_examples.py",
+        "4169a162e9fa213ba1caa4656febb2d74d3e45e14ae1ff724564f8f5d0b8bb86",
         "transform",
         "function",
     ),
@@ -97,7 +103,7 @@ class LiteralOptions(ContextOptions):
 
 
 class ContextRepositoryParser(RepositoryModel):
-    parser_id: Literal["cheatsheets_front_matter", "tldr", "aws_cli_examples"]
+    parser_id: Literal["cheatsheets_front_matter", "cheatsheet_examples", "tldr", "aws_cli_examples"]
     sha256: Digest
     options: ContextOptions = ContextOptions()
 
