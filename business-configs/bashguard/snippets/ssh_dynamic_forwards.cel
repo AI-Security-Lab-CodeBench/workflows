@@ -1,0 +1,7 @@
+tree.Statements.size() != 1 ? [] :
+cel.bind(opts, tree.Statements[0].optionParts(
+  'ssh', '-4 -6 -C -M -N -n -q -T -v -f', '-D -i -o -p -S -l', '', ':', 1),
+  opts.filter(o, o.Flag == '-D' && o.Fields.size() == 2 &&
+    o.Fields[0].Class in ['wildcard', 'loopback', 'address'] &&
+    o.Fields[1].Number >= 1 && o.Fields[1].Number <= 65535)
+  .map(o, {'bind_scope': o.Fields[0].Class, 'listen_port': o.Fields[1].Number}))

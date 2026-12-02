@@ -5,7 +5,7 @@ from shutil import which
 from subprocess import DEVNULL, PIPE, TimeoutExpired, run
 from typing import Final, Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from codebench_pipeline.command_similarity import ComparisonCommand
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, EvaluationInput, Gold
@@ -27,6 +27,7 @@ class NativeWord(ConfigArtifact):
     raw: str
     value: str
     static: bool
+    separated_fields: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class NativeCall(ConfigArtifact):
