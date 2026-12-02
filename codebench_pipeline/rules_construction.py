@@ -45,6 +45,8 @@ CONSTRUCTION_PROMPT: Final = (
     "Witness feedback is from masked examples, not full-train proof. Finish once the distinct supported forms "
     "are covered, or explain what remains unsupported. Do not try to work around the runtime guards.\n"
     "Use the same tree for local and nested facts. Follow named edges when ownership matters. "
+    "For an SSH TCP forwarding requirement inspect the owning call's Args: on supported operand words, "
+    "has(a.ForwardOption) guards ForwardOption, BindScope, ListenPort and TargetPort. Compare roles on one word. "
     "Use tree.walk(12, true) to find represented nodes inside shell scopes, or false to stop at scope boundaries. "
     "On Pipeline nodes, Links[i].From and Links[i].To select adjacent stages, not arbitrary descendants. "
     "For one direct two-call pipeline as the entire script use has(tree.DirectPipeline). "

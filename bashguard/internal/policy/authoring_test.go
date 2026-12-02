@@ -264,6 +264,40 @@ func TestWalkKeepsScopeBoundaryAndBudgets(t *testing.T) {
 	}
 }
 
+func TestForwardOperandOwnership(t *testing.T) {
+	const operand = "127.0.0.1:8123:fixture.invalid:8456"
+	when := `tree.Statements.size() == 1 && tree.Statements[0].Program == 'ssh' &&
+		tree.Statements[0].Args.exists(a, has(a.ForwardOption) && a.ForwardOption == '-L' &&
+			a.BindScope == 'loopback' && a.ListenPort == 8123 && a.TargetPort == 8456)`
+	preview, err := CompilePreview(when, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ args, status string }{
+		{"-L " + operand + " example.invalid", "match"},
+		{"-M -S socket -o ControlMaster=auto -N -L " + operand + " example.invalid", "match"},
+		{"-vNL" + operand + " example.invalid", "match"},
+		{"-R " + operand + " example.invalid", "no_match"},
+		{"-i -L " + operand + " example.invalid", "no_match"},
+		{"example.invalid printf -L " + operand, "no_match"},
+		{"-L " + operand + " example.invalid -N", "match"},
+		{"-L " + operand + " example.invalid -Q cipher", "no_match"},
+		{"-L '$port' example.invalid", "no_match"},
+		{"-L \"$spec\" example.invalid", "no_match"},
+		{"-L 8123:fixture.invalid:8456 example.invalid", "no_match"},
+		{"-L 127.0.0.1:8456:fixture.invalid:8123 example.invalid", "no_match"},
+		{"-L 127.0.0.1:8123:fixture.invalid:8123 -R " + operand + " example.invalid", "no_match"},
+		{"-L " + operand + " -L 65536:fixture.invalid:8456 example.invalid", "no_match"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			got, err := preview.Evaluate(t.Context(), "ssh "+tc.args, Context{})
+			if err != nil || got.Status != tc.status {
+				t.Fatalf("got %+v, %v; want %s", got, err, tc.status)
+			}
+		})
+	}
+}
+
 func TestPreviewKeepsNativeCostLimit(t *testing.T) {
 	when := `tree.Statements[0].Args.all(a, tree.Statements[0].Args.all(b, a.Kind == b.Kind))`
 	command := "printf " + strings.Repeat("word ", 140)

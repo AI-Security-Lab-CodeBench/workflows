@@ -70,8 +70,8 @@ class _CheckedClient(BashguardClient):
         return super().preview(when, rows, scope=scope)
 
 
-@pytest.mark.parametrize("fixture_case", ["syntax", "unknown_positive", "unknown_near_miss"])
-def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str) -> None:
+@pytest.fixture
+def checked_client(tmp_path: Path) -> Iterator[_CheckedClient]:
     # Real pinned Bashguard, scripted model, synthetic input. Uses an OS-assigned
     # loopback port and needs no shared services or provider account.
     binary = tmp_path / "bashguard-http"
@@ -86,12 +86,7 @@ def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str) -> Non
             assert select.select([server.stdout], [], [], 5)[0], "Bashguard did not bind its test port"
             address = server.stdout.readline().strip()
             assert address.startswith("127.0.0.1:")
-            client = _CheckedClient(f"http://{address}", pin)
-            _capture_and_review(client, tmp_path, fixture_case)
-            if fixture_case == "unknown_near_miss":
-                _check_simple_preview(client)
-                _check_deep_masked_tree(client)
-                _check_shipped_guide(client)
+            yield _CheckedClient(f"http://{address}", pin)
         finally:
             server.terminate()
             try:
@@ -99,6 +94,25 @@ def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str) -> Non
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(timeout=5)
+
+
+@pytest.mark.parametrize("fixture_case", ["syntax", "unknown_positive", "unknown_near_miss"])
+def test_capture_authoring_native_http(tmp_path: Path, fixture_case: str, checked_client: _CheckedClient) -> None:
+    _capture_and_review(checked_client, tmp_path, fixture_case)
+    if fixture_case == "unknown_near_miss":
+        _check_simple_preview(checked_client)
+        _check_deep_masked_tree(checked_client)
+        _check_shipped_guide(checked_client)
+
+
+def test_forward_operand_inspection(checked_client: _CheckedClient) -> None:
+    forward = checked_client.inspect(EvaluationInput(
+        id="operand", command="ssh -M -S socket -R 127.0.0.1:8123:fixture.invalid:8456 relay.invalid",
+    ), "tree.Statements[0].Args[4]")
+    fields = {f.name: f.value for f in forward.fields}
+    assert forward.version == 3 and fields["ForwardOption"] == "-R"
+    assert (fields["BindScope"], fields["ListenPort"], fields["TargetPort"]) == ("loopback", 8123, 8456)
+    assert "fixture.invalid" not in forward.model_dump_json()
 
 
 def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: str) -> None:
