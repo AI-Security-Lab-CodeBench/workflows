@@ -18,7 +18,8 @@ from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_schemas import CommandCandidatesTable, FilteredCommandsTable, LabelingAttemptsTable
 from codebench_pipeline.dataset_branches import BRANCH_BY_NAMESPACE
 from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, command_similarity_groups
-from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, select_commands
+from codebench_pipeline.command_shortlist import CommandSelectionSettings, LabelingShortlist, RetrievalQuery
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, select_commands, selection_reconciles
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.grounding_sources import REPOSITORY_CANDIDATES
@@ -33,6 +34,45 @@ from codebench_pipeline.runtime_instance import dataset_instance
 
 
 class CommandSelectionTests(TestCase):
+    def test_shortlist_limits_fake_labeling_to_original_winner(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        fixture = LabelingFixture(self, home, native=True)
+        settings = CommandSelectionSettings(shortlist=LabelingShortlist(
+            budget=1, require_source_context=True, queries={"CAT-3.3": RetrievalQuery(objects="compose", actions="ps",
+                                                         intents=["compose ps"])},
+        ))
+        spec = fixture.spec.model_copy(update={"command_similarity": settings})
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        cycle = NativeDatasetCycle(home)
+        calls = set()
+
+        def capture(url: str, body: bytes, key: str | None, timeout: float, *args: object) -> HTTPResponse:
+            (row,), results = request_parts(body)
+            if not results:
+                calls.add(row["candidate"]["candidate_id"])
+            return fixture.infer(url, body, key, timeout)
+
+        fixture.inference.side_effect = capture
+        cycle.drain(instance, through_labeling=True, partition=spec.dataset_id)
+        service = DatasetDataService(home, instance)
+
+        def read(stage: str) -> object:
+            return service.read_current(spec.dataset_id, stage).value
+
+        filtered = FilteredCommandsTable.validate(read("filtered_commands"))
+        eligible = filtered.loc[filtered["filter_decision"] == "eligible"]
+        selected = FilteredCommandsTable.validate(read("deduplicated_commands"))
+        assert list(selected["command"]) == ["docker compose ps"]
+        evidence = selected.attrs[COMMAND_SELECTION_EVIDENCE]
+        assert len(selected) == 1 and sum(len(g["selected_ids"]) for g in evidence["groups"]) > 1
+        assert selection_reconciles(set(eligible["candidate_id"]), selected)
+        assert set(evidence["shortlist"]) == calls == set(selected["candidate_id"])
+        attempts = LabelingAttemptsTable.validate(read("labeling_attempts"))
+        assert set(attempts["candidate_id"]) == calls
+        assert selected.iloc[0].equals(eligible.loc[eligible["candidate_id"].isin(calls)].iloc[0])
+
     def test_native_masking_preserves_aliases_and_shell_word_boundaries(self) -> None:
         analyzer = BashGuardAnalyzer.from_environment()
         commands = (
@@ -235,7 +275,7 @@ class CommandSelectionTests(TestCase):
         labeling = AssetKey(["datasets", "labeling_attempts"])
         selection = AssetKey(["datasets", "deduplicated_commands"])
         calls = fixture.inference.call_count
-        changed_settings = DEFAULT_COMMAND_SIMILARITY.model_copy(update={"max_commands_per_similarity_group": 1})
+        changed_settings = CommandSelectionSettings(max_commands_per_similarity_group=1)
         changed_merge = collection.merge_config.model_copy(update={"repository_origin_weights": {
             **collection.merge_config.repository_origin_weights, cheat.origin.origin_id: 0.55,
         }})

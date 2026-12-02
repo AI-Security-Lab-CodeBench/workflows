@@ -7,7 +7,7 @@ from pydantic_core import PydanticCustomError
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.category_rules import CategoryRules, Text
 from codebench_pipeline.collection_config import DeclaredCollection
-from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
+from codebench_pipeline.command_shortlist import DEFAULT_COMMAND_SELECTION, CommandSelectionSettings
 from codebench_pipeline.config_directory import ConfigDirectorySnapshot
 from codebench_pipeline.dataset_branches import Branch
 from codebench_pipeline.dataset_documentation_config import DocumentationConfig as DocumentationConfig
@@ -150,8 +150,8 @@ class DatasetBuildSpec(StrictStageConfig):
         default=None, exclude_if=lambda value: value is None
     )
     filtering: FilteringConfig
-    command_similarity: CommandSimilarity = Field(
-        default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
+    command_similarity: CommandSelectionSettings = Field(
+        default=DEFAULT_COMMAND_SELECTION, exclude_if=lambda value: value == DEFAULT_COMMAND_SELECTION
     )
     deduplication: DeduplicationPolicy = Field(
         default=DeduplicationPolicy(), exclude_if=lambda policy: policy == DeduplicationPolicy()

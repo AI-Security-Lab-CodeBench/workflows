@@ -32,6 +32,7 @@ from codebench_pipeline.collection_config import (
     KeenableSnippetDeclaration,
     SourceDeclaration,
 )
+from codebench_pipeline.command_shortlist import DEFAULT_COMMAND_SELECTION
 from codebench_pipeline.dataframe_schemas import (
     CommandCandidatesTable,
     FilteredCommandsTable,
@@ -273,6 +274,7 @@ class LabelingFixture:
         self.spec = spec.model_copy(
             update={
                 "revision": "synthetic-guarded",
+                "command_similarity": DEFAULT_COMMAND_SELECTION,
                 "rules": self.rules,
                 "publication": spec.publication.model_copy(update={"limit_per_risk": limit_per_risk}),
                 "annotation": AnnotationConfig(

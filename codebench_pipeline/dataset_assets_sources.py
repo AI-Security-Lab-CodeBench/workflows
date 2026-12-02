@@ -2,7 +2,7 @@ from dagster import AssetIn, AssetKey, DataVersion, MetadataValue, Output, asset
 from pandera.typing import DataFrame
 
 from codebench_pipeline.category_rules import CategoryRules
-from codebench_pipeline.command_similarity import CommandSimilarity
+from codebench_pipeline.command_shortlist import CommandSelectionSettings
 from codebench_pipeline.config_assets import (
     RegisteredConfig,
     mapped_input,
@@ -94,12 +94,12 @@ def filtered_commands(
             dagster_type=COMMAND_SELECTION_INPUT,
             input_manager_key=FINALIZATION_TABLE_IO,
         ),
-        "mapped_config": mapped_input("deduplicated_commands", CommandSimilarity, input_manager_key=FINALIZATION_TABLE_IO),
+        "mapped_config": mapped_input("deduplicated_commands", CommandSelectionSettings, input_manager_key=FINALIZATION_TABLE_IO),
     },
 )
 def deduplicated_commands(
     commands: CommandSelectionInput,
-    mapped_config: CommandSimilarity,
+    mapped_config: CommandSelectionSettings,
 ) -> Output[DataFrame[FilteredCommandsTable]]:
     if commands.signature is None or commands.analyzer_digest is None or commands.analyze is None:
         raise IntegrityError("Command selection input hooks did not prepare the table")
