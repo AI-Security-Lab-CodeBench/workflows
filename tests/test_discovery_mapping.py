@@ -9,7 +9,7 @@ from urllib.request import Request
 
 from dagster import build_asset_context
 from pydantic import JsonValue, TypeAdapter
-from test_declared_dataset_graph import fixture_spec, with_keenable_declaration
+from test_declared_dataset_graph import fixture_spec, with_enabled_keenable_crawl, with_keenable_declaration
 from test_keenable_snippets import SNIPPET_KEY, SNIPPET_URL, KeenableWire, model_reply, snippet_transport
 
 from codebench_pipeline.collection_config import KeenableSnippetDeclaration
@@ -114,13 +114,7 @@ class DiscoveryMappingTests(TestCase):
 
     def test_plain_override_routes_to_its_own_provider_and_resolves_its_credential(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
-        spec = fixture_spec(home)
-        assert spec.declared_collection is not None
-        declaration = spec.declared_collection.keenable_declaration
-        assert isinstance(declaration, KeenableSnippetDeclaration)
-        spec = with_keenable_declaration(
-            spec, declaration.model_copy(update={"search": declaration.search.model_copy(update={"enabled": True})})
-        )
+        spec = with_enabled_keenable_crawl(fixture_spec(home))
         batch = spec.annotation.batch
         assert batch is not None
         labeling = spec.annotation.model_copy(

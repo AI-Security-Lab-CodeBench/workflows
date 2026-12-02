@@ -116,6 +116,14 @@ def with_keenable_declaration(
     )
 
 
+def with_enabled_keenable_crawl(spec: DatasetBuildSpec) -> DatasetBuildSpec:
+    assert spec.declared_collection is not None
+    declaration = spec.declared_collection.keenable_declaration
+    assert isinstance(declaration, KeenableSnippetDeclaration)
+    search = declaration.search.model_copy(update={"enabled": True})
+    return with_keenable_declaration(spec, declaration.model_copy(update={"search": search}))
+
+
 class DeclaredDatasetGraphTests(unittest.TestCase):
     def test_declared_collection_requires_guarded_batch_and_rejects_local_documentation(self) -> None:
         payload = json.loads(BUNDLE.read_bytes())
