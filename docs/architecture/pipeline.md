@@ -210,6 +210,12 @@ witnesses the agent selects by number. An empty list is valid. For a witness
 mismatch the tool reports structural facts, including the actual lengths of
 calls with the proposed prefix, rather than suggesting a corrected query. A
 matching witness still requires a full-train receipt and separate submission.
+Seed packets also group visible literal option tokens by their parsed call and
+show that call's enclosing syntax and attached redirects. The agent can author
+a `relation` over one invocation or a direct producer-to-consumer pipe. Tests
+for present or absent option tokens and adjacent symbolic operands apply to
+one invocation before `--`. A redirect on a different statement does not
+satisfy the test. Unresolved attachments and dynamic arguments remain unknown.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.

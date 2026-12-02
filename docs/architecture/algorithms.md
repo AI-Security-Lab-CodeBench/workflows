@@ -4,8 +4,11 @@
 train commands. Capture groups rows by native shell node kinds and argument
 roles internally, splitting neighborhoods at 16 rows or earlier to leave
 room for the guide and tool schemas within the HTTP request cap.
-**Initial capture prompts carry only masked Bash source.**
-No original source, AST or derived command facts accompany it. Receipt pages
+**Model-facing command source is masked.**
+The `patterns_capture` seed packet additionally projects visible option tokens
+and structural context per invocation, without supplying a proposed matcher.
+It can show a nearby different-decision witness for a program the agent selects.
+Receipt pages
 repeat only short masked commands; longer commands are referenced by row ID.
 The masked command remains valid Bash and preserves the
 operation and its meaningful distinctions. It keeps flags (including unknown
