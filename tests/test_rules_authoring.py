@@ -194,6 +194,21 @@ def test_dynamic_forward_bind_scope(checked_client: _CheckedClient) -> None:
     assert lexical_matches == [True, False, False, True]
 
 
+def test_target_scope_is_separate_from_bind_scope(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    when, _ = read_snippet_library().bind(
+        "snip_ssh_forwards.exists(f, f.bind_scope == 'wildcard' && f.target_scope == 'address')",
+        "ast", {"ssh_forwards"})
+    inputs = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((
+        "ssh -R '0.0.0.0:8123:fixture.invalid:8124' peer.invalid",
+        "ssh -R '0.0.0.0:8123:localhost:8124' peer.invalid",
+        "ssh -R 'localhost:8123:fixture.invalid:8124' peer.invalid",
+    )))
+    assert [r.result.status if r.result else None for r in checked_client.preview(when, inputs).results] == [
+        "match", "no_match", "no_match"]
+
+
 def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: str) -> None:
     train = Corpus(
         split="train", digest=_DIGEST,

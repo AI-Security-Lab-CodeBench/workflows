@@ -10,5 +10,5 @@ opts.all(o, cel.bind(f, o.Fields, cel.bind(n, f.size(),
   f[n-1].Number >= 1 && f[n-1].Number <= 65535))) ?
 opts.map(o, cel.bind(f, o.Fields, cel.bind(n, f.size(), {
   'option': o.Flag, 'bind_scope': n == 3 ? 'default' : (f[0].Class == 'empty' ? 'wildcard' : f[0].Class),
-  'listen_port': f[n-3].Number, 'target_port': f[n-1].Number
+  'listen_port': f[n-3].Number, 'target_scope': f[n-2].Class, 'target_port': f[n-1].Number
 }))) : unresolved())
