@@ -46,7 +46,36 @@ witnesses, support outside its discovery batch (excluding exact seed-text duplic
 an observed contrasting decision outside its scope, and no known contradictory in-scope
 rows. The report lists uncertain and invisible rows separately. A failed claim can receive
 one further revision using examples from its full screen; the new wording is frozen and
-screened again. `requirements.json` contains the retained prose, pinned row IDs and
-decision. `report.json`, `audit.json` and the optional repair artifacts preserve evidence
+screened again. `requirements.json` includes up to three agreeing masked examples and the
+checked contrast, with the parser's literal program, option and redirection facts. An
+option in an example is not necessarily required. `report.json`, `audit.json` and the optional repair artifacts preserve evidence
 and lineage. Do not equate this train-only result with held-out performance or a deployable
 rule. This path does not write to the deployed capture or construction assets.
+
+### From a command form to a scored bundle
+
+Specialize the claim into an agent-proposed `DiscoveryQuery`. For example, an exact
+two-word subcommand and a flag anywhere within an invocation are different conditions.
+Use `verify_requirement` on the entire pinned train, check the cited positive against
+its receipt, and keep the query, decision, operation and masked witnesses together in
+a `Requirement`. For a specialization of a previous claim, check that its support is a
+subset of the agreed parent support. Report a single observed spelling as such.
+
+The construction workbench checks a `DraftInput` against the requirement, native
+CEL and synthetic positive and near-miss fixtures. A reply includes the matched and
+missed witness IDs before the draft is retained. A requirement specifying adjacent
+pipeline endpoints also gets whole-script boundary fixtures. To replay packages
+without a Dagster run, export an array of `{requirement, packages}`; use an empty
+package list for a known runtime gap. Use the original unmasked `Corpus` exports
+for scoring; keep both exports, drafts and output private:
+
+```sh
+python -m scripts.replay_command_rules --parser "$binary" --runtime-version "$pin" \
+  --train "$train_corpus" --drafts "$drafts" --test "$test_corpus" --out "$new_dir"
+```
+
+The same native finalizer recomputes support and rejects an implementation missing
+even one required row. Only after freezing the bundle does the CLI read test.
+Compare action confusion as well as exact-tuple precision and coverage. Consistency
+within a generated train stratum is not evidence that the benchmark uses the same
+action policy for that stratum.

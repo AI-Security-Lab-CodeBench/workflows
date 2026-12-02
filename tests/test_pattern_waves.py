@@ -3,7 +3,7 @@ from threading import Barrier
 
 import pytest
 
-from codebench_pipeline.pattern_waves import Snapshot, Wave
+from codebench_pipeline.pattern_waves import Hypothesis, Snapshot, Wave
 from scripts.audit_pattern_waves import audit
 
 
@@ -23,8 +23,8 @@ def snapshot():
 
 def test_local_wave_from_discovery_to_blind_audit():
     data = snapshot()
-    patterns = [{"claim": "Exports the active index", "seeds": [0], "contrast": 1},
-                {"claim": "Renders a document", "seeds": [2], "contrast": 1}]
+    patterns = [{"claim": "atlas export writes the active index", "seeds": [0], "contrast": 1},
+                {"claim": "quill render renders a document", "seeds": [2], "contrast": 1}]
     simultaneous = Barrier(2, timeout=10)
 
     def generate(kind, prompt):
@@ -84,7 +84,7 @@ def test_local_wave_from_discovery_to_blind_audit():
 
 def test_semantic_review_rejects_incidental_matches_and_audit_finds_unretrieved_conflict():
     data = snapshot()
-    h = {"claim": "Exports the active index", "seeds": [0], "contrast": None}
+    h = {"claim": "atlas export writes the active index", "seeds": [0], "contrast": None}
 
     def generate(kind, prompt):
         if kind == "discover":
@@ -115,3 +115,11 @@ def test_snapshot_rejects_foreign_or_duplicate_seed_members():
     d["batches"]["CAT-1/2"] = d["batches"]["CAT-1/1"]
     with pytest.raises(ValueError, match="distinct"):
         Snapshot.model_validate_json(json.dumps(d))
+
+
+def test_business_prose_needs_a_literal_program_per_seed():
+    wave = Wave(snapshot(), lambda *_: "", lambda *_: "", lambda *_: ())
+    for claim in ("Export the index", "an atlas-like export", "quill render renders a document"):
+        with pytest.raises(ValueError, match="literal invocation"):
+            wave.check_ids(Hypothesis(claim=claim, seeds=(0,), contrast=None), {0})
+    wave.check_ids(Hypothesis(claim="`atlas export` writes the index", seeds=(0,), contrast=None), {0})

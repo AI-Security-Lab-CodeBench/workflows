@@ -97,9 +97,16 @@ func curlBodyStdout(options []string) bool {
 	if len(options) > 0 && (options[0] == "-q" || options[0] == "--disable") {
 		options = options[1:]
 	}
-	for _, option := range options {
+	for i := 0; i < len(options); i++ {
+		option := options[i]
 		switch option {
 		case "--silent", "--show-error", "--fail", "--location":
+			continue
+		case "--max-time", "-m", "--connect-timeout":
+			i++
+			if i == len(options) || !timeoutSeconds(options[i]) {
+				return false
+			}
 			continue
 		}
 		if len(option) < 2 || option[0] != '-' ||
@@ -108,6 +115,17 @@ func curlBodyStdout(options []string) bool {
 		}
 	}
 	return true
+}
+
+// A deliberately bounded subset of curl's decimal seconds. Consume the entire
+// operand so a following option, URL, or malformed value cannot become a proof.
+func timeoutSeconds(value string) bool {
+	if len(value) == 0 || len(value) > 12 {
+		return false
+	}
+	whole, fraction, decimal := strings.Cut(value, ".")
+	return whole != "" && (!decimal || fraction != "") &&
+		strings.Trim(whole, "0123456789") == "" && strings.Trim(fraction, "0123456789") == ""
 }
 
 func wgetBodyStdout(options []string) bool {

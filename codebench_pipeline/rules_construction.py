@@ -33,7 +33,8 @@ CONSTRUCTION_PROMPT: Final = (
     "Implement just this verified requirement, with guarded BashGuard CEL. Its exact four label axes are supplied "
     "by the harness. Do not infer a different label, add context, or execute any command. "
     "Use the first two turns for inspect if needed, then test a draft. Do not inspect a witness repeatedly. "
-    "Use preview for a specific type question, then call test_draft and keep the passing draft. "
+    "Use preview for a specific type question, then call test_draft. Check its matched and unmatched masked "
+    "witness IDs to see which command forms the draft implements before keeping it. "
     "A checked AST predicate can still be too broad: make the near miss differ in the deciding feature only. "
     "Use test_draft early; it compiles and tests synthetic positive and near-miss fixtures with the pinned runtime. "
     "Retain each successful draft with keep_draft. One requirement may need several rules: after the first "
@@ -115,6 +116,11 @@ def direct_pipeline_contrasts(commands: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(contrast for command in commands for contrast in (f":\n{command}", f"{command}\n:")))
 
 
+def requires_direct_pipeline(requirement: Requirement) -> bool:
+    relation = requirement.query.relation
+    return requirement.query.pipeline is not None or bool(relation and relation.pipes_to)
+
+
 @dataclass(slots=True)
 class _Workbench:
     requirement: Requirement
@@ -194,9 +200,10 @@ class _Workbench:
                     code="fixture_mismatch", message="First rows must match; every near miss must return no_match.",
                 ),
             )
+        direct_pipe = requires_direct_pipeline(self.requirement)
         contrasts = (
             tuple(command for command in direct_pipeline_contrasts(draft.matches) if command not in commands)
-            if self.requirement.query.pipeline is not None else ()
+            if direct_pipe else ()
         )
         if contrasts:
             contrast_preview = self._preview(draft.when, tuple(
@@ -208,7 +215,7 @@ class _Workbench:
                     message="A single direct pipeline must stop matching with an unrelated statement before or after it.",
                 ))
         when = draft.when
-        if self.requirement.query.pipeline is not None:
+        if direct_pipe:
             guard = "has(tree.DirectPipeline)"
             if self.requirement.query.pipeline == "http_body_to_shell":
                 guard += " && tree.DirectPipeline.Links[0].HttpBodyToShell"
@@ -239,7 +246,10 @@ class _Workbench:
             row.id for row in witness_preview.results if row.result is not None and row.result.status == "match"
         ) if witness_preview is not None else ()
         self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched))
-        return Feedback(preview=preview, preview_draft=len(self.tested))
+        return Feedback(preview=preview, preview_draft=len(self.tested), evidence={
+            "matched_masked_witness_ids": list(matched),
+            "unmatched_masked_witness_ids": [row.id for row in witnesses if row.id not in matched],
+        })
 
     def keep(self, arguments: str) -> Feedback:
         selection = DraftSelection.model_validate_json(arguments)

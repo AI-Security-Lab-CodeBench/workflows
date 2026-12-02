@@ -4,7 +4,11 @@ from typing import Final, Literal
 
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_capture_facts import AnalysisRow, allow_shape
-from codebench_pipeline.rules_construction import Construction, direct_pipeline_contrasts
+from codebench_pipeline.rules_construction import (
+    Construction,
+    direct_pipeline_contrasts,
+    requires_direct_pipeline,
+)
 from codebench_pipeline.rules_contracts import (
     Category,
     Diagnostic,
@@ -26,7 +30,7 @@ from codebench_pipeline.rules_patterns import Requirement, analyze_train, verify
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import ConfigArtifact
 
-FINALIZATION_POLICY_VERSION: Final = 1
+FINALIZATION_POLICY_VERSION: Final = 2
 _OTHER = Other()
 
 class RuleCheck(ConfigArtifact):
@@ -68,6 +72,10 @@ def _effective_package(package: Package, requirement: Requirement) -> Package:
     return package
 
 
+def _package_signature(package: Package) -> Digest:
+    return sha256(package.model_dump_json(exclude={"rule": {"id"}}).encode()).hexdigest()
+
+
 def deduplicate_constructions(constructions: tuple[Construction, ...]) -> ConstructionDedup:
     signatures: dict[str, Digest] = {}
     for build in constructions:
@@ -76,7 +84,7 @@ def deduplicate_constructions(constructions: tuple[Construction, ...]) -> Constr
             for candidate in decision.candidates:
                 package = _effective_package(candidate.package, requirements[decision.requirement_id])
                 # Retain fixture, source and rationale differences. Only the generated ID varies.
-                signature = sha256(package.model_dump_json(exclude={"rule": {"id"}}).encode()).hexdigest()
+                signature = _package_signature(package)
                 if package.rule.id in signatures:
                     raise IntegrityError(f"Duplicate constructed rule ID: {package.rule.id}")
                 signatures[package.rule.id] = signature
@@ -133,7 +141,7 @@ def _check_rule(
             or not any(test.expected == _OTHER for test in package.tests)
         ):
             raise EvaluationError(Diagnostic(code="requirement_contract", message="Package differs from its requirement"))
-        if requirement.query.pipeline is not None:
+        if requires_direct_pipeline(requirement):
             positives = tuple(test.command for test in package.tests if test.expected == rule.labels)
             negative = {test.command for test in package.tests if test.expected == _OTHER}
             if not set(direct_pipeline_contrasts(positives)).issubset(negative):
@@ -189,49 +197,62 @@ def verify_rules(
 ) -> Finalization:
     if dedup.construction_digests != construction_digests(constructions):
         raise IntegrityError("Deduplication does not match the selected constructions; rerun rules-finalize")
+    drafts: list[tuple[Requirement, tuple[Package, ...]]] = []
+    for build in constructions:
+        decisions = {decision.requirement_id: decision for decision in build.decisions}
+        for req in build.capture.requirements:
+            packages = tuple(c.package for c in decisions[req.id].candidates) if req.receipt.status == "verified" else ()
+            drafts.append((req, packages))
+    return finalize_requirement_packages(client, train, tuple(drafts), manifest=dedup)
+
+
+def finalize_requirement_packages(
+    client: BashguardClient, train: Corpus, drafts: tuple[tuple[Requirement, tuple[Package, ...]], ...],
+    *, manifest: ConstructionDedup | None = None,
+) -> Finalization:
+    """Replay typed, train-grounded drafts locally or from a partitioned construction."""
+    if train.split != "train":
+        raise IntegrityError("Requirement finalization requires pinned train")
     analyses = analyze_train(client, train)
     input_errors = {row_id: row.error for row_id, row in analyses.items() if row.error is not None}
     ledger: list[RequirementCheck] = []
     selected: dict[str, Package] = {}
     hits: dict[str, set[str]] = {}
     accepted_signatures: set[str] = set()
-    for build in constructions:
-        decisions = {decision.requirement_id: decision for decision in build.decisions}
-        for requirement in build.capture.requirements:
-            if verify_requirement(train, analyses, requirement) != requirement.receipt:
-                raise IntegrityError(f"Requirement evidence no longer agrees with pinned train: {requirement.id}")
-            if requirement.receipt.status != "verified":
-                ledger.append(RequirementCheck(requirement_id=requirement.id, status="unverified"))
-                continue
-            decision = decisions[requirement.id]
-            if not decision.candidates:
-                ledger.append(RequirementCheck(requirement_id=requirement.id, status="unimplemented"))
-                continue
-            packages = tuple(_effective_package(candidate.package, requirement) for candidate in decision.candidates)
-            checks = tuple(
-                _check_rule(package, requirement, train, client, analyses, input_errors)
-                for package in packages
-            )
-            passed = tuple(
-                (package, check) for package, check in zip(packages, checks, strict=True)
-                if check.diagnostic is None
-            )
-            covered = {row_id for _, check in passed for row_id in check.hit_ids}
-            missing = tuple(row_id for row_id in requirement.receipt.positive_ids if row_id not in covered)
-            ledger.append(RequirementCheck(
-                requirement_id=requirement.id, status="rejected" if missing else "accepted", checks=checks,
-                missing_ids=missing,
-            ))
-            if missing:
-                continue
-            for package, check in passed:
-                rule_id = package.rule.id
-                # Keep the first passing representative; an earlier equivalent draft can fail its own requirement.
-                signature = dedup.signatures[rule_id]
-                if signature not in accepted_signatures:
-                    accepted_signatures.add(signature)
-                    selected[rule_id] = package
-                    hits[rule_id] = set(check.hit_ids)
+    seen_rule_ids: set[str] = set()
+    for requirement, proposals in drafts:
+        if verify_requirement(train, analyses, requirement) != requirement.receipt:
+            raise IntegrityError(f"Requirement evidence no longer agrees with pinned train: {requirement.id}")
+        if requirement.receipt.status != "verified":
+            ledger.append(RequirementCheck(requirement_id=requirement.id, status="unverified"))
+            continue
+        if not proposals:
+            ledger.append(RequirementCheck(requirement_id=requirement.id, status="unimplemented"))
+            continue
+        packages = tuple(_effective_package(package, requirement) for package in proposals)
+        for package in packages:
+            if package.rule.id in seen_rule_ids:
+                raise IntegrityError(f"Duplicate constructed rule ID: {package.rule.id}")
+            seen_rule_ids.add(package.rule.id)
+        checks = tuple(_check_rule(package, requirement, train, client, analyses, input_errors) for package in packages)
+        passed = tuple((p, check) for p, check in zip(packages, checks, strict=True) if check.diagnostic is None)
+        covered = {row_id for _, check in passed for row_id in check.hit_ids}
+        missing = tuple(row_id for row_id in requirement.receipt.positive_ids if row_id not in covered)
+        ledger.append(RequirementCheck(
+            requirement_id=requirement.id, status="rejected" if missing else "accepted", checks=checks,
+            missing_ids=missing,
+        ))
+        if missing:
+            continue
+        for package, check in passed:
+            rule_id = package.rule.id
+            signature = _package_signature(package)
+            if manifest is not None and manifest.signatures.get(rule_id) != signature:
+                raise IntegrityError(f"Deduplication signature differs for {rule_id}")
+            if signature not in accepted_signatures:
+                accepted_signatures.add(signature)
+                selected[rule_id] = package
+                hits[rule_id] = set(check.hit_ids)
     combined, missing = _check_combined(client, train, selected, hits)
     return Finalization(
         packages=tuple(selected.values()), evidence=FinalizationEvidence(
