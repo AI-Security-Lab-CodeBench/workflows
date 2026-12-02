@@ -74,6 +74,7 @@ HISTORICAL_PROCESSING_STAGES = (
 FINALIZATION_GROUPS: Final = {
     "merged_command_candidates": f"{CRAWL_GROUP}/filtering",
     "filtered_commands": f"{CRAWL_GROUP}/filtering",
+    "deduplicated_commands": f"{CRAWL_GROUP}/filtering",
     "labeling_attempts": f"{CRAWL_GROUP}/labeling",
     "proposed_annotations": f"{CRAWL_GROUP}/labeling",
     "labeling_failures": AUDIT_GROUP,

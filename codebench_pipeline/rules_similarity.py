@@ -1,6 +1,6 @@
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from enum import StrEnum
 from hashlib import sha256
 from itertools import combinations, pairwise
@@ -11,6 +11,12 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
+from codebench_pipeline.command_similarity import (
+    DEFAULT_COMMAND_SIMILARITY,
+    CommandSimilarity,
+    ComparisonCommand,
+    command_similarity_groups,
+)
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_authoring import PreviewRow
 from codebench_pipeline.rules_capture_facts import CaptureFacts, CaptureRow
@@ -158,6 +164,7 @@ def json_string_bytes(text: str) -> int:
 def capture_batches(
     train: Corpus, facts: tuple[CaptureFacts, ...], category: Category | None = None,
     *, evidence_bytes: int | None = None, rows_per_batch: int = _BATCH_SIZE,
+    similarity: CommandSimilarity = DEFAULT_COMMAND_SIMILARITY,
 ) -> tuple[CaptureBatch, ...]:
     """Sort masked CLI roles per category and take bounded, disjoint neighborhoods."""
     if train.split != "train" or not train.rows or len({row.id for row in train.rows}) != len(train.rows):
@@ -172,7 +179,19 @@ def capture_batches(
         )
 
     for selected in sorted(categories):
-        ordered = sorted((fact for fact in facts if fact.row.gold.category == selected), key=neighborhood)
+        strata: dict[tuple[str, str, str], list[CaptureFacts]] = defaultdict(list)
+        for fact in facts:
+            gold = fact.row.gold
+            if gold.category == selected:
+                strata[gold.risk, gold.severity, gold.action].append(fact)
+        keep: set[str] = set()
+        for stratum in strata.values():
+            groups = command_similarity_groups(
+                (fact.comparison or ComparisonCommand(fact.row.id, fact.row.masked_command) for fact in stratum),
+                similarity,
+            )
+            keep.update(identity for group in groups for identity in group.selected_ids)
+        ordered = sorted((fact for fact in facts if fact.row.id in keep), key=neighborhood)
         sources = tuple(source for source in train.sources if source.category == selected)
         if not sources:
             raise EvaluationError(Diagnostic(code="train_sources", message=f"No pinned manifest sources for {selected}"))

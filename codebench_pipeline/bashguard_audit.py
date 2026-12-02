@@ -2,14 +2,15 @@ import json
 import os
 import subprocess
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import batched
+from pathlib import Path
 from typing import Final, Literal, get_args
 
 import pandera.pandas as pa
 from pandera.typing import DataFrame, Series
-from pydantic import ConfigDict, TypeAdapter
+from pydantic import ConfigDict, TypeAdapter, ValidationError
 
 from codebench_pipeline.category_rules import StrictModel, Text
 from codebench_pipeline.dataframe_schemas import (
@@ -18,6 +19,9 @@ from codebench_pipeline.dataframe_schemas import (
     model_records,
     validated_frame,
 )
+from codebench_pipeline.rules_capture_facts import NativeAnalysis
+from codebench_pipeline.storage import IntegrityError, digest
+from codebench_pipeline.typed_config import ConfigArtifact
 
 AUDIT_STAGE: Final = "bashguard_syntax_audit"
 AuditStatus = Literal["parsed", "empty", "size", "utf8", "nul", "parse", "complexity"]
@@ -107,6 +111,13 @@ def syntax_audits(inputs: Sequence[AuditInput], binary: str) -> Iterator[SyntaxA
         yield from (SyntaxAudit.model_validate_json(line) for line in lines)
 
 
+class NativeAnalysisRejection(ConfigArtifact):
+    error: Literal["size", "utf8", "nul", "parse", "complexity"]
+
+
+type CommandAnalysis = NativeAnalysis | NativeAnalysisRejection
+
+
 @dataclass(frozen=True)
 class BashGuardAnalyzer:
     binary: str
@@ -114,6 +125,33 @@ class BashGuardAnalyzer:
     @classmethod
     def from_environment(cls) -> "BashGuardAnalyzer":
         return cls(os.environ.get("CODEBENCH_BASHGUARD_AUDIT_BINARY", "/opt/codebench/bin/bashguard-audit"))
+
+    def command_analysis_digest(self) -> str:
+        return digest(Path(self.binary).resolve(strict=True))
+
+    def command_analyses(self, commands: Iterable[str]) -> Iterator[CommandAnalysis]:
+        contract = TypeAdapter(CommandAnalysis)
+        for batch in batched(commands, 16):
+            try:
+                result = subprocess.run(
+                    [self.binary, "--analyze"],
+                    input="".join(f"{json.dumps(command)}\n" for command in batch),
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    check=True,
+                    timeout=30,
+                )
+            except (OSError, UnicodeError, subprocess.SubprocessError):
+                raise IntegrityError("Native command analysis did not complete") from None
+            lines = result.stdout.removesuffix("\n").split("\n")
+            if not result.stdout.endswith("\n") or len(lines) != len(batch):
+                raise AuditProtocolError(expected=len(batch), received=len(lines))
+            try:
+                facts = [contract.validate_json(line) for line in lines]
+            except ValidationError:
+                raise IntegrityError("Native command analysis returned an invalid response") from None
+            yield from facts
 
 
 def audit_candidates(

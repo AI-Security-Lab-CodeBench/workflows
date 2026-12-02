@@ -38,6 +38,9 @@ RUN useradd --uid 1000 --gid 100 --home-dir /tmp --no-create-home codebench \
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=dependencies /opt/codebench/.venv ./.venv
 COPY --from=bashguard /out/bashguard-audit ./bin/bashguard-audit
+COPY --from=bashguard /src/go.mod /src/go.sum ./bashguard/
+COPY --from=bashguard /src/internal/analyze ./bashguard/internal/analyze
+COPY --from=bashguard /src/cmd/bashguard-audit ./bashguard/cmd/bashguard-audit
 COPY --from=native-ui /opt/codebench/dagster_ui/build ./dagster_ui/build
 COPY pyproject.toml uv.lock ./
 COPY codebench_pipeline ./codebench_pipeline

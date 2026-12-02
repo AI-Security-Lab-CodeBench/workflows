@@ -99,7 +99,7 @@ and evaluation subgroups.
 | Stage | Data available | Decision |
 | --- | --- | --- |
 | `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize private, stratified discovery seeds and a fixed holdout. |
-| `patterns_capture` | Masked category seeds, plus read-only search of the pinned train corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all train and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. New allow queries must be exact simple invocations. |
+| `patterns_capture` | Similarity-selected masked category seeds, plus read-only search of the complete pinned train corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all train and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. New allow queries must be exact simple invocations. |
 | `rules_construction` | Persisted requirements, authorized sources, and a few masked witnesses | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, and retain exact checked drafts. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
 | `rules_dedup` | Selected construction partitions | Group exact effective packages, including their fixtures and provenance, ignoring only the generated rule ID. Keep every candidate linked to its original requirement. |
 | `rules_finalize` | Selected constructions, their capture lineage, deduplication manifest, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every effective package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Freeze one passing representative of each exact package. |
@@ -322,9 +322,9 @@ CodeBench builds a labeled dataset of shell commands from source material. A rel
 
 ```text
 Pinned datasets ─────┐
-Pinned documentation ├─→ merge candidates → filter → label against evidence
-Keenable snippets ───┘                                   ├─ unsupported → audit
-                                                        └─ supported → exact deduplication
+Pinned documentation ├─→ merge → filter → deduplicate commands → label against evidence
+Keenable snippets ───┘                                              ├─ unsupported → audit
+                                                                    └─ supported → exact deduplication
                                                                         ↓
                                                                 category eligibility
                                                                         ↓
@@ -344,6 +344,13 @@ the asset graph without changing asset keys or partitions.
 `global_config` publishes the validated registration, and `category_rules` extracts its taxonomy as a separate persisted asset. Mappings for repository collection, merge and deduplication read only `global_config`. Proposal validation and category eligibility read only `category_rules`. Keenable candidate collection, filtering, labeling, review queue and release mappings read both. A run that selects a mapping without its inputs loads their existing materializations for that partition.
 
 Each operation has a dedicated typed mapping containing the fields its consumer uses. Repository capture receives pinned locations and download limits; extraction receives parser pins and preserves each candidate's origin. Only the merge mapping supplies source weights. Filtering gets routing patterns. Labeling gets its prompt taxonomy, selected examples, inference settings and live grounding policy, without source-acquisition declarations or taxonomy version metadata. Review receives label validation rules, editable columns and the publication cap that binds its completion snapshot; the cap does not select review rows. Release applies the cap and receives publication taxonomy and candidate-provenance settings. Human decisions take their dataset identity from the partition and their authorization from the completed review snapshot, so they have no configuration mapping.
+
+`datasets/filtered_commands` is the row-by-row filter audit. The Data tab for
+`datasets/deduplicated_commands` shows the originals selected for labeling.
+Build through `datasets/deduplicated_commands` to verify selection without
+calling the labeler. Configure the cap and distance in the dataset bundle's
+`command_similarity` object; the rules registration uses
+`pattern_batching.command_similarity` for discovery seeds.
 
 **Keenable collection.** The `keenable/command_candidates` asset uses the authored inspection seeds in `business-configs/categories/cat3/keenable/declaration.json`. CAT-3 allows up to five searches across the seeds. Each turn the model sees the authored instructions, active risk definitions and guidance, severity definitions, prior query IDs, novelty counts, and a few short phrases drawn from excerpts using the seed vocabulary. It can author a new context phrase for the same seed, choose another seed, or finalize. The asset validates the phrase and adds it to the fixed benign search topic. The model never receives full excerpts, page URLs, or credentials.
 

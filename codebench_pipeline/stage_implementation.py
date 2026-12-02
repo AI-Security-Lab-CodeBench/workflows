@@ -23,6 +23,7 @@ STAGE_ROOTS: Final = {
     "documentation/command_candidates": ("declared_source_assets", "command_candidates"),
     "keenable/command_candidates": ("declared_source_assets", "keenable_command_candidates"),
     "filtered_commands": ("dataset_assets_sources", "filtered_commands"),
+    "deduplicated_commands": ("dataset_assets_sources", "deduplicated_commands"),
     "labeling_attempts": ("dataset_assets_annotations", "labeling_attempts"),
     "proposed_annotations": ("dataset_assets_annotations", "proposed_annotations"),
     "labeling_failures": ("dataset_assets_annotations", "labeling_failures"),
@@ -41,6 +42,18 @@ BOUNDARIES: Final = {
 }
 WHOLE_MODULES: Final = frozenset({"object_store", "storage"})
 RUNTIME_FILES: Final = ("pyproject.toml", "uv.lock", "scripts/dataset_schema.py")
+COMMAND_PARSER_FILES: Final = (
+    "bashguard/go.mod",
+    "bashguard/go.sum",
+    "bashguard/cmd/bashguard-audit/main.go",
+    *(
+        f"bashguard/internal/analyze/{name}.go"
+        for name in (
+            "analyze", "audit", "document", "json", "logical_expressions", "logical",
+            "mask", "operator", "pipeline", "tokens", "word",
+        )
+    ),
+)
 ENGINE_FILE: Final = "codebench_pipeline/dataset_engine.py"
 REVIEW_DEPENDENCIES: Final = frozenset({"psycopg", "psycopg-binary"})
 REVIEW_DECLARATIONS: Final = frozenset({"jsonschema"})
@@ -260,6 +273,9 @@ def processing_versions(stage: str, read_source: Callable[[str], bytes]) -> dict
         versions[f"{filename}:initialization"] = index.initialization
     for name in RUNTIME_FILES:
         versions[name] = _runtime_version(name, read_source(name))
+    if stage == "deduplicated_commands":
+        for name in COMMAND_PARSER_FILES:
+            versions[name] = hashlib.sha256(read_source(name)).hexdigest()
     versions[f"{ENGINE_FILE}:frame_processing"] = _runtime_version(ENGINE_FILE, read_source(ENGINE_FILE))
     return versions
 

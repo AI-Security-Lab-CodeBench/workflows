@@ -129,7 +129,7 @@ class LabelingTableTests(unittest.TestCase):
             FilteredCommandsTable,
         )
         attempt_key = AssetKey(["datasets", "labeling_attempts"])
-        filtered_key = AssetKey(["datasets", "filtered_commands"])
+        filtered_key = AssetKey(["datasets", "deduplicated_commands"])
         config_key = mapped_input(
             "labeling_attempts", GuardedLabelingConfig, input_manager_key=FINALIZATION_TABLE_IO
         ).key

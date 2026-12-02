@@ -189,8 +189,9 @@ def rules_construction(
         settings.category != context.partition_key or settings.category != capture.category
         or capture.parser_version != settings.runtime.version
         or capture.train_digest != current_merge_digest(context.instance, "train")
+        or not capture.uses_command_similarity(settings.command_similarity)
     ):
-        raise IntegrityError("Requirements disagree with the selected category, parser, or current train")
+        raise IntegrityError("Requirements disagree with the category, parser, current train or seed selection")
     environment: Callable[[str], str] = context.resources.rules_model_environment
     with graph_log(context.log.info, environment):
         result = construct_rules(
@@ -301,6 +302,7 @@ def rules_finalize(
             or build.capture.parser_version != settings.runtime.version or build.guide_sha256 != settings.policy.guide_sha256
             or build.authoring_sha256 != CONSTRUCTION_PROMPT_DIGEST
             or build.capture.guide_sha256 != PATTERN_GUIDE_DIGEST or build.capture.selection != settings.policy.sample
+            or not build.capture.uses_command_similarity(settings.policy.command_similarity)
             or build.capture.inference_digest != (settings.pattern_inference_digest or settings.inference_digest)
             or build.inference_digest != settings.inference_digest
             or build.capture_digest != sha256(build.capture.model_dump_json().encode()).hexdigest()

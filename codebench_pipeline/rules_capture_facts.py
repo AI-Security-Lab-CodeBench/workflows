@@ -7,6 +7,7 @@ from typing import Final, Literal, Self
 
 from pydantic import model_validator
 
+from codebench_pipeline.command_similarity import ComparisonCommand
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, EvaluationInput, Gold
 from codebench_pipeline.typed_config import ConfigArtifact
 
@@ -140,6 +141,7 @@ class CaptureFacts:
     row: CaptureRow
     calls: tuple[tuple[ArgumentRole, ...], ...] = ()
     node_kinds: tuple[str, ...] = ()
+    comparison: ComparisonCommand | None = None
 
 
 def roles(call: NativeCall) -> tuple[ArgumentRole, ...]:
@@ -311,10 +313,14 @@ def _unused_prefix(source: bytes, prefix: str) -> str:
     return prefix
 
 
+def _mask_filename_edits(source: bytes, document: NativeAnalysis) -> tuple[tuple[int, int, bytes], ...]:
+    prefix = _unused_prefix(source, "__codebench_file_")
+    return tuple(_filename_edits(_filenames(source, document), lambda number: f"{prefix}{number}__"))
+
+
 def _mask_command(command: str, document: NativeAnalysis) -> str:
     source = command.encode()
-    prefix = _unused_prefix(source, "__codebench_file_")
-    edits = list(_filename_edits(_filenames(source, document), lambda number: f"{prefix}{number}__"))
+    edits = list(_mask_filename_edits(source, document))
     # Only parser-identified comments are removed. Leave line breaks and
     # literal '#' characters in command arguments alone.
     edits.extend(
@@ -322,6 +328,36 @@ def _mask_command(command: str, document: NativeAnalysis) -> str:
         if node.kind == "Comment" and source[node.start:node.end].startswith(b"#")
     )
     return _rewrite(source, edits)
+
+
+def comparison_command(
+    row_id: str, command: str, document: NativeAnalysis | None, *, source_weight: float = 0.0,
+) -> ComparisonCommand:
+    if document is None:
+        return ComparisonCommand(row_id, "", source_weight=source_weight)
+    masked = _mask_command(command, document)
+    program = None
+    words: tuple[str, ...] = ()
+    if document.eligible and len(document.calls) == 1:
+        (call,) = document.calls
+        arguments = roles(call)
+        if 1 <= len(arguments) <= 32 and arguments[0].token in OPERATIONS and all(
+            item.role in _LITERAL_SHAPE_ROLES for item in arguments
+        ):
+            program = arguments[0].token
+            source = command.encode()
+            edits = _mask_filename_edits(source, document)
+            words = tuple(
+                _rewrite(
+                    source[word.start:word.end],
+                    ((left - word.start, right - word.start, replacement)
+                     for left, right, replacement in edits if word.start <= left < right <= word.end),
+                )
+                for word in call.words
+            )
+    return ComparisonCommand(
+        row_id, masked, simple_program=program, source_weight=source_weight, masked_words=words,
+    )
 
 
 def require_bash_syntax(command: str, row_id: str, *, synthetic: bool = False) -> None:
@@ -353,15 +389,17 @@ def require_bash_syntax(command: str, row_id: str, *, synthetic: bool = False) -
 
 def project_row(row_id: str, command: str, gold: Gold, analysis: AnalysisRow) -> CaptureFacts:
     document = analysis.analysis
-    masked = _mask_command(command, document) if document is not None else ""
+    comparison = comparison_command(row_id, command, document)
+    masked = comparison.masked_command
     require_bash_syntax(masked, row_id)
     row = CaptureRow(id=row_id, gold=gold, masked_command=masked)
     if document is None:
-        return CaptureFacts(row=row)
+        return CaptureFacts(row=row, comparison=comparison)
     return CaptureFacts(
         row=row,
         calls=tuple(roles(call)[:32] for call in document.calls[:12]),
         node_kinds=tuple(node.kind for node in document.nodes[:96]),
+        comparison=comparison,
     )
 
 

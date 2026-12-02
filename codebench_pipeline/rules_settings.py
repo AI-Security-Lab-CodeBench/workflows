@@ -14,6 +14,7 @@ from dagster import (
 )
 from pydantic import Field
 
+from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
 from codebench_pipeline.config_assets import (
     GLOBAL_CONFIG,
     REGISTERED_CONFIG_TYPE,
@@ -57,6 +58,9 @@ class LearningPolicy(ConfigArtifact):
     runtime_version: str
     guide_sha256: Digest
     sample: SampleSelection = DEFAULT_SAMPLE
+    command_similarity: CommandSimilarity = Field(
+        default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
+    )
 
     @classmethod
     def project(cls, registration: RulesPolicy) -> "LearningPolicy":
@@ -65,6 +69,7 @@ class LearningPolicy(ConfigArtifact):
             runtime_version=registration.runtime.version,
             guide_sha256=registration.prompt_guide.sha256,
             sample=registration.sample,
+            command_similarity=registration.pattern_batching.command_similarity,
         )
 
 
@@ -75,6 +80,7 @@ class LearningPins(LearningPolicy):
         return (
             self.categories == policy.categories and self.runtime_version == policy.runtime_version
             and self.guide_sha256 == policy.guide_sha256 and self.sample == policy.sample
+            and self.command_similarity == policy.command_similarity
         )
 
 
@@ -119,6 +125,7 @@ class RulesConstructionSettings(ConfigArtifact):
     runtime: RulesRuntime
     guide_sha256: Digest
     agent: AgentSettings
+    command_similarity: CommandSimilarity = DEFAULT_COMMAND_SIMILARITY
 
 
 class RulesFinalizeSettings(ConfigArtifact):
@@ -265,6 +272,7 @@ def rules_mappings() -> list[AssetsDefinition]:
         return _output(RulesConstructionSettings(
             category=context.partition_key, runtime=rules.runtime, guide_sha256=rules.prompt_guide.sha256,
             agent=_agent(global_config, approved),
+            command_similarity=rules.pattern_batching.command_similarity,
         ))
 
     @asset(

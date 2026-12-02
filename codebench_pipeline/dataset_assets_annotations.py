@@ -58,8 +58,8 @@ def annotation_assets() -> list[AssetsDefinition]:
         hooks={retain_failed_finalization},
         dagster_type=TABLE_TYPES[LabelingAttemptsTable],
         ins={
-            "filtered_commands": AssetIn(
-                key=AssetKey(["datasets", "filtered_commands"]),
+            "deduplicated_commands": AssetIn(
+                key=AssetKey(["datasets", "deduplicated_commands"]),
                 dagster_type=LABELING_INPUT,
                 input_manager_key=FINALIZATION_TABLE_IO,
             ),
@@ -70,15 +70,15 @@ def annotation_assets() -> list[AssetsDefinition]:
     )
     def labeling_attempts(
         context: AssetExecutionContext,
-        filtered_commands: LabelingInput,
+        deduplicated_commands: LabelingInput,
         mapped_config: GuardedLabelingConfig,
         dataset_io_manager: ResourceParam[DataFrameIOManager],
         labeling_runtime: ResourceParam[LabelingRuntime],
         labeling_checkpoints: ResourceParam[LabelingCheckpointCache],
     ) -> Output[DataFrame[LabelingAttemptsTable]]:
-        if filtered_commands.attempt is None:
+        if deduplicated_commands.attempt is None:
             raise IntegrityError("Labeling input hooks did not prepare the attempt")
-        signature, scratch_root = filtered_commands.attempt
+        signature, scratch_root = deduplicated_commands.attempt
         settings = mapped_config.labeling_attempts
         if settings.batch.uses_guarded_transport:
             paths = labeling_runtime.require_current(context.partition_key, dataset_io_manager)
@@ -93,9 +93,9 @@ def annotation_assets() -> list[AssetsDefinition]:
             labeling_runtime.execution(settings.model.api_key_env, settings.batch.grounding, batch),
         )
         identity = labeling_generation_identity(context.partition_key, signature, expected_model_path)
-        commands = filtered_commands.commands
+        commands = deduplicated_commands.commands
         scratch = Path(mkdtemp(prefix="dataset-inference-", dir=scratch_root))
-        filtered_commands.scratch = scratch
+        deduplicated_commands.scratch = scratch
         with graph_log(context.log.info, labeling_runtime.credential):
             table = LabelingAttemptsTable.validate(
                 labeling.attempts_for_generation(commands, scratch, labeling_checkpoints, identity)

@@ -112,6 +112,27 @@ a rejection. Native eligibility and review checks still apply.
 
 **Collection and filtering.** The dataset branch extracts examples from pinned corpora. The documentation branch captures material within a pinned scope to extract candidate commands. Both check origin and usage rights. The Keenable branch extracts examples from returned search snippets, records their provenance and makes no claims about origin rights. At the merge, records keep their branch identities, so the same source identifier in two branches cannot conflate their evidence. The filter examines shell structure and command positions to select candidates for labeling; a match alone does not establish risk.
 
+**Command similarity before labeling.** Dataset and documentation adapters preserve
+the original example and source span. The cheatsheet adapter uses explicit shell
+markup, prompts and command positions within the sheet topic. Descriptions,
+usage tables and unrelated fenced content remain source evidence. After
+`filtered_commands`, `deduplicated_commands` uses the packaged Bashguard
+parser to reject invalid syntax and empty statements. The rules branch uses
+the same masking and selection for discovery seeds within each reviewed
+decision stratum; full-corpus verification still uses the entire train split.
+
+Comparison masks only the filename and comment spans supported by the rules
+masker. For understood simple calls to the same executable, normalized native
+word edit distance is measured after masking; opaque and compound forms require
+an exact masked match. A form can join a group only if it is within
+`maximum_distance` of every member (default `0.34`). The farthest pair is
+selected first, followed by the form farthest from its nearest selected neighbor.
+Identical forms consume one slot. Source trust and original ID break ties.
+`max_commands_per_similarity_group` defaults to three. The selected asset
+contains original commands, values, contexts and provenance. The receipt binds
+group membership, selected IDs, and parser exclusions to the filter input.
+An omitted row never inherits a representative's label.
+
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.
 
 Capture workers reuse HTTP connections. A pinned GET gets at most four attempts for transient network failures, interrupted transfers, or HTTP 408, 429, 500, 502, 503 and 504. Delays grow exponentially with jitter, with a ten-second maximum wait between attempts. Certificate failures, redirects and integrity mismatches are not reasons to retry. If attempts are exhausted, the stage fails rather than silently dropping the file.

@@ -1,7 +1,9 @@
-from dagster import AssetIn, AssetKey, DataVersion, MetadataValue, Output, asset
+from dagster import AssetIn, AssetKey, DataVersion, MetadataValue, Output, ResourceParam, asset
 from pandera.typing import DataFrame
 
+from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.category_rules import CategoryRules
+from codebench_pipeline.command_similarity import CommandSimilarity
 from codebench_pipeline.config_assets import (
     RegisteredConfig,
     mapped_input,
@@ -9,8 +11,15 @@ from codebench_pipeline.config_assets import (
 )
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, RULES_TYPE, TABLE_TYPES
+from codebench_pipeline.dataset_command_selection import select_commands
 from codebench_pipeline.dataset_extract import filter_candidates
-from codebench_pipeline.finalization_table_asset import FILTERING_INPUT, FINALIZATION_TABLE_IO, FilteringInput
+from codebench_pipeline.finalization_table_asset import (
+    COMMAND_SELECTION_INPUT,
+    FILTERING_INPUT,
+    FINALIZATION_TABLE_IO,
+    CommandSelectionInput,
+    FilteringInput,
+)
 from codebench_pipeline.finalization_table_io import retain_failed_finalization
 from codebench_pipeline.stage_configuration import FilterConfig
 from codebench_pipeline.storage import IntegrityError, fingerprint
@@ -71,3 +80,36 @@ def filtered_commands(
     else:
         table = FilteredCommandsTable.validate(command_candidates.cached)
     return Output(table, data_version=DataVersion(command_candidates.signature))
+
+
+@asset(
+    key_prefix=["datasets"],
+    group_name="dataset_building",
+    partitions_def=DATASET_PARTITIONS,
+    io_manager_key=FINALIZATION_TABLE_IO,
+    dagster_type=TABLE_TYPES[FilteredCommandsTable],
+    hooks={retain_failed_finalization},
+    ins={
+        "commands": AssetIn(
+            key=AssetKey(["datasets", "filtered_commands"]),
+            dagster_type=COMMAND_SELECTION_INPUT,
+            input_manager_key=FINALIZATION_TABLE_IO,
+        ),
+        "mapped_config": mapped_input("deduplicated_commands", CommandSimilarity, input_manager_key=FINALIZATION_TABLE_IO),
+    },
+)
+def deduplicated_commands(
+    commands: CommandSelectionInput,
+    mapped_config: CommandSimilarity,
+    bashguard_analyzer: ResourceParam[BashGuardAnalyzer],
+) -> Output[DataFrame[FilteredCommandsTable]]:
+    if commands.signature is None or commands.analyzer_digest is None:
+        raise IntegrityError("Command selection input hooks did not prepare the table")
+    table = (
+        select_commands(
+            commands.commands, mapped_config, bashguard_analyzer.command_analyses, commands.analyzer_digest,
+        )
+        if commands.cached is None
+        else FilteredCommandsTable.validate(commands.cached)
+    )
+    return Output(table, data_version=DataVersion(commands.signature))

@@ -18,6 +18,7 @@ from codebench_pipeline.collection_stage_settings import (
     CollectionOperationSettings,
     KeenableCandidateSettings,
 )
+from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
 from codebench_pipeline.config_directory import ConfigDirectorySnapshot
 from codebench_pipeline.dataset_branches import COLLECTION_BRANCHES, Branch
 from codebench_pipeline.dataset_config import (
@@ -181,6 +182,9 @@ class DeclaredScopes(ConfigArtifact):
     discovery: DiscoveryInference | None = Field(default=None, exclude_if=lambda value: value is None)
     merged_command_candidates: DeclaredMergeConfig
     filtered_commands: FilterSettings
+    deduplicated_commands: CommandSimilarity = Field(
+        default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
+    )
     labeling_attempts: GuardedLabelingSettings
     deduplicated_annotations: DeduplicationConfig = Field(
         default=DeduplicationConfig(deduplication=DeduplicationPolicy()),
@@ -273,6 +277,7 @@ class DeclaredGlobalConfig(ConfigArtifact):
                     merged_command_candidates=spec.declared_collection.merge_config
                 ),
                 filtered_commands=FilterSettings(filtered_commands=spec.filtering),
+                deduplicated_commands=spec.command_similarity,
                 labeling_attempts=labeling,
                 deduplicated_annotations=DeduplicationConfig(deduplication=spec.deduplication),
                 human_review_queue=ReviewQueueSettings(human_review_queue=spec.publication),
@@ -322,6 +327,7 @@ def stage_configs(settings: DatasetBuildSpec | DeclaredGlobalConfig) -> dict[str
         },
         "merged_command_candidates": scopes.merged_command_candidates.merged_command_candidates,
         "filtered_commands": registered.filter_config(),
+        "deduplicated_commands": scopes.deduplicated_commands,
         "labeling_attempts": registered.labeling_config(),
         "proposed_annotations": registered.proposal_config(),
         "labeling_failures": TypedConfig(),
