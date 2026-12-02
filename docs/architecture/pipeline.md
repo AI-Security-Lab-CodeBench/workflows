@@ -171,7 +171,13 @@ readable verified requirement, no readability defect and no confirmed missed
 condition with additional support. Zero submissions fail even when the judge
 finds nothing else. The score is the fraction of passing batches. The tuner
 receives development results and proposes the next intervention; its prediction
-is not a measured improvement. Exit codes: `0` all batches passed, `1`
+is not a measured improvement. For readability, the statement must explain
+the operation, its decision-relevant context and the decision. A token-list
+restatement fails even with a verified receipt. A positional claim must also
+be enforced by the query: finding an invocation and a subshell somewhere in
+one script does not place that invocation inside the subshell. Witnesses
+illustrate the condition; the judge does not infer coverage of untested forms.
+Exit codes: `0` all batches passed, `1`
 measured quality failure, `2` incomplete evaluation. For paired trials, add
 `--incumbent /private/path/to/report.json` to compare pinned inputs and rubric.
 
