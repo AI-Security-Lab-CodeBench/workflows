@@ -157,6 +157,10 @@ def scoped_code_versions(stage: str, source: ImplementationSource, branch: Branc
         for module in ("finalization_table_asset", "finalization_table_io"):
             filename = f"codebench_pipeline/{module}.py"
             versions[filename] = source.digest(filename)
+    if stage == "deduplicated_commands":
+        for module in ("bashguard_audit", "finalization_table_io"):
+            filename = f"codebench_pipeline/{module}.py"
+            versions[filename] = source.digest(filename)
     return versions
 
 

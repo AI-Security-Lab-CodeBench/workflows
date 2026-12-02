@@ -122,7 +122,8 @@ the same masking and selection for discovery seeds within each reviewed
 decision stratum; full-corpus verification still uses the entire train split.
 
 Comparison masks only the filename and comment spans supported by the rules
-masker. For understood simple calls to the same executable, normalized native
+masker. Repeated static filenames share a placeholder even across different
+shell quoting or escaping. For understood simple calls to the same executable, normalized native
 word edit distance is measured after masking; opaque and compound forms require
 an exact masked match. A form can join a group only if it is within
 `maximum_distance` of every member (default `0.34`). The farthest pair is
@@ -131,6 +132,7 @@ Identical forms consume one slot. Source trust and original ID break ties.
 `max_commands_per_similarity_group` defaults to three. The selected asset
 contains original commands, values, contexts and provenance. The receipt binds
 group membership, selected IDs, and parser exclusions to the filter input.
+Distance measures syntax and can treat spelling aliases as distinct forms.
 An omitted row never inherits a representative's label.
 
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.

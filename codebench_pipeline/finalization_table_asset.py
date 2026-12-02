@@ -22,7 +22,7 @@ from codebench_pipeline.dataframe_schemas import (
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
 from codebench_pipeline.dataset_branches import Branch
-from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, AnalyzeCommands
 from codebench_pipeline.dataset_config import DeduplicationPolicy
 from codebench_pipeline.stage_configuration import (
     CategoryEligibilityConfig,
@@ -110,6 +110,7 @@ class CommandSelectionInput:
     signature: str | None = None
     cached: pd.DataFrame | None = None
     analyzer_digest: str | None = None
+    analyze: AnalyzeCommands | None = None
 
 
 COMMAND_SELECTION_INPUT: Final = PythonObjectDagsterType(

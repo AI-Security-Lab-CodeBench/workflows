@@ -15,14 +15,16 @@ from codebench_pipeline.artifact_views import ArtifactKey, ArtifactQuery, Artifa
 from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.collection_config import SourceDeclaration
 from codebench_pipeline.data_views import DatasetDataService
-from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable
+from codebench_pipeline.dataframe_schemas import CommandCandidatesTable, FilteredCommandsTable, LabelingAttemptsTable
 from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, command_similarity_groups
 from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, select_commands
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
+from codebench_pipeline.grounding_sources import REPOSITORY_CANDIDATES
 from codebench_pipeline.input_provenance import current_materialization
 from codebench_pipeline.openai_transport import HTTPResponse
-from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, project_row
+from codebench_pipeline.repository_receipts import RECEIPT_ATTR, RepositoryReceipt
+from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, comparison_command, project_row
 from codebench_pipeline.rules_contracts import Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow, CorpusSource
 from codebench_pipeline.rules_similarity import capture_batches
@@ -30,6 +32,34 @@ from codebench_pipeline.runtime_instance import dataset_instance
 
 
 class CommandSelectionTests(TestCase):
+    def test_native_masking_preserves_aliases_and_shell_word_boundaries(self) -> None:
+        analyzer = BashGuardAnalyzer.from_environment()
+        commands = (
+            r"cat 'work notes.txt' work\ notes.txt",
+            r"cat 'other notes.txt' work\ notes.txt",
+            "cat ledger.txt",
+            "cat ledger.txt # __codebench_file_",
+            "cat '/a\u0085/b'",
+            "cat /a /b",
+            *(f"base64 -w {width} ledger.txt" for width in (20, 40, 60, 80, 100)),
+        )
+        forms = []
+        with analyzer.pinned_command_analysis(analyzer.command_analysis_digest()) as pinned:
+            for index, (command, analysis) in enumerate(zip(commands, pinned.command_analyses(commands), strict=True)):
+                assert isinstance(analysis, NativeAnalysis)
+                forms.append(comparison_command(f"{index:02}", command, analysis))
+        assert forms[0].masked_words == ("cat", "'__codebench_file_1__'", "__codebench_file_1__")
+        assert forms[1].masked_words == ("cat", "'__codebench_file_1__'", "__codebench_file_2__")
+        assert forms[2].masked_words == forms[3].masked_words
+        assert len(forms[4].masked_words) == 2 and len(forms[5].masked_words) == 3
+        exact = DEFAULT_COMMAND_SIMILARITY.model_copy(update={"maximum_distance": 0.0})
+        assert [group.member_ids for group in command_similarity_groups(forms[:6], exact)] == [
+            ("00",), ("01",), ("02", "03"), ("04",), ("05",),
+        ]
+        (codec,) = command_similarity_groups(forms[6:])
+        assert codec.member_ids == ("06", "07", "08", "09", "10")
+        assert codec.selected_ids == ("06", "07", "08")
+
     def test_only_selected_originals_reach_labeling(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True)
@@ -55,7 +85,8 @@ class CommandSelectionTests(TestCase):
         )
         cheat.file("cat", sheet.encode())
         kube, compose, tldr = fixture.repositories
-        tldr.file("pages/common/cat.md", b"# cat\n\n- Display an example:\n\n`cat 'docs file.txt'`\n")
+        documented = "# cat\n\n- Display an example:\n\n`cat 'docs file.txt'`\n"
+        tldr.file("pages/common/cat.md", documented.encode())
         fixture.repositories = (kube, compose, tldr, cheat)
         collection = fixture.spec.declared_collection
         assert collection is not None
@@ -101,6 +132,7 @@ class CommandSelectionTests(TestCase):
         selected = FilteredCommandsTable.validate(view("deduplicated_commands"))
         attempts = LabelingAttemptsTable.validate(view("labeling_attempts"))
         assert set(attempts["candidate_id"]) == set(selected["candidate_id"]) == set(requests)
+        assert "cat [OPTION] [FILE]" not in set(filtered["command"])
         assert "Outputs the file without changing it." not in set(filtered["command"])
         assert "cat displays the contents of files." not in set(filtered["command"])
         assert "-n     number lines" not in set(filtered["command"])
@@ -109,6 +141,9 @@ class CommandSelectionTests(TestCase):
         assert len(cats) == 3
         assert "cat 'docs file.txt'" in set(cats["command"])
         assert not cats["command"].str.contains("__codebench_file_").any()
+        extracted = CommandCandidatesTable.validate(view("dataset/command_candidates"))
+        receipt = RepositoryReceipt.model_validate_json(extracted.attrs[RECEIPT_ATTR])
+        sources = REPOSITORY_CANDIDATES.validate_python(receipt.observations["candidates"])
         for candidate in cats.itertuples(index=False):
             request = requests[candidate.candidate_id]
             assert request["command"] == candidate.command
@@ -119,13 +154,26 @@ class CommandSelectionTests(TestCase):
             if candidate.source_id.startswith("dataset:"):
                 left, right = map(int, candidate.source_position.partition("characters ")[2].split(":"))
                 assert sheet[left:right] == candidate.command
-            assert "Café metadata" not in candidate.context
+                body_start = sheet.index("cat [OPTION]")
+                assert request["context"] == sheet[max(body_start, left - 100):right + 100]
+                source = next(item for item in sources.values() if
+                              (item.source_position, item.source_url) == (candidate.source_position, candidate.source_url))
+                span = source.source_span
+                raw = sheet.encode()
+                assert span.byte_start == raw.index(candidate.command.encode())
+                assert raw[span.byte_start:span.byte_end] == candidate.command.encode()
+            else:
+                assert request["context"] == documented
+                assert request["source_position"] == "document; characters 31:50"
 
         evidence = values.validate_python(selected.attrs[COMMAND_SELECTION_EVIDENCE])
         groups = TypeAdapter(list[dict[str, list[str]]]).validate_python(evidence["groups"])
         cat_ids = set(filtered.loc[filtered["util"] == "cat", "candidate_id"])
         group = next(group for group in groups if set(group["member_ids"]) == cat_ids)
-        assert len(cat_ids) == 6
+        assert set(filtered.loc[filtered["candidate_id"].isin(cat_ids), "command"]) == {
+            "cat 'alpha name.txt'", "cat 'beta name.txt'", "cat -n 'work notes.txt'",
+            "cat -b 'other notes.txt'", "cat --number 'another name.txt'", "cat 'docs file.txt'",
+        }
         # All six pairwise distances among the four masked forms are 1/3.
         # The three distinct originals with the best rank win the ties.
         originals = filtered.loc[filtered["candidate_id"].isin(cat_ids)]
@@ -133,6 +181,7 @@ class CommandSelectionTests(TestCase):
         forms = ranked["command"].str.partition("'")[0]
         expected = tuple(ranked.loc[~forms.duplicated(), "candidate_id"][:3])
         assert tuple(group["selected_ids"]) == expected
+        assert set(expected) == set(cats["candidate_id"])
 
         # Rules captures have no source weights. Equal weight should make
         # both entry points choose the same original IDs from these examples.
@@ -173,7 +222,7 @@ class CommandSelectionTests(TestCase):
         calls = fixture.inference.call_count
         changed_settings = DEFAULT_COMMAND_SIMILARITY.model_copy(update={"max_commands_per_similarity_group": 1})
         changed_merge = collection.merge_config.model_copy(update={"repository_origin_weights": {
-            **collection.merge_config.repository_origin_weights, cheat.origin.origin_id: 0.95,
+            **collection.merge_config.repository_origin_weights, cheat.origin.origin_id: 0.55,
         }})
         for update, error in (
             ({"command_similarity": changed_settings}, "Materialize current deduplicated_commands"),
@@ -192,7 +241,8 @@ class CommandSelectionTests(TestCase):
         refresh_registered_configuration(spec.dataset_id, home)
         before = current_materialization(instance, selection, spec.dataset_id)
         assert before is not None
-        with patch.object(BashGuardAnalyzer, "command_analysis_digest", return_value="b" * 64):
+        digest = "b" * 64
+        with patch.object(BashGuardAnalyzer, "command_analysis_digest", return_value=digest):
             failure = job.execute_in_process(
                 instance=instance, partition_key=spec.dataset_id, asset_selection=[labeling], raise_on_error=False,
             )
@@ -204,6 +254,10 @@ class CommandSelectionTests(TestCase):
                 instance=instance, partition_key=spec.dataset_id, asset_selection=[selection],
             )
             assert rerun.success
+            (materialization,) = rerun.asset_materializations_for_node(selection.to_python_identifier())
+            assert materialization.metadata["cache_hit"].value is False
+            rewritten = FilteredCommandsTable.validate(view("deduplicated_commands"))
+            assert rewritten.attrs[COMMAND_SELECTION_EVIDENCE]["analyzer_sha256"] == digest
         after = current_materialization(instance, selection, spec.dataset_id)
         assert after is not None
         assert extract_data_version_from_entry(before.event_log_entry) != extract_data_version_from_entry(

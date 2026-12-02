@@ -2,7 +2,9 @@
 
 import json
 import uuid
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from shutil import rmtree
 from tempfile import TemporaryDirectory
@@ -29,7 +31,7 @@ from dagster import (
 from dagster._core.events import AssetObservationData
 from pydantic import JsonValue
 
-from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
+from codebench_pipeline.bashguard_audit import BashGuardAnalyzer, CommandAnalysis
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.collection_config import CollectionMergeConfig, DeclaredSourceStageConfig
 from codebench_pipeline.collection_stage_settings import collection_operation
@@ -211,10 +213,10 @@ class FinalizationTableIO(IOManager):
             if not isinstance(value, pd.DataFrame):
                 raise IntegrityError("Finalization annotations input must be a table")
             if step.stage == "labeling_attempts":
-                self._require_current_command_selection(context, snapshot, value)
+                self._require_current_command_selection(context, step, snapshot, value)
                 result = step.loaded = LabelingInput(FilteredCommandsTable.validate(value))
             elif step.stage == "deduplicated_commands":
-                self._require_current_filter(context, snapshot)
+                self._require_current_filter(context, step, snapshot)
                 result = step.loaded = CommandSelectionInput(FilteredCommandsTable.validate(value))
             elif step.stage == "filtered_commands":
                 registered = self.tables.run_configuration(run.run_id, step.partition)
@@ -228,7 +230,7 @@ class FinalizationTableIO(IOManager):
         return result
 
     def _require_processing_input(
-        self, context: InputContext, key: AssetKey, snapshot: AssetSnapshot,
+        self, context: InputContext, step: _FinalizationStep, key: AssetKey, snapshot: AssetSnapshot,
         config: ConfigArtifact, input_name: str, parent_stage: str,
     ) -> AssetSnapshot:
         partition = context.asset_partition_key
@@ -250,6 +252,9 @@ class FinalizationTableIO(IOManager):
             )
         ):
             raise HumanReviewError("stale", f"Materialize current {key.path[-1]} before using its commands")
+        step.upstreams.append(UpstreamTableReference(
+            asset_key=tuple(parent_key.path), partition=partition, reference=reference,
+        ))
         return parent
 
     def _require_current_merge(
@@ -270,22 +275,25 @@ class FinalizationTableIO(IOManager):
         ):
             raise HumanReviewError("stale", "Merge settings changed; materialize merged candidates first")
 
-    def _require_current_filter(self, context: InputContext, filtered: AssetSnapshot) -> None:
+    def _require_current_filter(
+        self, context: InputContext, step: _FinalizationStep, filtered: AssetSnapshot,
+    ) -> None:
         registered = self.tables.run_configuration(context.step_context.run_id, context.asset_partition_key)
         merged = self._require_processing_input(
-            context, AssetKey(["datasets", "filtered_commands"]), filtered,
+            context, step, AssetKey(["datasets", "filtered_commands"]), filtered,
             registered.filter_config(), "command_candidates", "merged_command_candidates",
         )
         self._require_current_merge(context, merged, registered)
 
     def _require_current_command_selection(
-        self, context: InputContext, selected: AssetSnapshot, frame: pd.DataFrame,
+        self, context: InputContext, step: _FinalizationStep, selected: AssetSnapshot, frame: pd.DataFrame,
     ) -> None:
         registered = self.tables.run_configuration(context.step_context.run_id, context.asset_partition_key)
         filtered = self._require_processing_input(
-            context, context.asset_key, selected, registered.scopes.deduplicated_commands, "commands", "filtered_commands",
+            context, step, context.asset_key, selected,
+            registered.scopes.deduplicated_commands, "commands", "filtered_commands",
         )
-        self._require_current_filter(context, filtered)
+        self._require_current_filter(context, step, filtered)
         if self._selection_parser_digest(frame) != self.analyzer.command_analysis_digest():
             raise HumanReviewError("stale", "The command parser changed; materialize deduplicated_commands again")
 
@@ -293,6 +301,10 @@ class FinalizationTableIO(IOManager):
     def _selection_parser_digest(frame: pd.DataFrame) -> object:
         evidence = frame.attrs.get(COMMAND_SELECTION_EVIDENCE)
         return cast(dict[str, object], evidence).get("analyzer_sha256") if isinstance(evidence, dict) else None
+
+    def _analyze_commands(self, digest: str, commands: Iterable[str]) -> Iterator[CommandAnalysis]:
+        with self.analyzer.pinned_command_analysis(digest) as analyzer:
+            yield from analyzer.command_analyses(commands)
 
     def _load_collection(
         self, context: InputContext, step: _FinalizationStep
@@ -394,6 +406,7 @@ class FinalizationTableIO(IOManager):
                 config = mapped
                 inputs = {"commands": loaded.commands}
                 loaded.analyzer_digest = self.analyzer.command_analysis_digest()
+                loaded.analyze = partial(self._analyze_commands, loaded.analyzer_digest)
             case FilteringInput():
                 if not isinstance(mapped, FilterConfig):
                     return

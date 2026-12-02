@@ -20,7 +20,7 @@ counts the number of candidates containing each flag.
 **Input:** The previously materialized merged candidate table for this partition.
 **Output:** A `BashGuardAuditTable` with one row per candidate and aggregate metrics.
 Unparseable or oversized text remains in the table with its parser outcome and no
-flags. An unavailable analyzer or invalid analyzer response fails only this audit.
+flags. An unavailable analyzer or invalid analyzer response fails the audit.
 The parser never executes Bash or decodes payloads. Flags do not assign labels or
 change eligibility, review or publication.
 """,
