@@ -79,13 +79,24 @@ class Admission:
     ) -> None:
         self.app = app
         self.telemetry = telemetry
+        self.qwen = QwenGuard(state_dir / "qwen-inflight")
         self.pools = {
-            QWEN_MODEL: Pool(qwen_limit, maximum_waiting, telemetry.allows_admission),
+            QWEN_MODEL: Pool(qwen_limit, maximum_waiting, self.qwen_available),
             LUNA_MODEL: Pool(2, maximum_waiting),
         }
         self.queue_timeout = queue_timeout
-        self.qwen = QwenGuard(state_dir / "qwen-inflight")
         self.worker_auth = f'Bearer {os.environ["CODEBENCH_LITELLM_API_KEY"]}'.encode()
+
+    def qwen_available(self) -> bool:
+        return not self.qwen.fenced and self.telemetry.allows_admission()
+
+    def on_telemetry(self) -> None:
+        load = self.telemetry.load
+        self.qwen.observe(
+            load is not None and not load.running and self.telemetry.allows_admission()
+            and time.monotonic() - load.observed_at < 1.0,
+        )
+        self.pools[QWEN_MODEL].dispatch()
 
     async def wait_for_slot(self, pool: Pool, request: Request) -> bool:
         deadline = time.monotonic() + self.queue_timeout
@@ -107,7 +118,7 @@ class Admission:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
-            monitor = asyncio.create_task(self.telemetry.monitor(self.pools[QWEN_MODEL].dispatch))
+            monitor = asyncio.create_task(self.telemetry.monitor(self.on_telemetry))
             try:
                 await self.app(scope, receive, send)
             finally:
@@ -160,23 +171,34 @@ class Admission:
             return
         pool = self.pools[model]
         guard = self.qwen if model == QWEN_MODEL else None
-        if guard is not None and guard.fenced:
+        if guard is not None and guard.fenced and not guard.draining:
             await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
             return
+        # A nonstreaming Bad Gateway is safe to withhold from the client until
+        # the failed dispatch has drained. Replay at most once.
+        for attempt in range(2 if guard is not None else 1):
+            retry = guard is not None and attempt == 0
+            if not await self.dispatch(scope, request, body, pool, guard, public_send, retry):
+                return
+
+    async def dispatch(
+        self, scope: Scope, request: Request, body: bytearray, pool: Pool,
+        guard: QwenGuard | None, send: Send, retry: bool,
+    ) -> bool:
         try:
             if not await self.wait_for_slot(pool, request):
-                return
+                return False
         except OverflowError:
-            await error(503, "Inference wait queue is full")(scope, receive, public_send)
-            return
+            await error(503, "Inference wait queue is full")(scope, request.receive, send)
+            return False
         except TimeoutError:
-            await error(504, "Inference wait deadline exceeded")(scope, receive, public_send)
-            return
+            await error(504, "Inference wait deadline exceeded")(scope, request.receive, send)
+            return False
 
         try:
             if guard is not None and not guard.begin():
-                await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
-                return
+                await error(503, "Qwen capacity needs reconciliation")(scope, request.receive, send)
+                return False
             # Keep LiteLLM independent of the client's socket once admitted.
             # A disconnected client must not cancel an in-flight generation.
             incoming = iter(({"type": "http.request", "body": bytes(body), "more_body": False},))
@@ -191,20 +213,24 @@ class Admission:
 
             status = 0
             terminal = False
+            retrying = False
 
             async def track(message: Message) -> None:
-                nonlocal status, terminal
+                nonlocal status, terminal, retrying
                 if message["type"] == "http.response.start":
                     status = message["status"]
+                    retrying = retry and status == 502
                 if message["type"] == "http.response.body" and not message.get("more_body", False):
                     terminal = 200 <= status < 500 and status != 408
-                await public_send(message)
+                if not retrying:
+                    await send(message)
 
             try:
                 await self.app(scope, replay, track)
             finally:
                 if guard is not None:
                     guard.finish(terminal)
+            return retrying
         finally:
             pool.release()
 

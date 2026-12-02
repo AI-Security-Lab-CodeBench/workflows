@@ -1,6 +1,7 @@
 """Keep the pipeline key scoped to the two configured inference routes."""
 
 import hmac
+import logging
 import os
 from typing import cast
 
@@ -65,6 +66,12 @@ class PrivateUpstream(CustomLogger):
             return HTTPException(status, message)
         if status in {401, 403} and isinstance(original_exception, HTTPException):
             return HTTPException(status, "Inference request is not authorized")
+        # Never log the exception message or traceback: both can contain
+        # upstream URLs, response content or private prompt data.
+        logging.getLogger("uvicorn.error").warning(
+            "Inference upstream failed: exception=%s status=%s",
+            type(original_exception).__name__, status if type(status) is int else "unknown",
+        )
         return HTTPException(502, "Inference upstream is unavailable")
 
 

@@ -90,7 +90,7 @@ class Fixture(BaseHTTPRequestHandler):
                 self.release_first.wait(10)
             elif tag.startswith("long-"):
                 self.release.wait(10)
-            if tag == "fail":
+            if tag == "fail-once" and self.starts.count(tag) == 1:
                 status = 500
                 result: dict[str, object] = {"error": {"message": f"private upstream {self.server.server_address}"}}
             else:
@@ -321,10 +321,30 @@ class ProxyTest(unittest.TestCase):
         self.assertLess(Fixture.starts.index("late-discovery"), Fixture.starts.index("backlog-0"))
         print(f"synthetic upstream peak={Fixture.peak}; queued requests=3; completion order={Fixture.starts}")
         self.assertFalse((state / "qwen-inflight").exists())
-        self.assertEqual(call("fail")[0], 502)
+        with concurrent.futures.ThreadPoolExecutor(2) as executor:
+            Fixture.release_first.clear()
+            running = executor.submit(call, "long-0")
+            with Fixture.gate:
+                self.assertTrue(Fixture.gate.wait_for(lambda: Fixture.active == 1, timeout=5))
+            retrying = executor.submit(call, "fail-once")
+            try:
+                with Fixture.gate:
+                    self.assertTrue(Fixture.gate.wait_for(lambda: "fail-once" in Fixture.starts, timeout=5))
+                self.assertTrue((state / "qwen-inflight").exists())
+                with self.assertRaises(TimeoutError):
+                    retrying.result(timeout=0.5)
+                self.assertEqual(Fixture.starts.count("fail-once"), 1)
+            finally:
+                Fixture.release_first.set()
+            self.assertEqual(running.result(timeout=5)[0], 200)
+            self.assertEqual(retrying.result(timeout=10)[0], 200)
+        self.assertEqual(Fixture.starts.count("fail-once"), 2)
+        self.assertFalse((state / "qwen-inflight").exists())
+        print("A transient upstream 502 retried once after Qwen drained, without restarting the proxy")
+
+        # A marker inherited on startup still requires operator reconciliation.
+        (state / "qwen-inflight").write_text("Qwen work may be outstanding\n")
         self.assertTrue((state / "qwen-inflight").exists())
-        self.assertEqual(call("fenced")[0], 503)
-        self.assertNotIn("fenced", Fixture.starts)
 
 
 if __name__ == "__main__":

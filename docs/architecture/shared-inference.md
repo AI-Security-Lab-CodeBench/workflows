@@ -87,9 +87,15 @@ and `/opt/codebench-litellm/test_proxy.py`.
 
 The proxy writes `qwen-inflight` on its persistent volume before dispatching
 Qwen work and removes it once all admitted calls have confirmed terminal
-responses. If a timeout, upstream transport error, or process loss leaves
-that marker, the Qwen pool stays fenced across replacement. To recover,
-confirm from the Qwen server that the previous proxy
-can no longer submit and the scheduler has drained, remove the marker from
-the gateway volume, then restart the proxy. The health readiness endpoint
-reports `503` while Qwen is fenced.
+responses. After an uncertain response, the same proxy stops dispatching
+Qwen requests and waits for its admitted calls to exit. It clears the fence
+only after five seconds of fresh, idle scheduler telemetry. Missing, stale,
+busy, or pressured telemetry restarts that interval. Pending work stays in
+the bounded admission queue. A nonstreaming Qwen request that returned
+`502` goes back through admission for one retry; a second failure is returned
+to the caller. The proxy logs only the upstream exception class and status.
+
+An inherited marker keeps Qwen fenced across process replacement. To recover
+that case, confirm from the Qwen server that the previous proxy can no longer
+submit and the scheduler has drained, remove the marker from the gateway
+volume, then restart the proxy. Readiness reports `503` while Qwen is fenced.
