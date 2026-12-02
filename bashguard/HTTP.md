@@ -93,6 +93,21 @@ checking the next option. Output-to-file and informational modes remain outside
 that proof. Public argument observations include the exact `-s` and `-qO-`
 spellings; their meaning still depends on which invocation owns the argument.
 
+Logical tree v3 exposes a supported literal `ssh` TCP forwarding request on
+the owning argument word. `has(a.ForwardOption)` guards `a.ForwardOption`
+(`-L` or `-R`), `a.BindScope` (`default`, `wildcard`, `loopback`, or `address`),
+and integer `a.ListenPort` and `a.TargetPort`. A joined option carries the same
+fields as its detached operand. Inspect all four on the **same** word.
+Neither host spelling is exposed by these fields. They describe the written
+request, not effective configuration, service identity, or authorization.
+
+The projection accepts ordinary literal calls, numeric TCP ports and
+`[bind_address:]port:host:hostport`. Supported no-argument options are
+`-4 -6 -C -M -N -n -q -T -v`; `-i -o -p -S -l` consume their own arguments.
+A destination is required; trailing `-N` is supported. Remote commands,
+dynamic words, unsupported options and socket forwarding leave these fields
+absent. An omitted bind address is `default`; it does not prove a loopback bind.
+
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`
 belong to the statement that owns them and retain their order.
