@@ -70,7 +70,7 @@ class SnippetCollectionReceipt(Record):
     candidates: dict[Digest, SnippetCandidateReceipt]
     snippets: dict[Digest, str]
     searches: tuple[_SearchReceipt, ...]
-    stop: Literal["budget", "seeds_exhausted", "finalized"] | None = Field(
+    stop: Literal["budget", "seeds_exhausted", "finalized", "disabled"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     finalize: DiscoveryChoice | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -361,9 +361,21 @@ async def _collect(
 
 
 def provider_snippet_candidates(
-    settings: KeenableSnippetSettings, access: DiscoveryRun
+    settings: KeenableSnippetSettings, access: DiscoveryRun | None = None
 ) -> DataFrame[CommandCandidatesTable]:
     """Build canonical candidates from indexed Keenable excerpts with offline-verifiable evidence."""
+    if not settings.enabled:
+        frame = validated_frame([], CommandCandidatesTable)
+        frame.attrs[PROVIDER_RECEIPT] = SnippetCollectionReceipt(
+            settings_sha256=digest(settings.model_dump_json().encode()),
+            candidates={},
+            snippets={},
+            searches=(),
+            stop="disabled",
+        ).model_dump_json()
+        return frame
+    if access is None:
+        raise KeenableError("discovery_access_required")
     try:
         return run(_collect, settings, access)
     except ExceptionGroup as errors:
