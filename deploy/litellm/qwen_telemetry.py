@@ -27,6 +27,7 @@ class Load:
     waiting: int
     kv: float
     expires: float
+    observed_at: float
 
 
 def parse_load(text: str, started: float, cache_age: int) -> Load:
@@ -65,6 +66,7 @@ def parse_load(text: str, started: float, cache_age: int) -> Load:
         waiting=sum(int(g[_WAITING]) for g in values.values()),
         kv=max(g[_KV] for g in values.values()),
         expires=started + _MAX_AGE - oldest_age,
+        observed_at=started - oldest_age,
     )
 
 
