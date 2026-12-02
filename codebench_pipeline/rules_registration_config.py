@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
+from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_contracts import Category
@@ -69,6 +70,7 @@ class RulesPolicy(ConfigArtifact):
     prompt_guide: GuidePin
     categories: tuple[Category, ...] = Field(min_length=1)
     sample: SampleSelection = DEFAULT_SAMPLE
+    pattern_documentation: LiveGroundingConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     pattern_batching: PatternBatching = Field(default=DEFAULT_PATTERN_BATCHING,
                                                exclude_if=lambda value: value == DEFAULT_PATTERN_BATCHING)
     pattern_temperature: float = Field(default=0.0, ge=0, le=2, allow_inf_nan=False,

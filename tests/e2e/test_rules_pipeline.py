@@ -28,6 +28,8 @@ from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
 from codebench_pipeline.dataset_cli import configure_rules
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.definitions import build_definitions
+from codebench_pipeline.keenable_provider import admit_tool_dispatch
+from codebench_pipeline.live_grounding import LiveHit, QueryInput, _Page
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.openai_transport import HTTPResponse
 from codebench_pipeline.rules_agents import RuleAgent
@@ -194,10 +196,25 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
 
     if "submitted_count" in case:
         return finish(bool(case["submitted_count"]))
-    assert set(case) == {"category", "train_rows", "rows"}
+    assert set(case) - {"manual_calls"} == {"category", "train_rows", "rows"}
     assert "BashGuard" not in messages[0]["content"]
     category = case["category"]
     prior = [json.loads(message["content"]) for message in messages[2:] if message["role"] == "tool"]
+    if "manual_calls" in case:
+        if not prior:
+            seed, calls = next((seed, calls) for seed, calls in case["manual_calls"].items() if calls)
+            return "ground_command", {"seed": int(seed), "call": calls[0]}
+        manual = prior[0]["evidence"]
+        assert manual["status"] == "manual_fetched" and "Synthetic manual" in manual["untrusted_manual_excerpt"]
+        if len(prior) == 1:
+            return "explain_command", {"page_id": manual["page_id"],
+                "flags": [{"flag": f, "meaning": "Synthetic display option; consumes no operand.",
+                           "quote": "the display option consumes no operand"}
+                          for f in manual["option_words"]],
+                "operation": "Requests a display operation.", "operands": "The input is a literal operand.",
+                "limits": "The example does not establish a runtime outcome."}
+        assert prior[1]["evidence"]["status"] == "explanation_recorded"
+        prior = prior[2:]
     if empty:
         if not prior:
             return "probe_seeds", {"justification": "S"} if category == "CAT-3" else {"hypotheses": []}
@@ -337,7 +354,7 @@ def _complete(request: dict, *, empty: bool) -> dict:
         arguments["verb_phrase"] = "requests the synthetic operation in the verified scope chosen by the test agent"
     assert offered.isdisjoint({"verify_lead", "verify_contrast"})
     assert tool in offered
-    if case.get("category") == "CAT-6" and turn == 5:
+    if case.get("category") == "CAT-6" and turn == 5 + (2 if "manual_calls" in case else 0):
         assert offered.isdisjoint({"grep_train", "lookup_train_row", "submit_requirement"})
     return {
         "id": f"completion-{turn}", "model": _MODEL,
@@ -498,6 +515,21 @@ def _assert_data_tabs(
 def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -> None:
     blobs: dict[str, bytes] = {}
     categories = ("CAT-3", "CAT-4", "CAT-6")
+    manual_url = "https://manual.test/reference"
+
+    async def retrieve(key, operation, _maximum, _observe):
+        assert key == "synthetic-manual-key"
+        await admit_tool_dispatch()
+        if isinstance(operation.request, QueryInput):
+            assert operation.request.query.startswith("site:manual.test ")
+            assert not any(word in operation.request.query for word in ("train:", "hello", "example.txt", "CAT-"))
+            return (LiveHit(url=manual_url, snippet="Search result only"),)
+        assert operation.request.url == manual_url
+        text = "Synthetic manual: the display option consumes no operand."
+        return _Page(url=manual_url, content=text), sha256(text.encode()).hexdigest(), len(text)
+
+    monkeypatch.setenv("PATTERN_TEST_MANUAL_KEY", "synthetic-manual-key")
+    monkeypatch.setattr("codebench_pipeline.live_grounding._retrieve", retrieve)
 
     def reply(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, stream=httpx2.ByteStream(blobs[request.url.path]))
@@ -545,6 +577,9 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             "categories": categories, "runtime": {"base_url": services.origin, "version": _RUNTIME},
             "prompt_guide": {"path": "guide.json", "sha256": sha256(_GUIDE.read_bytes()).hexdigest()},
             "sample": {"count": 3},
+            "pattern_documentation": None if empty else {
+                "allowed_domains": ["manual.test"], "keenable_api_key_env": "PATTERN_TEST_MANUAL_KEY",
+            },
             "pattern_temperature": 0.25 if not empty else 0.0,
         })
         payload = policy.model_dump_json().encode()
@@ -576,6 +611,11 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             capture_record = record(_PATTERNS, category)
             capture = config_io.materialized_scope(capture_record, PatternCapture)
             assert capture.train_digest == train.digest and capture.train_rows == len(_TRAIN)
+            if not empty and category in {"CAT-4", "CAT-6"}:
+                manual, = capture.manuals.values()
+                assert manual.explanation and manual.explanation.page_id == manual.retrieval.pages[0].identity
+                assert [r.tool for r in manual.retrieval.receipts] == ["query", "page_fetch"]
+                assert all(p.candidate_ids == (manual.row_id,) for p in manual.retrieval.pages)
             submissions: set[str] = set()
             for entry in instance.all_logs(capture_record.run_id):
                 if not entry.user_message.startswith(GRAPH_PREFIX):

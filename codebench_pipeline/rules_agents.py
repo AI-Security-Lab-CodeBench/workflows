@@ -249,6 +249,7 @@ class Conversation:
     acknowledgement: Callable[[tuple[str, ...]], ConfigArtifact] | None = None
     recovery: Callable[[tuple[str, ...]], TerminalRecovery] | None = None
     opening_tool: ToolName | None = None
+    required_tool: Callable[[], ToolName | None] | None = None
 
     def run(
         self, agent: RuleAgent, *, graph_name: GraphName, recover_only: bool = False, batch_number: int | None = None,
@@ -287,11 +288,13 @@ class Conversation:
             codes = tuple(dict.fromkeys(failure.diagnostic.code for failure in failures))
             recovery = self.recovery(codes) if turn == recovery_turn and self.recovery is not None else None
             terminal = self.terminal if recovery is None else recovery.tool.name
+            required = self.required_tool() if self.required_tool is not None else None
             offered = (
                 tuple(
                     tool for tool in self.tools
                     if (tool.through_turn is None or turn <= tool.through_turn)
                     and (turn != 1 or self.opening_tool is None or tool.name == self.opening_tool)
+                    and (required is None or tool.name == required)
                     and (tool.available is None or tool.available())
                 )
                 if not closing else (tools[self.terminal],)

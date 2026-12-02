@@ -25,6 +25,8 @@ from codebench_pipeline.config_assets import (
     mapping_type,
 )
 from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
+from codebench_pipeline.grounding_tools import GroundingCredentials
+from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.rules_agents import RuleAgent
 from codebench_pipeline.rules_artifacts import (
     RULES_EVAL_KEY,
@@ -36,6 +38,7 @@ from codebench_pipeline.rules_artifacts import (
     holdout_chart,
     record_rules_evidence,
 )
+from codebench_pipeline.rules_capture_grounding import CaptureGrounding
 from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Construction, construct_rules
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
@@ -120,7 +123,7 @@ def _full_train_input(*, category_partitioned: bool = False) -> AssetIn:
     tags={"stage": "patterns_capture"},
     partitions_def=CAPTURE_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
-    required_resource_keys={"rules_model_environment", RULES_CONFIG_IO},
+    required_resource_keys={"rules_model_environment", "labeling_runtime", RULES_CONFIG_IO},
     dagster_type=_PATTERNS_TYPE,
     ins={
         "settings": mapped_input("patterns_capture", RulesPatternSettings),
@@ -142,11 +145,17 @@ def patterns_capture(
     if settings.category != context.partition_key:
         raise IntegrityError("Pattern settings do not agree with their partition")
     environment: Callable[[str], str] = context.resources.rules_model_environment
+    grounding = None
+    if settings.documentation is not None:
+        runtime: LabelingRuntime = context.resources.labeling_runtime
+        grounding = CaptureGrounding(settings.documentation, GroundingCredentials.bind(
+            settings.documentation, runtime.credential, keenable_ledger=runtime.keenable_admission,
+        ))
     with graph_log(context.log.info, environment):
         result = capture_patterns(
             train, sample, settings.category, client,
             _agent(context, settings.agent, PATTERN_GUIDE_DIGEST, pattern_capture=True),
-            settings.agent.inference_digest, settings.batching,
+            settings.agent.inference_digest, settings.batching, grounding=grounding,
         )
     if any(run.status != "finished" for run in result.runs):
         digest = record_rules_evidence(context, result)
