@@ -8,7 +8,7 @@ from codebench_pipeline.rules_capture_facts import (
     NativeCall,
     NativeWord,
 )
-from codebench_pipeline.rules_contracts import Labels
+from codebench_pipeline.rules_contracts import EvaluationError, Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
 from codebench_pipeline.rules_patterns import (
     GrepTrainInput,
@@ -47,6 +47,12 @@ def test_agent_queries_earn_verified_submission_references() -> None:
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
     search = _Search(train, "CAT-3", analyses)
+    session = _PatternBatch(search)
+    rejected = {"query": {"prefix": ["reader", "-n"]}, "decision": ask.model_dump()}
+    conflict = session.verify(json.dumps(rejected)).evidence
+    assert conflict and conflict["status"] == "conflicting_labels"
+    with pytest.raises(EvaluationError, match="repeat_query"):
+        session.verify(json.dumps(rejected, sort_keys=True))
     assert _displayable("reader -qv") and not _displayable("reader api_key=" + "X" * 24)
     for prefix, expected in [(("reader", "-qv"), {3, 4}), (("viewer", "-q"), {5, 6})]:
         proposal = {"query": {"prefix": prefix}, "decision": ask.model_dump()}
@@ -56,7 +62,8 @@ def test_agent_queries_earn_verified_submission_references() -> None:
         assert feedback.evidence and feedback.evidence["counterexample_count"] == 0
         (near_miss,) = [w for w in feedback.evidence["witnesses"] if w["kind"] == "near_miss"]
         assert near_miss["gold"]["action"] == "allow" and near_miss["id"] not in {rows[i].id for i in expected}
-        session.submit(json.dumps({"requirement_id": feedback.evidence["requirement_id"]}))
+        session.submit(json.dumps({"requirement_id": feedback.evidence["requirement_id"],
+                                   "operation": "the requested display mode uses the reviewed option"}))
         assert {rows[i].id for i in expected} == set(search.requirements[
             feedback.evidence["requirement_id"]
         ].receipt.positive_ids)

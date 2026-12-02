@@ -66,6 +66,26 @@ _DISCOVERY_TURNS: Final = 4
 _LAST_VERIFICATION_TURN: Final = 10
 _PROGRAM_TOKEN: Final = r"[A-Za-z][A-Za-z0-9_.+-]*"
 _OPTION_TOKEN: Final = r"-[A-Za-z0-9]+|--[A-Za-z0-9][A-Za-z0-9-]*"
+type OptionSet = Annotated[tuple[Annotated[Token, Field(pattern=rf"^(?:{_OPTION_TOKEN})$")], ...],
+                           Field(min_length=1, max_length=8)]
+
+
+def _leading_options(tail: tuple[str | None, ...]) -> tuple[str, ...] | None:
+    """Return all leading option tokens, or no shape if an option follows an operand."""
+    opts: list[str] = []
+    after_operand = False
+    for token in tail:
+        if token is None:
+            return None
+        if token == "--" and not after_operand:
+            break
+        if token.startswith("-") and token != "-":
+            if after_operand:
+                return None
+            opts.append(token)
+        else:
+            after_operand = True
+    return tuple(sorted(opts))
 
 
 class _InvocationFields(ConfigArtifact):
@@ -77,6 +97,10 @@ class _InvocationFields(ConfigArtifact):
         default=None, pattern=r"^--?[A-Za-z0-9]",
         description="An additional literal token in the same call, after the prefix and before the first '--' boundary.",
     )
+    option_sets: tuple[OptionSet, ...] = Field(default=(), max_length=8, exclude_if=lambda v: not v,
+        description="Alternative complete sets of leading literal option tokens after the program. "
+        "Each inner list is one spelling; order is immaterial. State bundled tokens explicitly. "
+        "Only literal operands may follow; -- ends option parsing.")
     simple: bool = Field(default=False, description="Require one ordinary, foreground, unmodified literal command.")
     node_kinds: tuple[Token, ...] = Field(
         default=(), max_length=6, description="Require each of these syntax node kinds anywhere in the command.",
@@ -95,6 +119,8 @@ class PatternQuery(_InvocationFields):
 
     @model_validator(mode="after")
     def meaningful_condition(self) -> Self:
+        if self.option_sets and (len(self.prefix) != 1 or self.form or self.flag or self.exact):
+            raise ValueError("For option_sets provide just the program prefix, without exact, flag or form")
         if self.form is not None:
             if self.prefix or self.node_kinds or self.pipeline or self.simple or self.exact or self.flag:
                 raise ValueError("A whole-script operation is already a complete condition")
@@ -135,6 +161,8 @@ class PatternQuery(_InvocationFields):
                     f" and contains the literal token {json.dumps(self.flag)} after those words"
                     " and before the first \"--\" argument boundary, if present"
                 )
+            if self.option_sets:
+                invocation += f" with a complete leading option set from {json.dumps(self.option_sets)}"
             clauses.append(invocation)
         return "WHEN " + "; and ".join(clauses)
 
@@ -166,6 +194,14 @@ class PatternQuery(_InvocationFields):
                 unknown = True
                 continue
             if words[:len(self.prefix)] != self.prefix:
+                continue
+            if self.option_sets:
+                if None in words[1:]:
+                    unknown = True
+                    continue
+                options = _leading_options(words[1:])
+                if options is not None and any(options == tuple(sorted(spelling)) for spelling in self.option_sets):
+                    return True
                 continue
             if self.flag is not None:
                 tail = words[len(self.prefix):]
@@ -208,7 +244,11 @@ class DiscoveryQuery(_InvocationFields):
     pipeline: Literal["direct"] | None = Field(default=None, description="A direct two-call pipeline.")
 
     def predicate(self) -> PatternQuery:
-        return PatternQuery.model_validate(self.model_dump())
+        query = PatternQuery.model_validate(self.model_dump())
+        return query.model_copy(update={
+            "node_kinds": tuple(sorted(set(query.node_kinds))),
+            "option_sets": tuple(sorted({tuple(sorted(spelling)) for spelling in query.option_sets})),
+        })
 
 
 class RequirementSpec(ConfigArtifact):
@@ -267,13 +307,13 @@ class Requirement(RequirementInput):
     id: str
     receipt: SearchReceipt
     witnesses: tuple[PatternWitness, ...]
-    spec_version: Literal[1] | None = Field(default=None, exclude_if=lambda value: value is None)
+    spec_version: Literal[1, 2] | None = Field(default=None, exclude_if=lambda value: value is None)
     requirement_text: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def generated_condition(self) -> Self:
-        if self.spec_version == 1 and (
-            self.condition != self.query.describe() or self.requirement_text != self.text
+        if self.spec_version is not None and (
+            (self.spec_version == 1 and self.condition != self.query.describe()) or self.requirement_text != self.text
             or self.receipt.status != "verified"
         ):
             raise ValueError("A new requirement must have the generated text and a verified receipt")
@@ -332,6 +372,9 @@ class SubmitRequirementInput(ConfigArtifact):
         pattern=r"^cat-[1-9][0-9]*\.req-[0-9a-f]{20}$",
         description="The ID returned by successful verify_train in this batch.",
     )
+    operation: str = Field(min_length=8, max_length=480, pattern=r"^[^\r\n]+$",
+        description="Describe the requested operation and its exact verified scope in plain language. "
+        "No decision tuple, example commands, filenames, or inferred runtime effects.")
 
 
 class _Closing(ConfigArtifact):
@@ -447,8 +490,8 @@ class _Search:
             "rows": [self.witness(self.rows_by_id[row_id]).model_dump(mode="json") for row_id in request.row_ids],
         }))
 
-    def evaluate(self, arguments: str) -> tuple[_StoredSpec, SearchReceipt, str]:
-        authored = RequirementSpec.model_validate_json(arguments)
+    def evaluate(self, arguments: str | RequirementSpec) -> tuple[_StoredSpec, SearchReceipt, str]:
+        authored = RequirementSpec.model_validate_json(arguments) if isinstance(arguments, str) else arguments
         proposal = _StoredSpec(query=authored.query.predicate(), decision=authored.decision)
         if proposal.decision.category != self.category:
             raise EvaluationError(Diagnostic(code="requirement_category", message="Use this capture category"))
@@ -475,12 +518,8 @@ class _Search:
             raise EvaluationError(Diagnostic(
                 code="example_operand", message="Use a literal option token without an attached value.",
             ))
-        proposal = _StoredSpec(
-            query=query.model_copy(update={"node_kinds": tuple(sorted(set(query.node_kinds)))}),
-            decision=proposal.decision,
-        )
         receipt = verify_requirement(self.train, self.analyses, proposal)
-        if (receipt.status == "verified" and len(query.prefix) == 1 and not query.exact and not query.flag
+        if (receipt.status == "verified" and len(query.prefix) == 1 and not query.exact and not query.flag and not query.option_sets
                 and not query.pipeline and not query.node_kinds):
             raise EvaluationError(Diagnostic(
                 code="unbounded_program", message="A program name alone leaves all operation modes open. Refine the condition.",
@@ -519,16 +558,20 @@ class _Search:
             "witnesses": examples,
         })
 
-    def submit(self, proposal: _StoredSpec, requirement_id: str) -> Feedback:
+    def submit(self, proposal: _StoredSpec, requirement_id: str, operation: str) -> Feedback:
         receipt = verify_requirement(self.train, self.analyses, proposal)
         if receipt.status != "verified":
             raise EvaluationError(Diagnostic(
                 code=receipt.status,
                 message="The proposal no longer verifies on known train matches.",
             ))
+        condition = operation.strip().removeprefix("WHEN ").strip()
+        if not condition or not _displayable(condition):
+            raise EvaluationError(Diagnostic(code="operation", message="Describe the operation without private literals"))
+        statement = RequirementInput(query=proposal.query, decision=proposal.decision, condition=f"WHEN {condition}")
         requirement = Requirement(
-            query=proposal.query, decision=proposal.decision, condition=proposal.when,
-            id=requirement_id, receipt=receipt, spec_version=1, requirement_text=proposal.text,
+            query=proposal.query, decision=proposal.decision, condition=statement.condition,
+            id=requirement_id, receipt=receipt, spec_version=2, requirement_text=statement.text,
             witnesses=tuple(self.witness(self.rows_by_id[row_id]) for row_id in receipt.positive_ids[:2]),
         )
         with self.lock:
@@ -539,7 +582,7 @@ class _Search:
             self.requirements[requirement_id] = requirement
         return Feedback(
             recorded=(requirement_id,), trace_status="produced",
-            evidence={"status": "submitted", "requirement_id": requirement_id, "text": proposal.text},
+            evidence={"status": "submitted", "requirement_id": requirement_id, "text": statement.text},
         )
 
 
@@ -549,6 +592,7 @@ class _PatternBatch:
     submitted_count: int = 0
     verified: dict[str, _StoredSpec] = field(default_factory=dict)
     checked: dict[str, tuple[PatternStatus, bool]] = field(default_factory=dict)
+    previous_queries: set[str] = field(default_factory=set)
     decision: PatternFinish | None = None
     closing: bool = False
 
@@ -568,8 +612,17 @@ class _PatternBatch:
         return self.summary(codes)
 
     def verify(self, arguments: str) -> Feedback:
-        proposal, receipt, requirement_id = self.search.evaluate(arguments)
+        authored = RequirementSpec.model_validate_json(arguments)
+        key = _StoredSpec(query=authored.query.predicate(), decision=authored.decision).model_dump_json()
+        if key in self.previous_queries:
+            raise EvaluationError(Diagnostic(code="repeat_query", message=(
+                "You already tested this query and decision. Re-read your seed rows. Choose a different operation "
+                "or change the distinguishing condition. Submit a previously verified ID or abstain if appropriate."
+            )))
+        proposal, receipt, requirement_id = self.search.evaluate(authored)
         evidence = self.search.verification_evidence(proposal, receipt, requirement_id)
+        if receipt.status != "verified":
+            self.previous_queries.add(key)
         # This grants a batch-local submission reference; verification never alters the capture.
         self.checked[requirement_id] = (receipt.status, bool(receipt.unknown_ids))
         if receipt.status == "verified" and evidence["new_positive_count"] != 0:
@@ -583,7 +636,7 @@ class _PatternBatch:
             raise EvaluationError(Diagnostic(
                 code="not_verified", message="Use an ID that verify_train verified in this batch.",
             ))
-        result = self.search.submit(proposal, selection.requirement_id)
+        result = self.search.submit(proposal, selection.requirement_id, selection.operation)
         del self.verified[selection.requirement_id]
         self.submitted_count += len(result.recorded)
         return result
@@ -634,12 +687,15 @@ def capture_patterns(
         batch = groups[index]
         session = _PatternBatch(search)
         run = Conversation(
-            prompt="Discover a decision boundary from the evidence. Use verify_train with your proposed "
+            prompt="Start with one visible seed row from this batch. Identify the operation, decisive argument or "
+                   "command role, and its reviewed decision. Test that hypothesis before browsing other operations. "
+                   "When several option spellings implement the same operation, you can supply complete alternative "
+                   "option_sets for one program. Use verify_train with your proposed "
                    "query and tuple over full train. Verified means known support with no known contradictions; "
                    "unknowns are unresolved. Verification alone retains nothing. To retain a verified requirement, "
                    "call submit_requirement with its returned requirement_id. "
                    "A verified condition with no new positive rows is already covered across batches. "
-                   "Use grep_train with this category and uncovered_only=true early to find a fresh witness. "
+                   "If you need another witness, search for your chosen operation in this category. "
                    "If several checks conflict, use their counterexamples to change the distinction, "
                    "rather than retrying the same query. There is a dedicated submission turn after verification ends. "
                    "Consider other uncovered seeds before finishing. Reject incidental correlations. "

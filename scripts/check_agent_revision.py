@@ -126,7 +126,7 @@ def join_batches(data: dict[str, Any], trace: dict[str, Any]) -> list[dict[str, 
         retained = [requirements[rid] for rid in ids]
         for req in retained:
             receipt = req["receipt"]
-            if (not req.get("requirement_text") or req.get("spec_version") != 1
+            if (not req.get("requirement_text") or req.get("spec_version") not in (1, 2)
                     or not receipt["positive_ids"] or receipt["counterexample_ids"]
                     or receipt["train_digest"] != capture["train_digest"]
                     or receipt["rows_scanned"] != capture["train_rows"]
