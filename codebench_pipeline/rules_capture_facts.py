@@ -21,6 +21,12 @@ class NativeNode(ConfigArtifact):
     end: int
 
 
+class TaggedWord(ConfigArtifact):
+    tag: str
+    public_body: str = ""
+    modified: bool = False
+
+
 class NativeWord(ConfigArtifact):
     start: int
     end: int
@@ -28,6 +34,7 @@ class NativeWord(ConfigArtifact):
     value: str
     static: bool
     separated_fields: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None)
+    tagged: TaggedWord | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class NativeCall(ConfigArtifact):

@@ -194,6 +194,27 @@ def test_dynamic_forward_bind_scope(checked_client: _CheckedClient) -> None:
     assert lexical_matches == [True, False, False, True]
 
 
+def test_tagged_pair_preserves_operand_identity(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_call_relation import CallCondition, TaggedOperand
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    condition = CallCondition(program="socat", tagged_operands=(
+        TaggedOperand(from_end=1, tag="TCP", allow_modifiers=True),
+        TaggedOperand(from_end=0, tag="EXEC", public_body="sort"),
+    ))
+    when, _ = read_snippet_library().bind(
+        "snip_socat_endpoint_pairs.exists(p, p.network.taggedIs('TCP', '', true) && "
+        "p.process.taggedIs('EXEC', 'sort', false))", "ast", {"socat_endpoint_pairs"})
+    rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((
+        "socat TCP:fixture EXEC:sort", "socat TCP:fixture STDIO", "socat STDIO EXEC:sort",
+        "socat TCP:fixture EXEC:sort,extra", "socat TCP:fixture EXEC:sortish",
+    )))
+    assert [r.result.status if r.result else None for r in checked_client.preview(when, rows[:4]).results] == [
+        "match", "no_match", "no_match", "no_match"]
+    for i, row in enumerate(checked_client.analyze(rows)):
+        assert row.analysis and condition.matches(row.analysis, row.analysis.calls[0]) is (i == 0)
+
+
 def test_target_scope_is_separate_from_bind_scope(checked_client: _CheckedClient) -> None:
     from codebench_pipeline.rules_registration_config import read_snippet_library
 

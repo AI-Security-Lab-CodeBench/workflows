@@ -42,6 +42,7 @@ type LogicalNode struct {
 	words        []Word
 	cliLiteral   string
 	cliStatic    bool
+	tagged       *TaggedWord
 }
 
 func (n *LogicalNode) Observe(field string, value any) {
@@ -259,6 +260,7 @@ func (b logicalBuilder) word(word *syntax.Word, argument bool) *LogicalNode {
 		node.Static = static
 		if argument && static {
 			node.cliStatic = true
+			node.tagged = taggedWord(value)
 			if IsCLISelector(value) {
 				node.cliLiteral = value
 			}

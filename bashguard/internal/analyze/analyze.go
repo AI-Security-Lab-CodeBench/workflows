@@ -73,14 +73,16 @@ func Analyze(source string) (Document, error) {
 				raw := source[from:to]
 				value, static := staticWord(word, raw)
 				var fields map[string][]string
+				var tagged *TaggedWord
 				if static && len(record.Words) > 0 {
+					tagged = taggedWord(value)
 					prev := record.Words[len(record.Words)-1]
 					if prev.Static && IsCLISelector(prev.Value) {
 						fields = separatedFieldClasses(value)
 					}
 				}
 				record.Words = append(record.Words, Word{
-					Start: from, End: to, Raw: raw, Value: value, Static: static, SeparatedFields: fields,
+					Start: from, End: to, Raw: raw, Value: value, Static: static, SeparatedFields: fields, Tagged: tagged,
 				})
 			}
 			doc.Calls = append(doc.Calls, record)

@@ -390,6 +390,35 @@ func TestCLISpellingOwnership(t *testing.T) {
 	}
 }
 
+func TestTaggedPublicOperand(t *testing.T) {
+	const when = `tree.Statements[0].Args.exists(a, a.taggedIs('LABEL', 'sort', false))`
+	preview, err := CompilePreview(when, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string]string{
+		"printf '%s' LABEL:sort":  "match",
+		"logger LABEL:sort":       "match",
+		"logger LABEL:sort,extra": "no_match",
+		"logger LABEL:sortish":    "no_match",
+		"logger NOTE:sort":        "no_match",
+		`logger "LABEL:$name"`:    "insufficient",
+	} {
+		got, err := preview.Evaluate(t.Context(), cmd, Context{})
+		if err != nil || got.Status != want {
+			t.Errorf("%s: got %s (%v); want %s", cmd, got.Status, err, want)
+		}
+	}
+	for _, invalid := range []string{
+		`tree.Statements[0].Args[0].taggedIs('LABEL','/private/fixture',false)`,
+		`tree.Statements[0].Args[0].taggedIs('LABEL',argv[0],false)`,
+	} {
+		if _, err := CompilePreview(invalid, "ast"); err == nil {
+			t.Fatalf("accepted unrestricted tagged comparison: %s", invalid)
+		}
+	}
+}
+
 func TestOptionPartsOnModifiedCallWithDifferentLiteralHead(t *testing.T) {
 	const when = `tree.Statements[0].optionParts('reporter', '--summary', '', '', '', 0).size() > 0`
 	preview, err := CompilePreview(when, "ast")

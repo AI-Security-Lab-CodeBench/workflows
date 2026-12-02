@@ -67,11 +67,35 @@ class FieldShape(ConfigArtifact):
         return None if unresolved else False
 
 
+class TaggedOperand(ConfigArtifact):
+    from_end: int = Field(ge=0, le=7, description="Argument offset from the end of this call; zero is the last argument.")
+    tag: str = Field(pattern=r"^[A-Z][A-Z0-9-]{1,23}$")
+    public_body: str | None = Field(default=None, max_length=80, pattern=r"^(?:/(?:usr/)?bin/)?[A-Za-z][\w+-]*(?: -[\w-]+)?$",
+        description="Optional exact public word or program with at most one public switch, before any comma. "
+                    "Copy only a public_body observed in the native projection.")
+    allow_modifiers: bool = Field(default=False, description="Also admit comma suffixes without interpreting them.")
+
+    def matches(self, call: NativeCall) -> bool | None:
+        if self.from_end >= len(call.words) - 1:
+            return False
+        word = call.words[-1-self.from_end]
+        if not word.static:
+            return None
+        if word.tagged is None:
+            # Missing projection on an older runtime cannot prove a matching tag absent.
+            return None if word.value.startswith(self.tag + ":") and len(word.value) > len(self.tag)+1 else False
+        return (word.tagged.tag == self.tag and (self.public_body is None or self.public_body == word.tagged.public_body)
+                and (self.allow_modifiers or not word.tagged.modified))
+
+
 class CallCondition(ConfigArtifact):
     program: Program
     has: tuple[Option, ...] = Field(default=(), max_length=6, description="All literal option tokens required before --.")
     lacks: tuple[Option, ...] = Field(default=(), max_length=6, description="Literal option tokens that must be absent before --.")
     adjacent: AdjacentWords | None = None
+    tagged_operands: tuple[TaggedOperand, ...] = Field(default=(), max_length=3, exclude_if=lambda value: not value,
+        description="Lexical TAG:body observations bound to different argument positions on the same invocation. "
+                    "They do not establish which operands a utility accepts, runtime effects, or network activity.")
     field_shape: FieldShape | None = Field(default=None, exclude_if=lambda value: value is None,
         description="Lexical shape immediately after a separate literal option token before --, on this call. "
                     "Does not establish option ownership or behavior.")
@@ -82,6 +106,8 @@ class CallCondition(ConfigArtifact):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if len({t.from_end for t in self.tagged_operands}) != len(self.tagged_operands):
+            raise ValueError("A tagged operand position must be unique")
         if set(self.has).intersection(self.lacks) or any(
             pair.option in self.lacks for pair in (self.adjacent, self.field_shape) if pair
         ):
@@ -89,7 +115,7 @@ class CallCondition(ConfigArtifact):
         return self
 
     def bounded(self) -> bool:
-        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside)
+        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside or self.tagged_operands)
 
     def _attachment(self, doc: NativeAnalysis, call: NativeCall) -> bool | None:
         path = ancestors(doc, call)
@@ -121,7 +147,8 @@ class CallCondition(ConfigArtifact):
                 return False
         attachment = self._attachment(doc, call) if self.inside or self.redirect else True
         shape = self.field_shape.matches(call) if self.field_shape else True
-        return False if False in (attachment, shape) else None if None in (attachment, shape) else True
+        facts = (attachment, shape, *(t.matches(call) for t in self.tagged_operands))
+        return False if False in facts else None if None in facts else True
 
 
 class CallRelation(ConfigArtifact):

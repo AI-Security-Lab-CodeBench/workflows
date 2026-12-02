@@ -66,6 +66,23 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 			}
 		case ast.CallKind:
 			call := expr.AsCall()
+			if call.FunctionName() == "taggedIs" {
+				for i, arg := range call.Args() {
+					if arg.Kind() != ast.LiteralKind {
+						issue = captureError(rule, "taggedIs requires literals")
+						return
+					}
+					if i < 2 {
+						s, ok := arg.AsLiteral().(types.String)
+						if !ok || (i == 0 && !analyze.ValidWordTag(string(s))) ||
+							(i == 1 && s != "" && !analyze.PublicTaggedBody(string(s))) {
+							issue = captureError(rule, "invalid symbolic tag or non-public tagged body")
+							return
+						}
+						grammarLiterals[arg.ID()] = true
+					}
+				}
+			}
 			if call.FunctionName() == "cliIs" {
 				arg := call.Args()[0]
 				if arg.Kind() != ast.LiteralKind {

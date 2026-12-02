@@ -21,6 +21,7 @@ from codebench_pipeline.rules_capture_facts import (
     CaptureRow,
     NativeAnalysis,
     NativeCall,
+    TaggedWord,
     project_row,
 )
 from codebench_pipeline.rules_capture_facts import _mask_command as mask_command  # pyright: ignore[reportPrivateUsage]
@@ -341,6 +342,8 @@ class _CallView(ConfigArtifact):
     program: str
     word_count: int
     option_words: tuple[str, ...]
+    tagged_words: dict[int, TaggedWord] = Field(default_factory=dict, exclude_if=lambda v: not v,
+        description="Visible tagged operands keyed by argument offset from the end (last = 0).")
     following_word_fields: tuple[tuple[str, str, tuple[str, ...]], ...] = Field(default=(), exclude_if=lambda v: not v)
     manual_flags: tuple[str, ...] = Field(default=(), exclude=True)
     inside: tuple[str, ...]
@@ -382,6 +385,8 @@ def _seed_view(row: CaptureRow, doc: NativeAnalysis | None, number: int) -> _See
                         manual_flags.append(name)
             path = ancestors(doc, call) or ()
             calls.append(_CallView(program=program, word_count=len(call.words), option_words=tuple(options[:12]),
+                tagged_words={i: w.tagged for i, w in enumerate(reversed(call.words[1:])) if
+                              i < 8 and w.tagged is not None and w.raw in bounded.masked_command},
                 following_word_fields=tuple(following_fields),
                 manual_flags=tuple(dict.fromkeys(manual_flags))[:8],
                 inside=tuple(n.kind for n in path if n.kind not in {"File", "Stmt"}),
