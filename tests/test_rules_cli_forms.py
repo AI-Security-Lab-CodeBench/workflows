@@ -48,16 +48,4 @@ def test_literal_cli_form(command, form):
 
 
 def test_historical_queries_do_not_serialize_new_field():
-    assert {"form", "call_form"}.isdisjoint(PatternQuery(prefix=("pwd",)).model_dump())
-
-
-def test_link_replacement_requires_both_modes_on_the_link_call() -> None:
-    query = PatternQuery(call_form="forced_hard_link")
-    for options in ("-Tf", "-fT", "-T -f", "--force --no-target-directory --"):
-        assert query.matches(analysis("cd /test", f"ln {options} original newname", redirect=">"))
-    for command in ("ln -T original newname", "ln -f original newname", "ln -sTf original newname",
-                    "ln -Tf --interactive original newname", "echo ln -Tf original newname",
-                    "ln -- -Tf original", "ln -Tf original newname extra"):
-        assert query.matches(analysis(command)) is False
-    assert query.matches(analysis("ln -T original newname", "echo -f")) is False
-    assert query.matches(analysis("ln option original newname", dynamic=True)) is None
+    assert "form" not in PatternQuery(prefix=("pwd",)).model_dump()

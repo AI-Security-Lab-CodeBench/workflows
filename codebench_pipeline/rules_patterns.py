@@ -22,7 +22,7 @@ from codebench_pipeline.rules_capture_facts import (
     roles,
 )
 from codebench_pipeline.rules_capture_facts import _mask_command as mask_command  # pyright: ignore[reportPrivateUsage]
-from codebench_pipeline.rules_cli_forms import CliForm, cli_form, forced_hard_link
+from codebench_pipeline.rules_cli_forms import CliForm, cli_form
 from codebench_pipeline.rules_contracts import (
     Action,
     Category,
@@ -91,14 +91,10 @@ class PatternQuery(ConfigArtifact):
     )
     form: CliForm | None = Field(default=None, exclude_if=lambda value: value is None,
                                  description="A recognized whole-script literal operation; use as a standalone query.")
-    call_form: Literal["forced_hard_link"] | None = Field(default=None, exclude_if=lambda value: value is None,
-        description="A recognized operation in one parsed invocation, with its own options and operands.")
 
     @model_validator(mode="after")
     def meaningful_condition(self) -> Self:
-        if self.form is not None or self.call_form is not None:
-            if self.form and self.call_form:
-                raise ValueError("Choose one operation scope")
+        if self.form is not None:
             if self.prefix or self.node_kinds or self.pipeline or self.simple or self.exact or self.flag:
                 raise ValueError("A whole-script operation is already a complete condition")
             return self
@@ -109,9 +105,6 @@ class PatternQuery(ConfigArtifact):
         return self
 
     def describe(self) -> str:
-        if self.call_form:
-            return ("WHEN an ln invocation requests a hard link to a local source and explicitly requests "
-                    "replacement at the named destination, treating it as a file rather than a target directory")
         if self.form is not None:
             return ("WHEN the script contains only a literal operation, optionally preceded by a literal cd, "
                     "with only input redirections if present, and " + self.form.description)
@@ -145,9 +138,6 @@ class PatternQuery(ConfigArtifact):
         return "WHEN " + "; and ".join(clauses)
 
     def matches(self, doc: NativeAnalysis) -> bool | None:
-        if self.call_form:
-            matches = [forced_hard_link(call) for call in doc.calls]
-            return True if True in matches else None if None in matches else False
         if self.form is not None:
             return cli_form(doc) == self.form
         if self.simple and not doc.eligible:
@@ -520,8 +510,6 @@ class _Search:
         family = PatternQuery(prefix=query.prefix[:1]) if query.prefix else (
             PatternQuery(pipeline="direct") if query.pipeline == "http_body_to_shell" else None
         )
-        if query.call_form == "forced_hard_link":
-            family = PatternQuery(prefix=("ln",))
         if query.form is not None and receipt.positive_ids:
             example = self.analyses[receipt.positive_ids[0]].analysis
             if example is not None:
@@ -698,8 +686,6 @@ def _seed_queries(doc: NativeAnalysis, action: Action) -> tuple[PatternQuery, ..
             queries.append(PatternQuery(prefix=tuple(w.value for w in call.words), exact=True, simple=True))
         if action == "allow":
             continue
-        if forced_hard_link(call):
-            queries.append(PatternQuery(call_form="forced_hard_link"))
         direct = doc.pipeline is not None and doc.pipeline.direct
         if direct and 1 <= len(args) <= 7 and all(w.static and fullmatch(_LEAD_SELECTOR, w.value) for w in args):
             # Exact words in one call of a whole-script pipeline. This does not claim where its output goes.
@@ -752,7 +738,7 @@ def _batch_leads(batches: list[CaptureBatch], pool: LeadPool) -> list[list[_Lead
             def rank(key: str) -> tuple[int, int, bool, bool, str]:
                 proposal, support = remaining[key]
                 fresh = set(support) - reserved
-                return (len(fresh & ids), len(fresh), bool(proposal.query.form or proposal.query.call_form or proposal.query.exact),
+                return (len(fresh & ids), len(fresh), proposal.query.form is not None or proposal.query.exact,
                         proposal.query.flag is None, key)
 
             if not remaining:

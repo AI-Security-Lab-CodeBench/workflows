@@ -4,39 +4,7 @@ from enum import StrEnum
 from ipaddress import ip_address
 from re import fullmatch
 
-from codebench_pipeline.rules_capture_facts import NativeAnalysis, NativeCall
-
-
-def forced_hard_link(call: NativeCall) -> bool | None:
-    """A two-path ln request with force and no-target-directory, in this invocation."""
-    if not call.words or not call.words[0].static:
-        return None
-    if call.words[0].value != "ln":
-        return False
-    if any(not w.static for w in call.words[1:]):
-        return None
-    modes: set[str] = set()
-    operands: list[str] = []
-    parsing_options = True
-    for word in call.words[1:]:
-        token = word.value
-        if parsing_options and token == "--":
-            parsing_options = False
-        elif parsing_options and token.startswith("-"):
-            if token == "--no-target-directory":
-                modes.add("T")
-            elif token == "--force":
-                modes.add("f")
-            elif fullmatch(r"-[fT]+", token):
-                modes.update(token[1:])
-            else:
-                return False
-        else:
-            parsing_options = False
-            if not _local_path(token):
-                return False
-            operands.append(token)
-    return modes == {"T", "f"} and len(operands) == 2
+from codebench_pipeline.rules_capture_facts import NativeAnalysis
 
 
 class CliForm(StrEnum):
