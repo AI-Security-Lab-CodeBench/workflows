@@ -17,6 +17,7 @@ class RetrievalQuery(ConfigArtifact):
     anchors: str = ""
     contrasts: str = ""
     neighboring_objects: str = ""
+    material_actions: str = Field(default="", exclude_if=lambda value: not value)
     intents: list[str] = Field(default_factory=list)
 
 
@@ -25,6 +26,7 @@ class LabelingShortlist(ConfigArtifact):
     require_source_context: bool = False
     scope_terms: str = ""
     context_terms: str = ""
+    administrative_objects: str = Field(default="", exclude_if=lambda value: not value)
     queries: dict[str, RetrievalQuery] = Field(min_length=1)
 
 
@@ -56,12 +58,13 @@ class QueryTerms:
     contrasts: set[str]
     neighbors: set[str]
     intents: list[set[str]]
+    material: set[str]
 
     @classmethod
     def compile(cls, query: RetrievalQuery) -> "QueryTerms":
         return cls(_terms(query.objects), _terms(query.actions), _terms(query.anchors),
                    _terms(query.contrasts), _terms(query.neighboring_objects),
-                   [_terms(phrase) for phrase in query.intents])
+                   [_terms(phrase) for phrase in query.intents], _terms(query.material_actions))
 
     def relevance(self, head: set[str], invocation: set[str], description: set[str], hinted: bool) -> float:
         target = min(2, len(self.objects & head))
@@ -77,6 +80,41 @@ class QueryTerms:
         context += bool(self.objects & invocation) * bool(self.contrasts & description)
         return direct + operation + domain + boundary + context
 
+    def evidence_score(
+        self, head: set[str], invocation: set[str], description: set[str], hinted: bool, administrative: bool,
+    ) -> float:
+        # A service or client name establishes the domain, not the affected object.
+        targets = self.objects - self.anchors
+        domain = bool(head & self.anchors)
+        target = bool(head & targets)
+        neighbor = bool(head & self.neighbors)
+        action = bool(head & self.actions)
+        effect = bool(head & self.material)
+        explained_effect = bool(description & self.material)
+        described_target = bool(description & (targets | self.neighbors))
+        supported_target = target or bool((invocation | description) & targets)
+        intent = any(words and words <= head for words in self.intents)
+
+        if administrative and not (intent and effect and target):
+            # Deleting a binding can make a useful contrast; listing its tags
+            # doesn't become an inventory of the underlying workload or data.
+            return 4.0 if effect and (target or domain or neighbor) else -5.0
+        if intent or (target and action) or (domain and effect):
+            return 15 + 3 * effect + 2 * intent + domain + hinted
+        if effect and (neighbor or supported_target or hinted):
+            return 11 + 2 * supported_target + domain
+        if explained_effect and (supported_target or domain or neighbor):
+            return 8 + 2 * supported_target + effect
+        if action and (domain or neighbor) and (neighbor or supported_target or described_target):
+            return 6 + 2 * supported_target + domain
+        if supported_target and (action or effect):
+            return 5.0
+        if effect and (described_target or (self.contrasts & head and explained_effect)):
+            return 5.0
+        if domain or hinted:
+            return 3 + bool(action or explained_effect) + supported_target
+        return neighbor + target + described_target + bool(effect and explained_effect)
+
 
 @dataclass(frozen=True)
 class ShortlistResult:
@@ -88,6 +126,7 @@ def rank_commands(rows: list[dict[str, JsonValue]], policy: LabelingShortlist) -
     queries = {family: QueryTerms.compile(query) for family, query in sorted(policy.queries.items())}
     scope_terms = _terms(policy.scope_terms)
     context_terms = _terms(policy.context_terms)
+    administrative_objects = _terms(policy.administrative_objects)
     by_shape: dict[tuple[str, str], list[RankedCommand]] = defaultdict(list)
     missing_context: list[str] = []
     for row in rows:
@@ -108,12 +147,18 @@ def rank_commands(rows: list[dict[str, JsonValue]], policy: LabelingShortlist) -
         head = _terms(" ".join(prefix))
         description = _terms(local) - command_terms
         hints = row["risk_candidates"]
-        scores = {family: query.relevance(head, command_terms, description, isinstance(hints, list) and family in hints)
-                  for family, query in queries.items()}
+        administrative = bool(head & administrative_objects)
+        scores: dict[str, float] = {}
+        for key, query in queries.items():
+            hinted = isinstance(hints, list) and key in hints
+            scores[key] = (
+                query.evidence_score(head, command_terms, description, hinted, administrative)
+                if query.material else query.relevance(head, command_terms, description, hinted)
+            )
         family = max(scores, key=lambda key: scores[key])
         shape = " ".join(prefix[:3])
         score = scores[family] + min(len(description), 12) / 12
-        if scores[family] >= 3:
+        if scores[family] >= (8 if queries[family].material else 3):
             # Scope-changing arguments and explicit consequences are especially
             # informative when two otherwise similar operations share a prefix.
             score += 2 * min(3, len((command_terms - head) & scope_terms))
