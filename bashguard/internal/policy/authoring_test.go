@@ -390,6 +390,25 @@ func TestCLISpellingOwnership(t *testing.T) {
 	}
 }
 
+func TestOptionPartsOnModifiedCallWithDifferentLiteralHead(t *testing.T) {
+	const when = `tree.Statements[0].optionParts('reporter', '--summary', '', '', '', 0).size() > 0`
+	preview, err := CompilePreview(when, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string]string{
+		"reporter --summary":         "match",
+		"formatter --summary > file": "no_match",
+		"reporter --summary > file":  "insufficient",
+		"\"$program\" --summary > f": "insufficient",
+	} {
+		got, err := preview.Evaluate(t.Context(), cmd, Context{})
+		if err != nil || got.Status != want {
+			t.Errorf("%s: got %s (%v); want %s", cmd, got.Status, err, want)
+		}
+	}
+}
+
 func TestPreviewKeepsNativeCostLimit(t *testing.T) {
 	when := `tree.Statements[0].Args.all(a, tree.Statements[0].Args.all(b, a.Kind == b.Kind))`
 	command := "printf " + strings.Repeat("word ", 140)

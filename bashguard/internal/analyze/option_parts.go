@@ -148,14 +148,13 @@ func (n *LogicalNode) OptionParts(program, switches, valued, trailing, separator
 		}()
 	}
 	var out []*CLIOption
-	if n.Kind != "Call" {
+	// A modifier may hide the argument grammar without hiding a literal head.
+	// A known different program cannot own any option in this grammar.
+	if n.Kind != "Call" || n.cliStatic && n.cliLiteral != program {
 		return out, true
 	}
 	if len(n.words) == 0 || !n.words[0].Static {
 		return nil, false
-	}
-	if n.words[0].Value != program {
-		return out, true
 	}
 	if len(n.words) > 64 || len(separator) > 1 || positionals < 0 || positionals > 8 {
 		return nil, false
