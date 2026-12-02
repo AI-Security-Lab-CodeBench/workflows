@@ -32,6 +32,14 @@ func logicalAPI(env *cel.Env) (*cel.Env, error) {
 	})
 	return env.Extend(
 		cel.CustomTypeProvider(logicalProvider{env.CELTypeProvider()}),
+		cel.Function("cliIs", cel.MemberOverload("logical_cli_is", []*cel.Type{node, cel.StringType}, cel.BoolType,
+			cel.BinaryBinding(func(receiver, token ref.Val) ref.Val {
+				match, known := receiver.Value().(*analyze.LogicalNode).CLIIs(string(token.(types.String)))
+				if !known {
+					return types.NewUnknown(0, nil)
+				}
+				return types.Bool(match)
+			}))),
 		cel.Function("unresolved", cel.Overload("unresolved_fact", []*cel.Type{}, cel.DynType,
 			cel.FunctionBinding(func(...ref.Val) ref.Val { return types.NewUnknown(0, nil) }))),
 		cel.Function("optionParts", cel.MemberOverload("logical_option_parts",

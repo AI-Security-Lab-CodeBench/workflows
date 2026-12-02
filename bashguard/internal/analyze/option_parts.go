@@ -26,6 +26,26 @@ type CLIField struct {
 var hostWord = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 var decimalWord = regexp.MustCompile(`^[0-9]{1,9}$`)
 var fractionWord = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
+var cliProgram = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.+-]{0,63}$`)
+var cliSelector = regexp.MustCompile(`^(?:-[A-Za-z0-9]+|--[A-Za-z0-9][A-Za-z0-9-]*|[-@%+:=.,_]{1,6})$`)
+
+func IsCLISelector(s string) bool { return len(s) <= 64 && cliSelector.MatchString(s) }
+func IsCLIProgram(s string) bool  { return cliProgram.MatchString(s) }
+
+// CLIIs compares a call's executable or an argument's selector spelling.
+// Program names cannot probe argument values, and no operand is returned.
+func (n *LogicalNode) CLIIs(token string) (bool, bool) {
+	if !(n.Kind == "Call" && IsCLIProgram(token) || n.Kind == "Word" && IsCLISelector(token)) {
+		return false, true
+	}
+	if !n.cliStatic {
+		n.Observe("cliIs", nil)
+		return false, false
+	}
+	match := n.cliLiteral == token
+	n.Observe("cliIs", match)
+	return match, true
+}
 
 func classifyField(value string) *CLIField {
 	field := &CLIField{Class: "other", Number: -1}

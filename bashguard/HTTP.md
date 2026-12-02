@@ -111,6 +111,12 @@ spellings are not returned. Snippets interpret these facts as roles;
 direction and port ownership, not a decision. Replay historical v3 bundles
 with their pinned v3 executable.
 
+`call.cliIs('name')` tests a literal executable, including names outside the
+display vocabulary. On an argument, `arg.cliIs('-x')` tests an exact option
+spelling or a short punctuation selector. A program name cannot be used to
+compare private operand text. Dynamic words are unknown. This is a spelling
+comparison; use `optionParts` when the distinction requires a consumed operand.
+
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`
 belong to the statement that owns them and retain their order.

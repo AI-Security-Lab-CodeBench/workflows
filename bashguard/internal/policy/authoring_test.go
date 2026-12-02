@@ -352,6 +352,44 @@ func TestDataDefinedGrammar(t *testing.T) {
 	}
 }
 
+func TestCLISpellingOwnership(t *testing.T) {
+	const when = `tree.Statements.exists(c, c.cliIs('reporter') &&
+		c.Args.exists(a, a.cliIs('--summary')))`
+	preview, err := CompilePreview(when, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string]string{
+		"reporter '--summary' > result": "match",
+		"echo reporter --summary":       "no_match",
+		"reporter --sum":                "no_match",
+		"reporter \"$selector\"":        "insufficient",
+	} {
+		got, err := preview.Evaluate(t.Context(), cmd, Context{})
+		if err != nil || got.Status != want {
+			t.Errorf("%s: %s (%v); want %s", cmd, got.Status, err, want)
+		}
+	}
+	// A string allowed for an executable comparison is never an operand oracle.
+	preview, err = CompilePreview(`tree.Statements[0].Args.exists(a, a.cliIs('confidential'))`, "ast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := preview.Evaluate(t.Context(), "echo confidential", Context{})
+	if err != nil || result.Status != "no_match" {
+		t.Fatalf("private operand comparison: %s, %v", result.Status, err)
+	}
+	for _, invalid := range []string{
+		`tree.Statements[0].cliIs(argv[0])`,
+		`tree.Statements[0].Args[0].cliIs('/private/path')`,
+		`tree.Statements[0].cliIs('secret') && argv.size() > 0`,
+	} {
+		if _, err := CompilePreview(invalid, "ast"); err == nil {
+			t.Fatalf("accepted unrestricted literal probe %s", invalid)
+		}
+	}
+}
+
 func TestPreviewKeepsNativeCostLimit(t *testing.T) {
 	when := `tree.Statements[0].Args.all(a, tree.Statements[0].Args.all(b, a.Kind == b.Kind))`
 	command := "printf " + strings.Repeat("word ", 140)

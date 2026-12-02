@@ -1,0 +1,5 @@
+!has(tree.DirectPipeline) ? [] : tree.DirectPipeline.Links.filter(l,
+  (l.To.cliIs('python3') && l.To.Args.size() == 0) ||
+  (l.To.cliIs('php') && cel.bind(opts, l.To.optionParts('php',
+    '-n --no-php-ini -l -a --help --version', '-d -r -f', '', '', 0),
+    opts.all(o, o.Flag == '-n' || o.Flag == '--no-php-ini' || o.Flag == '-d'))))
