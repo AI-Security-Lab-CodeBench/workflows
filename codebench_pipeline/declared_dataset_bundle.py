@@ -12,7 +12,7 @@ from codebench_pipeline.batch_labeling_config import (
 from codebench_pipeline.business_config import compile_business_rules
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.collection_config import CollectionMergeConfig, DeclaredCollection, SourceDeclaration
-from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
+from codebench_pipeline.command_shortlist import DEFAULT_COMMAND_SELECTION, CommandSelectionSettings
 from codebench_pipeline.config_directory import ConfigDirectorySnapshot
 from codebench_pipeline.dataset_config import (
     AdapterConfig,
@@ -138,7 +138,7 @@ class DeclaredDatasetBundle(StrictStageConfig):
     discovery: DiscoveryOptions = DiscoveryOptions()
     storage: DeclaredS3Storage | FromRegistration
     filtering: FilteringConfig = FilteringConfig()
-    command_similarity: CommandSimilarity = DEFAULT_COMMAND_SIMILARITY
+    command_similarity: CommandSelectionSettings = DEFAULT_COMMAND_SELECTION
     deduplication: DeduplicationPolicy = DeduplicationPolicy()
     merge: CollectionMergeConfig = CollectionMergeConfig()
     review: DeclaredReview = DeclaredReview()

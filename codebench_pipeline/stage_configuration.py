@@ -18,7 +18,7 @@ from codebench_pipeline.collection_stage_settings import (
     CollectionOperationSettings,
     KeenableCandidateSettings,
 )
-from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
+from codebench_pipeline.command_shortlist import DEFAULT_COMMAND_SELECTION, CommandSelectionSettings
 from codebench_pipeline.config_directory import ConfigDirectorySnapshot
 from codebench_pipeline.dataset_branches import COLLECTION_BRANCHES, Branch
 from codebench_pipeline.dataset_config import (
@@ -182,8 +182,8 @@ class DeclaredScopes(ConfigArtifact):
     discovery: DiscoveryInference | None = Field(default=None, exclude_if=lambda value: value is None)
     merged_command_candidates: DeclaredMergeConfig
     filtered_commands: FilterSettings
-    deduplicated_commands: CommandSimilarity = Field(
-        default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
+    deduplicated_commands: CommandSelectionSettings = Field(
+        default=DEFAULT_COMMAND_SELECTION, exclude_if=lambda value: value == DEFAULT_COMMAND_SELECTION
     )
     labeling_attempts: GuardedLabelingSettings
     deduplicated_annotations: DeduplicationConfig = Field(

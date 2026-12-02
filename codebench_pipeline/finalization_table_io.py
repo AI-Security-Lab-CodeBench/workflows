@@ -35,7 +35,7 @@ from codebench_pipeline.bashguard_audit import BashGuardAnalyzer, CommandAnalysi
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.collection_config import CollectionMergeConfig, DeclaredSourceStageConfig
 from codebench_pipeline.collection_stage_settings import collection_operation
-from codebench_pipeline.command_similarity import CommandSimilarity
+from codebench_pipeline.command_shortlist import CommandSelectionSettings
 from codebench_pipeline.config_assets import ConfigRunIOManager, RegisteredConfig
 from codebench_pipeline.dataframe_io import AssetSnapshot, UpstreamTableReference, materialized_reference
 from codebench_pipeline.dataframe_schemas import (
@@ -399,7 +399,7 @@ class FinalizationTableIO(IOManager):
         inputs: dict[str, pd.DataFrame | CategoryRules]
         match loaded:
             case CommandSelectionInput():
-                if not isinstance(mapped, CommandSimilarity):
+                if not isinstance(mapped, CommandSelectionSettings):
                     return
                 if mapped != registered.scopes.deduplicated_commands:
                     raise IntegrityError("Mapped command similarity settings differ from the run configuration")

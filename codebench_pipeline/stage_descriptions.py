@@ -66,7 +66,8 @@ selected form. Unavailable syntax and rows without a command are recorded separa
 
 **Input:** Filter-eligible originals and command similarity settings.
 **Output:** Selected original rows with unchanged command values, context and provenance.
-The selection receipt records group membership and selected IDs. Only these rows are
+An optional labeling budget ranks the winners by family relevance, local context
+and diversity of command prefixes. The receipt records groups and the final ranked IDs. Only these rows are
 eligible for labeling.
 """,
     "labeling_attempts": """

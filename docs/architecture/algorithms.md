@@ -144,6 +144,20 @@ group membership, selected IDs, and parser exclusions to the filter input.
 Distance measures syntax and can treat spelling aliases as distinct forms.
 An omitted row never inherits a representative's label.
 
+The optional dataset `command_similarity.shortlist` spends a labeling budget
+*after* masked selection. CAT-3 requests 3,000 rows. Each family supplies
+retrieval terms for targets, actions, neighboring objects, tools and example
+intents. Rank from the leading command words, the complete command, advisory
+hints and the local description around the quoted invocation. Prefer paired
+target/action evidence and discount repeated prefixes, help and evidence-poor
+examples. CAT-3 requires the command to appear in the source context after
+whitespace normalization. The receipt identifies winners withheld by this check.
+Highest score wins across families; equal scores use the stable ID.
+The receipt retains all dedup winners and the ranked IDs admitted for labeling.
+Families and scores are retrieval signals, not labels. If fewer eligible winners than
+the budget exist all survive; registrations without the setting keep the
+original dedup behavior. Selection does not use either labeled split.
+
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.
 
 Capture workers reuse HTTP connections. A pinned GET gets at most four attempts for transient network failures, interrupted transfers, or HTTP 408, 429, 500, 502, 503 and 504. Delays grow exponentially with jitter, with a ten-second maximum wait between attempts. Certificate failures, redirects and integrity mismatches are not reasons to retry. If attempts are exhausted, the stage fails rather than silently dropping the file.
