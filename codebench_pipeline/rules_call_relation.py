@@ -88,11 +88,8 @@ class CallRelation(ConfigArtifact):
     pipes_to: CallCondition | None = Field(default=None, description=(
         "If supplied, the whole script must be a direct pipe from invocation to this consumer, in that order."))
 
-    @model_validator(mode="after")
-    def bounded(self) -> Self:
-        if not self.invocation.bounded() and not (self.pipes_to and self.pipes_to.bounded()):
-            raise ValueError("Select an observed positive constraint in addition to the program name")
-        return self
+    def bounded(self) -> bool:
+        return self.invocation.bounded() or bool(self.pipes_to and self.pipes_to.bounded())
 
     def matches(self, doc: NativeAnalysis) -> bool | None:
         if self.pipes_to:

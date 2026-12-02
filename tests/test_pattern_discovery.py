@@ -48,6 +48,11 @@ def test_agent_queries_earn_verified_submission_references() -> None:
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
     search = _Search(train, "CAT-3", analyses)
+    browse = {"relation": {"invocation": {"program": "reader"}}}
+    page = search.grep(json.dumps({"query": browse})).evidence
+    assert page and page["total"] == 5
+    with pytest.raises(EvaluationError, match="unbounded_program"):
+        search.evaluate(json.dumps({"query": browse, "decision": ask.model_dump()}))
     seed = _SeedWitness(**search.witness(rows[0]).model_dump(), number=1)
     anchored = _PatternBatch(search, (seed,))
     result = anchored.probe_seeds(json.dumps({"hypotheses": [
