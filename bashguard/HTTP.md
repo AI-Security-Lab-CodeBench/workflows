@@ -117,6 +117,13 @@ spelling or a short punctuation selector. A program name cannot be used to
 compare private operand text. Dynamic words are unknown. This is a spelling
 comparison; use `optionParts` when the distinction requires a consumed operand.
 
+`arg.taggedIs(tag, body, allowModifiers)` tests a static argument of the form
+`TAG:value`. Tags are case-sensitive uppercase identifiers. An empty `body`
+only checks for a nonempty value; otherwise the first comma-delimited field
+must exactly equal the supplied public command word and optional public switch.
+`false` excludes comma suffixes, `true` leaves their meaning unchecked. This
+operation never returns the underlying value. A dynamic argument is unknown.
+
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`
 belong to the statement that owns them and retain their order.

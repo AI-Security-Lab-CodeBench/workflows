@@ -12,6 +12,11 @@ the seed can include its ordered field classes. Discovery can compare the
 classes on that invocation before `--`; it does not infer that the utility
 consumes the word. Construction snippets can check ownership with `optionParts`,
 which uses the same native field classifier. Missing field evidence is unknown.
+For visible `TAG:value` arguments, a seed can also show the tag, whether a
+comma suffix exists, and the complete first field if it is an approved command
+spelling. A proposal can require multiple tagged operands at distinct positions
+in the same invocation. The syntax does not imply that either endpoint was
+opened. Construction can use `taggedIs` to check the same bounded facts.
 It can show a nearby different-decision witness for a program the agent selects.
 Receipt pages
 repeat only short masked commands; longer commands are referenced by row ID.
