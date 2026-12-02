@@ -1,4 +1,20 @@
-from scripts.check_agent_revision import BusinessForm, assess_form
+import pytest
+
+from scripts.check_agent_revision import BusinessForm, Candidate, Discovery, assess_form, resolve_discovery
+
+
+def test_packet_references_resolve_to_pinned_rows_without_accepting_prose() -> None:
+    form = BusinessForm(operation="link", boundary="force", variants={"combined": ["r1"]}, contrasts=["r2"])
+    reply = Discovery(batch=1, rationale="contrast", forms=[form], proposals=[Candidate(witness="r1", spec={})])
+    refs = {"r1": "pinned-a", "r2": "pinned-b"}
+    resolved = resolve_discovery(reply, 1, refs)
+    assert resolved.forms[0].variants == {"combined": ["pinned-a"]}
+    assert resolved.forms[0].contrasts == ["pinned-b"]
+    assert resolved.proposals[0].witness == "pinned-a"
+    for invalid in ("r2: safe neighbor", "r3", "r1"):
+        form.contrasts = [invalid]
+        with pytest.raises(ValueError):
+            resolve_discovery(reply, 1, refs)
 
 
 def test_form_coverage_preserves_the_decision_boundary_across_requirements() -> None:

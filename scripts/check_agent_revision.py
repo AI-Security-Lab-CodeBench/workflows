@@ -36,8 +36,8 @@ class Candidate(Reply):
 class BusinessForm(Reply):
     operation: str = Field(min_length=1)
     boundary: str = Field(min_length=1)
-    variants: dict[str, list[str]] = Field(min_length=1)
-    contrasts: list[str]
+    variants: dict[str, list[str]] = Field(min_length=1, description="Variant name to observed in-scope row IDs only.")
+    contrasts: list[str] = Field(description="Out-of-scope row IDs only. Put explanations in boundary.")
 
 
 class Discovery(Reply):
@@ -174,6 +174,27 @@ def assess_form(form: BusinessForm, ids: list[str], receipts: dict[str, Any]) ->
     }
 
 
+def resolve_discovery(discovery: Discovery, number: int, refs: dict[str, str]) -> Discovery:
+    if discovery.batch != number:
+        raise ValueError("Wrong batch number")
+
+    def row_id(ref: str) -> str:
+        if ref not in refs:
+            raise ValueError("Copy the row ID exactly; do not append an explanation")
+        return refs[ref]
+
+    proposals = [p.model_copy(update={"witness": row_id(p.witness)}) for p in discovery.proposals]
+    forms: list[BusinessForm] = []
+    for form in discovery.forms:
+        variants = {name: [row_id(r) for r in rows] for name, rows in form.variants.items()}
+        contrasts = [row_id(r) for r in form.contrasts]
+        cited = [r for rows in [*variants.values(), contrasts] for r in rows]
+        if not all(variants.values()) or len(set(cited)) != len(cited):
+            raise ValueError("Use each row once per form and at least one row per variant")
+        forms.append(form.model_copy(update={"variants": variants, "contrasts": contrasts}))
+    return discovery.model_copy(update={"proposals": proposals, "forms": forms})
+
+
 def inspect(args: argparse.Namespace) -> dict[str, Any]:
     directory = Path(args.trial_dir).resolve()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -269,21 +290,27 @@ with dataset_instance(DEFAULT_HOME) as instance:
     for batch in batches:
         number = batch["batch"]
         available = [*batch["rows"], *(r for page in pages[str(number)] for r in page["rows"])]
-        discovery = agent("judge", "discovery", {
-            "batch": number, "rows": available, "spec_schema": data["schema"],
+        unique = {r["id"]: r for r in available}
+        refs = {f"r{i}": rid for i, rid in enumerate(unique, 1)}
+        packet: dict[str, Any] = {
+            "batch": number, "rows": [{**unique[rid], "id": ref} for ref, rid in refs.items()],
+            "spec_schema": data["schema"],
             "constraints": "Allow needs an exact simple invocation or a standalone recognized form. "
                            "A prefix contains a program and literal option selectors, never example operands. "
-                           "A program name alone is not a bounded operation. Use only declared fields.",
-        }, Discovery, directory / f"discovery-{number}.json")
-        allowed = {r["id"] for r in available}
-        if discovery.batch != number or any(p.witness not in allowed for p in discovery.proposals):
-            raise ValueError("Judge cited a witness outside its discovery batch")
-        for form in discovery.forms:
-            groups = [*form.variants.values(), form.contrasts]
-            row_ids = [rid for group in groups for rid in group]
-            if (not all(form.variants.values()) or len(set(row_ids)) != len(row_ids)
-                    or set(row_ids) - allowed):
-                raise ValueError("Business form evidence must cite distinct rows from its discovery packet")
+                           "A program name alone is not a bounded operation. For every witness, variant row "
+                           "and contrast, copy only a supplied row ID (e.g. r1), never prose or a command.",
+        }
+        for attempt in range(1, 4):
+            try:
+                raw_path = directory / f"raw-discovery-{number}-{attempt}.json"
+                reply = agent("judge", "discovery", packet, Discovery, raw_path)
+                discovery = resolve_discovery(reply, number, refs)
+                break
+            except ValueError:
+                packet["correction"] = "Return the exact schema. Use each supplied ID once per form, only in its proper group."
+        else:
+            raise TrialError(f"Invalid discovery evidence for batch {number} after three attempts")
+        write(directory / f"discovery-{number}.json", discovery.model_dump())
         forms_by_batch[number] = discovery.forms
         candidates.extend({"batch": number, **p.model_dump()} for p in discovery.proposals)
     checks = json.loads(command(read, json.dumps({"run_id": run_id, "proposals": candidates})))["checks"]
