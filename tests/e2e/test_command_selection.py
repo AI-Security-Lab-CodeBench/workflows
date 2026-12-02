@@ -47,6 +47,7 @@ class CommandSelectionTests(TestCase):
             "cat other ././ledger",
             "cat ledger led'ger'",
             "cat other led'ger'",
+            "cat ledger __codebench_fi'le_1__'",
         )
         forms = []
         with analyzer.pinned_command_analysis(analyzer.command_analysis_digest()) as pinned:
@@ -68,6 +69,7 @@ class CommandSelectionTests(TestCase):
         assert forms[12].masked_words == ("cat", "__codebench_file_1__", "././__codebench_file_2__")
         assert forms[13].masked_command == commands[13]
         assert forms[14].masked_command == "cat __codebench_file_1__ led'ger'"
+        assert forms[15].masked_command == "cat ___codebench_file_1__ __codebench_fi'le_1__'"
 
     def test_only_selected_originals_reach_labeling(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
@@ -150,9 +152,11 @@ class CommandSelectionTests(TestCase):
         assert len(cats) == 3
         assert "cat 'docs file.txt'" in set(cats["command"])
         assert not cats["command"].str.contains("__codebench_file_").any()
-        extracted = CommandCandidatesTable.validate(view(BRANCH_BY_NAMESPACE["dataset"].terminal))
-        receipt = RepositoryReceipt.model_validate_json(extracted.attrs[RECEIPT_ATTR])
-        sources = REPOSITORY_CANDIDATES.validate_python(receipt.observations["candidates"])
+        sources = {}
+        for branch in ("dataset", "documentation"):
+            extracted = CommandCandidatesTable.validate(view(BRANCH_BY_NAMESPACE[branch].terminal))
+            receipt = RepositoryReceipt.model_validate_json(extracted.attrs[RECEIPT_ATTR])
+            sources[branch] = REPOSITORY_CANDIDATES.validate_python(receipt.observations["candidates"])
         for candidate in cats.itertuples(index=False):
             request = requests[candidate.candidate_id]
             assert request["command"] == candidate.command
@@ -160,20 +164,22 @@ class CommandSelectionTests(TestCase):
             assert request["source_id"] == candidate.source_id
             assert request["source_url"] == candidate.source_url
             assert request["source_position"] == candidate.source_position
-            if candidate.source_id.startswith("dataset:"):
-                left, right = map(int, candidate.source_position.partition("characters ")[2].split(":"))
+            branch, original_id = candidate.candidate_id.split(":", 1)
+            source = sources[branch][original_id]
+            assert source.source_url == candidate.source_url and source.source_position == candidate.source_position
+            left, right = map(int, candidate.source_position.partition("characters ")[2].split(":"))
+            if branch == "dataset":
                 assert sheet[left:right] == candidate.command
                 body_start = sheet.index("cat [OPTION]")
                 assert request["context"] == sheet[max(body_start, left - 100):right + 100]
-                source = next(item for item in sources.values() if
-                              (item.source_position, item.source_url) == (candidate.source_position, candidate.source_url))
-                span = source.source_span
                 raw = sheet.encode()
-                assert span.byte_start == raw.index(candidate.command.encode())
-                assert raw[span.byte_start:span.byte_end] == candidate.command.encode()
             else:
                 assert request["context"] == documented
                 assert request["source_position"] == "document; characters 31:50"
+                raw = documented.encode()
+            span = source.source_span
+            assert span.byte_start == raw.index(candidate.command.encode())
+            assert raw[span.byte_start:span.byte_end] == candidate.command.encode()
 
         evidence = values.validate_python(selected.attrs[COMMAND_SELECTION_EVIDENCE])
         groups = TypeAdapter(list[dict[str, list[str]]]).validate_python(evidence["groups"])
