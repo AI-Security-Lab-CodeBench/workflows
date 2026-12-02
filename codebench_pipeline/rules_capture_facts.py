@@ -113,7 +113,7 @@ PUBLIC_PROGRAMS: Final = {**dict.fromkeys(_POSIX_PROGRAMS, "POSIX utility"),
                           **dict.fromkeys(_LINUX_PROGRAMS, "Linux command"),
                           **{name: op.documentation.rsplit(" ", 1)[0] for name, op in OPERATIONS.items()}}
 _RENAME: Final = ("codebench-probe-notes.txt", "codebench-probe-record.csv")
-_ORDINARY_FILENAME = re.compile(r"(?P<prefix>\./)?(?P<name>\w[\w. -]*)")
+_ORDINARY_FILENAME = re.compile(r"(?P<prefix>(?:\./)*)(?P<name>\w[\w. -]*)")
 _CODECS: Final = frozenset({"base32", "base64"})
 # zrok v1.0.0's public version subcommand takes no arguments and only prints local build information.
 _VERSION_FORMS: Final = frozenset({("zrok", "version")})
@@ -272,21 +272,26 @@ def _filenames(source: bytes, document: NativeAnalysis) -> tuple[_Filename, ...]
     if not arguments or arguments[0].token == "awk" or any(item.role not in _LITERAL_SHAPE_ROLES for item in arguments):
         return ()
     files: list[_Filename] = []
+    blocked_aliases: set[str] = set()
     for word, role in zip(call.words, arguments, strict=True):
-        if role.role != "filename" or source[word.start:word.end] != word.raw.encode():
+        if role.role != "filename":
             continue
         match = _ORDINARY_FILENAME.fullmatch(word.value)
         if match is None:
             continue
-        quote = "" if word.raw == word.value else word.raw[:1]
-        prefix = match["prefix"] or ""
-        if quote not in {"", "'", '"'} or word.raw != f"{quote}{word.value}{quote}":
-            # Replace the whole word for escaped and mixed quoting. Otherwise
-            # two spellings of the same operand could lose their alias link.
-            files.append(_Filename(word.start, word.end, match["name"], prefix))
+        name, prefix = match["name"], match["prefix"]
+        if source[word.start:word.end] != word.raw.encode():
+            blocked_aliases.add(name)
             continue
-        files.append(_Filename(word.start + len(quote + prefix), word.end - len(quote), match["name"]))
-    return tuple(files)
+        quote = "" if word.raw == word.value else word.raw[:1]
+        if quote in {"", "'", '"'} and word.raw == f"{quote}{word.value}{quote}":
+            files.append(_Filename(word.start + len(quote + prefix), word.end - len(quote), name))
+        elif "'" not in word.raw and '"' not in word.raw:
+            files.append(_Filename(word.start, word.end, name, prefix))
+        else:
+            # Keep mixed quote nodes and every other spelling of this alias.
+            blocked_aliases.add(name)
+    return tuple(file for file in files if file.name not in blocked_aliases)
 
 
 def _filename_edits(

@@ -16,6 +16,7 @@ from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.collection_config import SourceDeclaration
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_schemas import CommandCandidatesTable, FilteredCommandsTable, LabelingAttemptsTable
+from codebench_pipeline.dataset_branches import BRANCH_BY_NAMESPACE
 from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, command_similarity_groups
 from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, select_commands
 from codebench_pipeline.dataset_registry import DatasetRegistry
@@ -42,6 +43,10 @@ class CommandSelectionTests(TestCase):
             "cat '/a\u0085/b'",
             "cat /a /b",
             *(f"base64 -w {width} ledger.txt" for width in (20, 40, 60, 80, 100)),
+            "cat ledger ././ledger",
+            "cat other ././ledger",
+            "cat ledger led'ger'",
+            "cat other led'ger'",
         )
         forms = []
         with analyzer.pinned_command_analysis(analyzer.command_analysis_digest()) as pinned:
@@ -56,9 +61,13 @@ class CommandSelectionTests(TestCase):
         assert [group.member_ids for group in command_similarity_groups(forms[:6], exact)] == [
             ("00",), ("01",), ("02", "03"), ("04",), ("05",),
         ]
-        (codec,) = command_similarity_groups(forms[6:])
+        (codec,) = command_similarity_groups(forms[6:11])
         assert codec.member_ids == ("06", "07", "08", "09", "10")
         assert codec.selected_ids == ("06", "07", "08")
+        assert forms[11].masked_words == ("cat", "__codebench_file_1__", "././__codebench_file_1__")
+        assert forms[12].masked_words == ("cat", "__codebench_file_1__", "././__codebench_file_2__")
+        assert forms[13].masked_command == commands[13]
+        assert forms[14].masked_command == "cat __codebench_file_1__ led'ger'"
 
     def test_only_selected_originals_reach_labeling(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
@@ -141,7 +150,7 @@ class CommandSelectionTests(TestCase):
         assert len(cats) == 3
         assert "cat 'docs file.txt'" in set(cats["command"])
         assert not cats["command"].str.contains("__codebench_file_").any()
-        extracted = CommandCandidatesTable.validate(view("dataset/command_candidates"))
+        extracted = CommandCandidatesTable.validate(view(BRANCH_BY_NAMESPACE["dataset"].terminal))
         receipt = RepositoryReceipt.model_validate_json(extracted.attrs[RECEIPT_ATTR])
         sources = REPOSITORY_CANDIDATES.validate_python(receipt.observations["candidates"])
         for candidate in cats.itertuples(index=False):

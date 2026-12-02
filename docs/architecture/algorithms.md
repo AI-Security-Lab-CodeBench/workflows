@@ -122,8 +122,9 @@ the same masking and selection for discovery seeds within each reviewed
 decision stratum; full-corpus verification still uses the entire train split.
 
 Comparison masks only the filename and comment spans supported by the rules
-masker. Repeated static filenames share a placeholder even across different
-shell quoting or escaping. For understood simple calls to the same executable, normalized native
+masker. Repeated static filenames share a placeholder across supported quoting
+and escaping; mixed quoting leaves all occurrences of that filename unchanged.
+For understood simple calls to the same executable, normalized native
 word edit distance is measured after masking; opaque and compound forms require
 an exact masked match. A form can join a group only if it is within
 `maximum_distance` of every member (default `0.34`). The farthest pair is
