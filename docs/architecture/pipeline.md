@@ -236,7 +236,8 @@ numbered seed and public invocation, searches using only its public program
 name and literal option spellings, and fetches a trusted manual. No operand
 values or shell source go to the provider. Qwen explains each distinct shown
 option, what it consumes, and how the operands are used in that invocation.
-Every claimed flag meaning needs a quote from the returned excerpt; otherwise
+Every claimed flag meaning cites a numbered passage, which the host records
+verbatim with the fetched page identity; otherwise
 the meaning is recorded as unknown. Search receipts, fetched pages and the
 seed-linked explanation are kept with the capture. A lookup failure supplies
 no documentation credit and does not prevent ungrounded train verification.

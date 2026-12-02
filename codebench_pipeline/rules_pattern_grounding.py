@@ -32,12 +32,25 @@ class FlagMeaning(ConfigArtifact):
     quote: str = Field(max_length=400, description="A supporting verbatim passage from the returned excerpt. Empty when unknown.")
 
 
-class ExplainCommand(ConfigArtifact):
-    page_id: str = Field(pattern=r"^[a-f0-9]{64}$")
-    flags: tuple[FlagMeaning, ...]
+class CommandReading(ConfigArtifact):
     operation: str = Field(min_length=1, max_length=600, description="What the selected invocation requests in this context.")
     operands: str = Field(min_length=1, max_length=600, description="Role of its inputs, outputs and other arguments.")
     limits: str = Field(min_length=1, max_length=600, description="What the manual or the observed shell structure does not establish.")
+
+
+class FlagReading(ConfigArtifact):
+    flag: str
+    meaning: str = Field(min_length=1, max_length=400, description="Meaning and operand consumed; use 'unknown' if unsupported.")
+    passage: int | None = Field(ge=1, description="Number of the supporting manual passage, or null for unknown.")
+
+
+class ExplainCommand(CommandReading):
+    flags: tuple[FlagReading, ...]
+
+
+class DocumentedCommand(CommandReading):
+    page_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    flags: tuple[FlagMeaning, ...]
 
 
 class CommandManualEvidence(ConfigArtifact):
@@ -47,7 +60,7 @@ class CommandManualEvidence(ConfigArtifact):
     program: str
     option_words: tuple[str, ...]
     retrieval: CaptureDocumentationEvidence
-    explanation: ExplainCommand | None = None
+    explanation: DocumentedCommand | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,17 +70,18 @@ class ManualInvocation:
     options: tuple[str, ...]
 
 
-def _passages(content: str, flags: tuple[str, ...]) -> str:
+def _passages(content: str, flags: tuple[str, ...]) -> tuple[str, ...]:
     # Include literal sightings from the fetched page. A short cluster may
     # have individually documented members; this is retrieval, not parsing.
     terms = list(flags)
     terms.extend(f"-{c}" for f in flags if not f.startswith("--") and len(f) > 2 for c in f[1:])
-    passages = [content[:700]]
+    passages = [content[:400]]
     for term in dict.fromkeys(terms):
         found = re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", content)
         if found is not None:
-            passages.append(content[max(0, found.start()-140):found.end()+420])
-    return "\n[…]\n".join(dict.fromkeys(passages))[:4500]
+            start = max(0, found.start()-90)
+            passages.append(content[start:start+400])
+    return tuple(dict.fromkeys(passages))[:11]
 
 
 @dataclass(slots=True)
@@ -76,7 +90,8 @@ class PatternManual:
     calls: dict[tuple[int, int], ManualInvocation]
     selected: GroundCommand | None = None
     page_id: str | None = None
-    explanation: ExplainCommand | None = None
+    explanation: DocumentedCommand | None = None
+    passages: tuple[str, ...] = ()
     flags: tuple[str, ...] = field(default=())
     explanation_attempts: int = 0
 
@@ -101,10 +116,13 @@ class PatternManual:
             if fetch.page_id is not None:
                 self.page_id = fetch.page_id
                 page = self.live.pages[fetch.page_id]
+                self.passages = _passages(page.content, self.flags)
                 return _JSON.validate_python({
                     "status": "manual_fetched", "seed": choice.seed, "call": choice.call, "program": invocation.program,
-                    "option_words": self.flags, "page_id": fetch.page_id, "url": page.url,
-                    "untrusted_manual_excerpt": _passages(page.content, self.flags),
+                    "option_words": list(self.flags), "page_id": fetch.page_id, "url": page.url,
+                    "untrusted_manual_passages": [
+                        {"number": i, "text": text} for i, text in enumerate(self.passages, 1)
+                    ],
                 })
         return {"status": "manual_unavailable", "reason": receipt.error or "no_usable_trusted_page"}
 
@@ -113,17 +131,22 @@ class PatternManual:
         self.explanation_attempts += 1
         explanation = ExplainCommand.model_validate_json(arguments)
         flags = [item.flag for item in explanation.flags]
-        if not pending or explanation.page_id != self.page_id or sorted(flags) != sorted(self.flags):
+        if not pending or self.page_id is None or sorted(flags) != sorted(self.flags):
             raise EvaluationError(Diagnostic(code="manual_reference", message=(
-                "Use the returned page_id and explain each distinct option_words token exactly once, including unknowns."
+                "Explain each distinct option_words token exactly once, including unknowns."
             )))
-        excerpt = _passages(self.live.pages[explanation.page_id].content, self.flags)
-        if any((item.meaning.strip().lower() != "unknown" and not item.quote.strip())
-               or item.quote not in excerpt for item in explanation.flags):
-            raise EvaluationError(Diagnostic(code="manual_quote", message=(
-                "Quote the returned excerpt for each documented meaning. If unsupported use meaning 'unknown' and an empty quote."
-            )))
-        self.explanation = explanation
+        references: list[FlagMeaning] = []
+        for item in explanation.flags:
+            if (item.passage is None) != (item.meaning.strip().lower() == "unknown") or (
+                item.passage is not None and item.passage > len(self.passages)
+            ):
+                raise EvaluationError(Diagnostic(code="manual_reference", message=(
+                    "For each documented meaning cite a supplied passage number. Otherwise use 'unknown' and null."
+                )))
+            references.append(FlagMeaning(flag=item.flag, meaning=item.meaning,
+                                          quote=self.passages[item.passage-1] if item.passage is not None else ""))
+        self.explanation = DocumentedCommand(page_id=self.page_id, flags=tuple(references),
+            operation=explanation.operation, operands=explanation.operands, limits=explanation.limits)
         return {"status": "explanation_recorded", "page_id": self.page_id}
 
     def evidence(self) -> CommandManualEvidence | None:

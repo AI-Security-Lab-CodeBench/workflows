@@ -29,6 +29,7 @@ from codebench_pipeline.dataset_cli import configure_rules
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.keenable_provider import admit_tool_dispatch
+from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.live_grounding import LiveHit, QueryInput, _Page
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.openai_transport import HTTPResponse
@@ -205,11 +206,11 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             seed, calls = next((seed, calls) for seed, calls in case["manual_calls"].items() if calls)
             return "ground_command", {"seed": int(seed), "call": calls[0]}
         manual = prior[0]["evidence"]
-        assert manual["status"] == "manual_fetched" and "Synthetic manual" in manual["untrusted_manual_excerpt"]
+        assert manual["status"] == "manual_fetched" and "Synthetic manual" in manual["untrusted_manual_passages"][0]["text"]
         if len(prior) == 1:
-            return "explain_command", {"page_id": manual["page_id"],
+            return "explain_command", {
                 "flags": [{"flag": f, "meaning": "Synthetic display option; consumes no operand.",
-                           "quote": "the display option consumes no operand"}
+                           "passage": 1}
                           for f in manual["option_words"]],
                 "operation": "Requests a display operation.", "operands": "The input is a literal operand.",
                 "limits": "The example does not establish a runtime outcome."}
@@ -518,7 +519,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
     manual_url = "https://manual.test/reference"
 
     async def retrieve(key, operation, _maximum, _observe):
-        assert key == "synthetic-manual-key"
+        if key != "synthetic-manual-key":
+            raise RuntimeError("Expected the isolated manual fixture credential")
         await admit_tool_dispatch()
         if isinstance(operation.request, QueryInput):
             assert operation.request.query.startswith("site:manual.test ")
@@ -528,7 +530,9 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         text = "Synthetic manual: the display option consumes no operand."
         return _Page(url=manual_url, content=text), sha256(text.encode()).hexdigest(), len(text)
 
-    monkeypatch.setenv("PATTERN_TEST_MANUAL_KEY", "synthetic-manual-key")
+    monkeypatch.setattr(LabelingRuntime, "for_home", staticmethod(
+        lambda home: LabelingRuntime(home, {"PATTERN_TEST_MANUAL_KEY": "synthetic-manual-key"}.get)
+    ))
     monkeypatch.setattr("codebench_pipeline.live_grounding._retrieve", retrieve)
 
     def reply(request: httpx2.Request) -> httpx2.Response:
