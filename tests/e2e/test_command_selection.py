@@ -37,11 +37,28 @@ class CommandSelectionTests(TestCase):
     def test_shortlist_limits_fake_labeling_to_original_winner(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True)
+        docs = fixture.repositories[2]
+        docs.file("pages/common/docker.md", (
+            "# Docker\n\n- Inspect service tags:\n\n`docker compose list-tags`\n\n"
+            "- Display the version of the client:\n\n`docker compose version`\n"
+        ).encode())
         settings = CommandSelectionSettings(shortlist=LabelingShortlist(
-            budget=1, require_source_context=True, queries={"CAT-3.3": RetrievalQuery(objects="compose", actions="ps",
-                                                         intents=["compose ps"])},
+            budget=1, require_source_context=True, administrative_objects="tags",
+            queries={"CAT-3.3": RetrievalQuery(
+                objects="compose service", actions="ps list", anchors="docker", intents=["compose ps"],
+                material_actions="prune remove",
+            )},
         ))
-        spec = fixture.spec.model_copy(update={"command_similarity": settings})
+        collection = fixture.spec.declared_collection
+        assert collection is not None
+        spec = fixture.spec.model_copy(update={
+            "command_similarity": settings,
+            "declared_collection": collection.model_copy(update={
+                "documentation_crawl": SourceDeclaration.from_declaration(
+                    repository_branch_fixture("documentation", (docs,))
+                ),
+            }),
+        })
         DatasetRegistry(home).register(spec)
         refresh_registered_configuration(spec.dataset_id, home)
         instance = self.enterContext(dataset_instance(home))
@@ -63,6 +80,7 @@ class CommandSelectionTests(TestCase):
 
         filtered = FilteredCommandsTable.validate(read("filtered_commands"))
         eligible = filtered.loc[filtered["filter_decision"] == "eligible"]
+        assert {"docker compose list-tags", "docker compose version"} <= set(eligible["command"])
         selected = FilteredCommandsTable.validate(read("deduplicated_commands"))
         assert list(selected["command"]) == ["docker compose ps"]
         evidence = selected.attrs[COMMAND_SELECTION_EVIDENCE]
