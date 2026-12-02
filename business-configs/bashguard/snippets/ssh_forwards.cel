@@ -1,6 +1,6 @@
-tree.Statements.size() != 1 ? [] :
+tree.Statements.size() != 1 || !tree.Statements[0].cliIs('ssh') ? [] :
 cel.bind(opts, tree.Statements[0].optionParts(
-  'ssh', '-4 -6 -C -M -N -n -q -T -v', '-i -o -p -S -l -L -R', '-N', ':', 1
+  'ssh', '-4 -6 -C -f -M -N -n -q -T -v', '-D -i -o -p -S -l -L -R', '-N -o -p', ':', 1
 ).filter(o, o.Flag == '-L' || o.Flag == '-R'),
 opts.all(o, cel.bind(f, o.Fields, cel.bind(n, f.size(),
   (n == 3 || n == 4) &&
