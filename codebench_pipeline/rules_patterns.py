@@ -559,6 +559,10 @@ class _Search:
         if proposal.decision.category != self.category:
             raise EvaluationError(Diagnostic(code="requirement_category", message="Use this capture category"))
         query = proposal.query
+        if query.relation and not query.relation.bounded():
+            raise EvaluationError(Diagnostic(code="unbounded_program", message=(
+                "Program names may be used for search. To verify a requirement, add an observed positive constraint."
+            )))
         if proposal.decision.action == "allow" and not (query.simple and query.exact):
             raise EvaluationError(Diagnostic(
                 code="allow_scope", message="Use an exact simple invocation for allow.",
