@@ -64,7 +64,14 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     assert wrong_length["status"] == "witness_not_matched"
     assert wrong_length["word_counts_of_calls_starting_with_your_prefix"] == [3]
     assert contradictory["status"] == "conflicting_labels" and contradictory["scanned"] == len(rows)
+    assert contradictory["counterexamples"][0]["id"] == rows[2].id
     assert not anchored.can_submit()
+    assert anchored.can_probe()
+    repeat = anchored.probe_seeds(json.dumps({"hypotheses": [
+        {"seed": 1, "action": "ask", "query": {"prefix": ["reader", "-n"], "exact": True}},
+    ]})).evidence
+    assert repeat and repeat["hypotheses"][0]["status"] == "previously_probed"
+    assert not anchored.can_probe()
     session = _PatternBatch(search)
     rejected = {"query": {"prefix": ["reader", "-n"]}, "decision": ask.model_dump()}
     conflict = session.verify(json.dumps(rejected)).evidence
