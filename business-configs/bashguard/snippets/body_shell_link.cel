@@ -1,0 +1,4 @@
+(snip_curl_body_link + snip_wget_body_link).filter(l,
+  has(l.To.Program) && l.To.Program == 'bash' &&
+  (l.To.Args.size() == 0 || snip_bash_stdin_flag ||
+   (l.To.Args.size() == 1 && has(l.To.Args[0].PublicToken) && l.To.Args[0].PublicToken == '--')))

@@ -42,6 +42,14 @@ evaluation of the exact fixture and original train rows.
 Matched rows also replay with two sets of benign names at the same confirmed
 filename positions, without changing other syntax or collapsing distinct names.
 
+**Construction snippets.** A rules registration may pin the searchable CEL
+library with `snippet_library_sha256`. The configuration mapper passes the
+verified snapshot only to construction. Search and read are traced agent
+tools; they are not discovery tools. Each retained draft records the IDs of
+its helpers, including transitive dependencies. The finalizer replays the
+expanded, guarded rule on all train rows and rejects a stale library pin.
+See [registration and replay](local-pattern-waves.md#registered-construction-snippets).
+
 Capture can call `inspect` on a known train row or inert synthetic fixture and
 follow the returned named CEL paths. `preview` compiles a guarded AST or simple
 CEL predicate without labels and evaluates at most four examples, returning

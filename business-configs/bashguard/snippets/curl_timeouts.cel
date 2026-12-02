@@ -1,0 +1,7 @@
+tree.Statements.size() != 1 ? [] :
+cel.bind(opts, tree.Statements[0].optionParts(
+  'curl', '-f -s -S -L --silent --show-error --location --fail',
+  '-m --max-time --connect-timeout -o --output', '', '', 1
+).filter(o, o.Flag == '-m' || o.Flag == '--connect-timeout' || o.Flag == '--max-time'),
+opts.all(o, o.Fields[0].Class == 'decimal') ?
+opts.map(o, {'option': o.Flag, 'seconds': o.Fields[0].Number}) : unresolved())

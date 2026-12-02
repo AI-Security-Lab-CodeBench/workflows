@@ -115,6 +115,7 @@ def configure_rules(
                     update={"sha256": guide_sha256 or previous.prompt_guide.sha256}
                 ),
                 sample=previous.sample,
+                snippet_library_sha256=previous.snippet_library_sha256,
                 pattern_temperature=previous.pattern_temperature,
                 pattern_batching=previous.pattern_batching,
                 pattern_documentation=previous.pattern_documentation,
@@ -122,6 +123,7 @@ def configure_rules(
             payload = policy.model_dump_json().encode()
             approved = RegisteredRules.approve(
                 payload, sha256(payload), historical.guide if guide_sha256 is None else read_rules_guide(),
+                saved_library=historical.snippet_library,
             )
             if path.exists() and RegisteredRules.model_validate_json(manager.read_private(path)) != approved:
                 raise IntegrityError("An approved rules policy already exists; use --config to replace it")

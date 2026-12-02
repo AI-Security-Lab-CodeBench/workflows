@@ -93,20 +93,23 @@ checking the next option. Output-to-file and informational modes remain outside
 that proof. Public argument observations include the exact `-s` and `-qO-`
 spellings; their meaning still depends on which invocation owns the argument.
 
-Logical tree v3 exposes a supported literal `ssh` TCP forwarding request on
-the owning argument word. `has(a.ForwardOption)` guards `a.ForwardOption`
-(`-L` or `-R`), `a.BindScope` (`default`, `wildcard`, `loopback`, or `address`),
-and integer `a.ListenPort` and `a.TargetPort`. A joined option carries the same
-fields as its detached operand. Inspect all four on the **same** word.
-Neither host spelling is exposed by these fields. They describe the written
-request, not effective configuration, service identity, or authorization.
+Logical tree v4 replaces the v3 SSH-specific fields with a generic call operation:
+`call.optionParts(program, switches, valued, trailing, separator, positionals)`. Arguments
+are literals: a public executable name, three space-separated option lists and
+a single delimiter (`:`, `=`, `,`, `/`) or `''` for the whole value, and the
+required number of positional operands (0–8). Only listed options can follow the first positional. Attached
+short operands, short flag clusters, `--long=value`, and `--` are handled
+without treating a consumed operand as a new option. Dynamic or unrepresented
+CLI syntax is unknown; a different literal program yields an empty list.
 
-The projection accepts ordinary literal calls, numeric TCP ports and
-`[bind_address:]port:host:hostport`. Supported no-argument options are
-`-4 -6 -C -M -N -n -q -T -v`; `-i -o -p -S -l` consume their own arguments.
-A destination is required; trailing `-N` is supported. Remote commands,
-dynamic words, unsupported options and socket forwarding leave these fields
-absent. An omitted bind address is `default`; it does not prove a loopback bind.
+Each entry carries `Flag` (`''` for the positional) and `Fields`. A field has
+a lexical `Class` and a bounded unsigned `Number` (`-1` for non-decimals);
+bracketed fields keep internal delimiters. Private host, path and argument
+spellings are not returned. Snippets interpret these facts as roles;
+`unresolved()` returns CEL unknown for an unsupported form. For example,
+`business-configs/bashguard/snippets/ssh_forwards.cel` defines forwarding
+direction and port ownership, not a decision. Replay historical v3 bundles
+with their pinned v3 executable.
 
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`

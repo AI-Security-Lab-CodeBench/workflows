@@ -1,0 +1,5 @@
+has(tree.DirectPipeline) && tree.DirectPipeline.Links.exists(l,
+  has(l.To.Program) && l.To.Program == 'bash' && l.To.Args.size() > 0 &&
+  has(l.To.Args[0].PublicFlag) && l.To.Args[0].PublicFlag == '-s' &&
+  l.To.Args.all(a, a.Static) &&
+  (l.To.Args.size() == 1 || (has(l.To.Args[1].PublicToken) && l.To.Args[1].PublicToken == '--')))

@@ -9,6 +9,7 @@ from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_contracts import Category
+from codebench_pipeline.rules_snippets import Snippet, SnippetInfo, SnippetLibrary
 from codebench_pipeline.storage import IntegrityError, open_directory, open_regular_file
 from codebench_pipeline.typed_config import ConfigArtifact
 
@@ -72,6 +73,7 @@ DEFAULT_PATTERN_BATCHING: Final = PatternBatching()
 class RulesPolicy(ConfigArtifact):
     runtime: RulesRuntime
     prompt_guide: GuidePin
+    snippet_library_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     categories: tuple[Category, ...] = Field(min_length=1)
     sample: SampleSelection = DEFAULT_SAMPLE
     pattern_documentation: LiveGroundingConfig | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -96,6 +98,7 @@ class RegisteredRules(ConfigArtifact):
     registration: RulesPolicy
     digest: Digest
     guide: str
+    snippet_library: SnippetLibrary | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def verify_guide(self) -> Self:
@@ -103,13 +106,18 @@ class RegisteredRules(ConfigArtifact):
         if len(guide) > _MAX_CONFIG_BYTES or sha256(guide) != self.registration.prompt_guide.sha256:
             raise IntegrityError("Rules guide differs from the registered checksum")
         PromptGuide.model_validate_json(guide)
+        if self.registration.snippet_library_sha256 != (self.snippet_library.digest if self.snippet_library else None):
+            raise IntegrityError("Snippet library differs from the registered checksum")
         return self
 
     @classmethod
-    def approve(cls, payload: bytes, expected_sha256: str, guide: str) -> Self:
+    def approve(cls, payload: bytes, expected_sha256: str, guide: str, *, saved_library: SnippetLibrary | None = None) -> Self:
         if len(payload) > _MAX_CONFIG_BYTES or sha256(payload) != expected_sha256:
             raise IntegrityError("Rules registration digest mismatch")
-        return cls(registration=RulesPolicy.model_validate_json(payload), digest=expected_sha256, guide=guide)
+        registration = RulesPolicy.model_validate_json(payload)
+        if registration.snippet_library_sha256 and saved_library is None:
+            saved_library = read_snippet_library()
+        return cls(registration=registration, digest=expected_sha256, guide=guide, snippet_library=saved_library)
 
 
 class HistoricalRulesPolicy(RulesPolicy):
@@ -121,6 +129,29 @@ class HistoricalRegisteredRules(ConfigArtifact):
     registration: HistoricalRulesPolicy
     digest: Digest
     guide: str
+    snippet_library: SnippetLibrary | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class _SnippetIndex(ConfigArtifact):
+    snippets: tuple[SnippetInfo, ...] = Field(min_length=1, max_length=128)
+
+
+def read_snippet_library() -> SnippetLibrary:
+    directory = _DEFAULT_CONFIGURATION / "snippets"
+    with open_directory(directory) as handle:
+        with open_regular_file(handle, "index.json") as stream:
+            payload = stream.read(65537)
+        if len(payload) > 65536:
+            raise IntegrityError("Snippet index exceeds 65536 bytes")
+        index = _SnippetIndex.model_validate_json(payload)
+        snippets: list[Snippet] = []
+        for item in index.snippets:
+            with open_regular_file(handle, item.id + ".cel") as stream:
+                source = stream.read(4097)
+            if len(source) > 4096:
+                raise IntegrityError("Snippet source exceeds 4096 bytes")
+            snippets.append(Snippet(**item.model_dump(), cel=source.decode().strip()))
+    return SnippetLibrary(snippets=tuple(snippets))
 
 
 def read_rules_guide() -> str:

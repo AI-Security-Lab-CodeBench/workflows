@@ -93,6 +93,7 @@ func predicateEnv() (*cel.Env, error) {
 			reflect.TypeOf(analyze.Node{}), reflect.TypeOf(analyze.Call{}),
 			reflect.TypeOf(analyze.PipelineFacts{}), reflect.TypeOf(Context{}),
 			reflect.TypeOf(analyze.LogicalTree{}), reflect.TypeOf(analyze.LogicalNode{}),
+			reflect.TypeOf(analyze.CLIOption{}), reflect.TypeOf(analyze.CLIField{}),
 		),
 		nativeAST,
 		logicalAPI,

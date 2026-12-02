@@ -1,0 +1,3 @@
+tree.Statements.filter(s, s.Kind == 'Call' &&
+  s.Redirects.exists(r, r.DefaultStdinRead || (r.Operator == '<' && r.Descriptor == 0)) &&
+  s.Redirects.exists(r, r.Operator == '>' && (r.Fd == 'default' || r.Descriptor == 1)))

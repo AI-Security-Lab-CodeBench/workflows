@@ -118,6 +118,13 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
 
 ## Pattern discovery belongs to the capturer
 
+- Command semantics belong in registered CEL snippets. Never add utility-specific
+  option grammars, Go recognizers, logical-tree fields, or constructor prompt
+  recipes to implement a learned condition. Search the snippet library first.
+  Add or compose a tested, decision-free snippet when a command is missing.
+  A new native primitive must be command-independent and exercised by at
+  least two unrelated utilities. A benchmark miss does not justify an exception.
+
 - The capturer must infer each business operation, its decision boundary and
   its proposed matcher from evidence. The host may select masked rows, expose
   generic syntax and argument relationships, search, and verify proposals.

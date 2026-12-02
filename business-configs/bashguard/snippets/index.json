@@ -1,0 +1,14 @@
+{
+  "snippets": [
+    {"id":"frpc_version_flags","scope":"simple","result":"list of option records with Flag","description":"Standalone frpc version queries: observes -v or --version without positional arguments. Select one spelling as required; this fact does not authorize an allow."},
+    {"id":"command_string_calls","scope":"ast","result":"list of top-level call nodes","description":"Literal bash -c or python3 -c selecting a command string, without extra arguments. Identifies the interpreter invocation only, not the contents or effect of embedded code."},
+    {"id":"file_input_output","scope":"ast","result":"list of top-level call nodes","description":"Calls with both a stdin file redirect and stdout file redirect on the same statement, e.g. envsubst or cat. No inference about file identity, content or success."},
+    {"id":"curl_body_link","scope":"ast","result":"list of direct pipeline links (zero or one)","description":"curl HTTP(S) response body on default stdout, including quiet, redirect-following and bounded timeout options. Excludes file output and informational modes. Select the receiver separately."},
+    {"id":"wget_body_link","scope":"ast","result":"list of direct pipeline links (zero or one)","description":"wget HTTP body on stdout via -O -, including bundled -qO- and a --post-data operand. Select receiver and required literal flags separately. Does not verify shell stdin."},
+    {"id":"ssh_forwards","scope":"ast","result":"list of {option, bind_scope, listen_port, target_port}","description":"Standalone ssh TCP -L or -R forwards, one record per owning option. No hosts or authorization; unsupported syntax is unknown."},
+    {"id":"curl_timeouts","scope":"ast","result":"list of {option, seconds}","description":"Standalone curl transfer with explicit integer --connect-timeout, --max-time or -m operands. Not evidence of response routing."},
+    {"id":"body_shell_link","scope":"ast","result":"list of direct pipeline links (zero or one)","description":"Direct curl or wget HTTP response body consumed by bash stdin. Inspect From and To to select a producer and consumer. No decision or endpoint trust."},
+    {"id":"bash_stdin_flag","scope":"ast","result":"bool","description":"Direct pipeline receiver is bash with an explicit initial -s stdin script selector. Does not establish which producer writes the bytes."},
+    {"id":"zrok_version","scope":"simple","result":"bool","description":"Standalone literal zrok version with no additional arguments."}
+  ]
+}

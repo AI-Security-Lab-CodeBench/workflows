@@ -79,3 +79,21 @@ even one required row. Only after freezing the bundle does the CLI read test.
 Compare action confusion as well as exact-tuple precision and coverage. Consistency
 within a generated train stratum is not evidence that the benchmark uses the same
 action policy for that stratum.
+
+### Registered construction snippets
+
+The rules config accepts `snippet_library_sha256`. Compute the pin using
+`python -c 'from codebench_pipeline.rules_registration_config import read_snippet_library; print(read_snippet_library().digest)'`.
+The index and its named `.cel` files live in `business-configs/bashguard/snippets/`.
+Registration verifies the complete library and snapshots it in `global_config`.
+Only `map_rules_construction_config` supplies the source bodies to the agent
+workbench. An older registration without the pin has no library. Finalization
+and evaluation compare the pin; they never reread the checkout.
+
+Construction searches by utility or operation, reads a helper's contract, then
+uses `snip_<id>` in `preview` or `test_draft`. Scope must match. The workbench
+binds the approved CEL body and its same-scope dependencies lexically; an
+unknown dependency or cycle blocks registration. Guarded CEL compilation and the normal
+cost, fixture and full-support checks apply to the expanded rule. Candidates
+retain the helper IDs and frozen predicates contain the exact bodies. Add new
+helpers as data, register a new pin, and rebuild construction before finalizing.

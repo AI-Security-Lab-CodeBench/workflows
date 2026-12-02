@@ -46,7 +46,12 @@ from codebench_pipeline.rules_patterns import (
     PatternCapture,
     capture_patterns,
 )
-from codebench_pipeline.rules_registration_config import PatternBatching, RulesPolicy, SampleCount
+from codebench_pipeline.rules_registration_config import (
+    PatternBatching,
+    RulesPolicy,
+    SampleCount,
+    read_snippet_library,
+)
 from codebench_pipeline.rules_sample_assets import sample_key
 from codebench_pipeline.rules_sampling import RulesSample, sample_corpus
 from codebench_pipeline.runtime_instance import dataset_instance
@@ -98,6 +103,8 @@ def _when(command: str) -> str:
 
 
 def _matches(expression: str, scope: str, row: dict) -> bool:
+    if expression == "cel.bind(snip_zrok_version, (argv == ['zrok', 'version']), (snip_zrok_version))":
+        return scope == "simple" and row["command"] == "zrok version"
     if expression == _DATE_PREDICATE:
         return row["command"] == "date" or (scope == "ast" and row["command"] == _REDIRECTED_DATE)
     if expression in {"has(tree.DirectPipeline)", "has(tree.DirectPipeline) && (\nhas(tree.DirectPipeline)\n)"}:
@@ -335,6 +342,21 @@ def _complete(request: dict, *, empty: bool) -> dict:
                     tool, arguments = "keep_draft", {"draft": 3}
                 case _:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Drafts await train replay."}
+        elif command == "zrok version":
+            match turn:
+                case 1:
+                    tool, arguments = "search_snippets", {"query": "zrok"}
+                case 2:
+                    assert json.loads(messages[-1]["content"])["evidence"]["matches"][0]["id"] == "zrok_version"
+                    tool, arguments = "read_snippet", {"id": "zrok_version"}
+                case 3:
+                    name = json.loads(messages[-1]["content"])["evidence"]["variable"]
+                    tool, arguments = "test_draft", _draft(case, command, name)
+                case 4:
+                    assert json.loads(messages[-1]["content"])["preview_draft"] == 1
+                    tool, arguments = "keep_draft", {"draft": 1}
+                case _:
+                    tool, arguments = "finish", {"status": "implemented", "explanation": "Reused the tested snippet."}
         else:
             match turn:
                 case 1:
@@ -436,6 +458,16 @@ def _assert_data_tabs(
     service = ArtifactDataService(DatasetArtifactCatalog(home, instance), definitions)
     with TestClient(make_dataset_api(None, None, 3000, artifacts=service), base_url=origin) as client:
         headers = {"Origin": origin}
+        config_key = ["datasets", "map_rules_construction_config"]
+        partitions = client.post("/artifacts/partitions", headers=headers, json={"asset_key": config_key})
+        assert ArtifactPartitions.model_validate_json(partitions.content).partitions == tuple(sorted(categories))
+        config = client.post("/artifacts/data", headers=headers, json={"asset_key": config_key, "partition_key": "CAT-3"})
+        settings = ArtifactJSON.model_validate_json(config.content).value
+        assert isinstance(settings, dict)
+        if not empty:
+            assert settings["snippet_library"] == {"snippets": [
+                {"id": item.id, "scope": item.scope, "result": item.result} for item in read_snippet_library().snippets
+            ]}
         for split, commands in (("train", _TRAIN), ("test", _TEST)):
             key = [split, "merged_rows"]
             response = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key})
@@ -581,6 +613,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         policy = RulesPolicy.model_validate({
             "categories": categories, "runtime": {"base_url": services.origin, "version": _RUNTIME},
             "prompt_guide": {"path": "guide.json", "sha256": sha256(_GUIDE.read_bytes()).hexdigest()},
+            "snippet_library_sha256": None if empty else read_snippet_library().digest,
             "sample": {"count": 3},
             "pattern_documentation": None if empty else {
                 "allowed_domains": ["manual.test"], "keenable_api_key_env": "PATTERN_TEST_MANUAL_KEY",
@@ -689,6 +722,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             for path, request in services.calls if path == "/v1/evaluate"
         )
         finalized = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
+        assert finalized.pins.snippet_library_sha256 == policy.snippet_library_sha256
         assert finalized.train_scope == "full" and finalized.pins.train.row_count == len(_TRAIN)
         assert finalized.finalization_policy_version == FINALIZATION_POLICY_VERSION
         assert len(finalized.training.command_hashes) == len(_TRAIN)
@@ -698,6 +732,10 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         if not empty:
             allow = next(rule for rule in finalized.bundle.rules if rule.labels.action == "allow")
             assert allow.capture_allow_shapes == (("zrok", "version"),)
+            build = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-3"), Construction)
+            assert build.snippet_library_sha256 == policy.snippet_library_sha256
+            assert build.decisions[0].candidates[0].snippet_ids == ("zrok_version",)
+            assert "cel.bind(snip_zrok_version," in allow.when
             assert no_operand.package.rule in finalized.bundle.rules
             assert duplicate.package.rule not in finalized.bundle.rules
             assert one_operand.package.rule in finalized.bundle.rules

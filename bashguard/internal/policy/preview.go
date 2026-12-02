@@ -2,6 +2,8 @@ package policy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,9 +82,13 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 		return result, nil
 	}
 	recordReads := true
+	projections := sha256.New()
 	tree.Observe(func(path, name string, v any) {
 		if !recordReads {
 			return
+		}
+		if name == "optionParts" {
+			fmt.Fprintf(projections, "%s:%v;", path, v)
 		}
 		if len(result.Reads) < 16 && path != "" {
 			result.Reads = append(result.Reads, TreeRead{path, name, summarize(v)})
@@ -111,7 +117,7 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 	if traceErr == nil && sameDecision && details != nil && details.State() != nil {
 		p.trace(details, &result)
 	}
-	result.Digest = logicalDigest(tree)
+	result.Digest = logicalDigest(tree) + hex.EncodeToString(projections.Sum(nil))
 	return result, nil
 }
 

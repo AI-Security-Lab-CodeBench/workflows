@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -27,7 +28,7 @@ var captureTokens = func() map[string]struct{} {
 		"?(", "*(", "+(", "@(", "!(",
 		"-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", "-e", "-s", "-z", "-r", "-t", "-x",
 		"-p", "-S", "-k", "-g", "-G", "-O", "-N", "-o", "-R",
-		"wildcard", "loopback", "address",
+		"wildcard", "loopback", "address", "decimal", "fraction", "empty", "dash", "http_url",
 	} {
 		tokens[token] = struct{}{}
 	}
@@ -36,12 +37,26 @@ var captureTokens = func() map[string]struct{} {
 
 func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 	var issue error
+	grammarLiterals := make(map[int64]bool)
+	rawInputs := false
 	ast.PreOrderVisit(checked.NativeRep().Expr(), ast.NewExprVisitor(func(expr ast.Expr) {
 		if issue != nil {
 			return
 		}
 		switch expr.Kind() {
+		case ast.MapKind:
+			for _, entry := range expr.AsMap().Entries() {
+				key := entry.AsMapEntry().Key()
+				if key.Kind() == ast.LiteralKind {
+					if s, ok := key.AsLiteral().(types.String); ok && recordKey.MatchString(string(s)) {
+						grammarLiterals[key.ID()] = true
+					}
+				}
+			}
 		case ast.IdentKind:
+			if slices.Contains([]string{"argv", "calls", "ast", "ast_nodes", "nodes", "source"}, expr.AsIdent()) {
+				rawInputs = true
+			}
 			if expr.AsIdent() == "source" {
 				issue = captureError(rule, "learned predicates cannot read raw Bash source")
 			}
@@ -50,13 +65,43 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 				issue = captureError(rule, "learned predicates cannot read raw or positional AST values")
 			}
 		case ast.CallKind:
+			call := expr.AsCall()
+			if call.FunctionName() == "optionParts" {
+				for i, arg := range call.Args() {
+					if arg.Kind() != ast.LiteralKind {
+						issue = captureError(rule, "optionParts requires a literal CLI grammar")
+						return
+					}
+					if i == 5 {
+						count, ok := arg.AsLiteral().(types.Int)
+						if !ok || count < 0 || count > 8 {
+							issue = captureError(rule, "positional operand count must be between zero and eight")
+						}
+						continue
+					}
+					s, ok := arg.AsLiteral().(types.String)
+					if !ok || !validGrammarArg(i, string(s)) {
+						issue = captureError(rule, "invalid optionParts CLI grammar")
+						return
+					}
+					grammarLiterals[arg.ID()] = true
+				}
+			}
+			if call.FunctionName() == "_==_" && len(call.Args()) == 2 {
+				left, right := call.Args()[0], call.Args()[1]
+				if left.Kind() == ast.SelectKind && left.AsSelect().FieldName() == "Flag" && right.Kind() == ast.LiteralKind {
+					if s, ok := right.AsLiteral().(types.String); ok && cliFlag.MatchString(string(s)) {
+						grammarLiterals[right.ID()] = true
+					}
+				}
+			}
 			if slices.Contains([]string{"start", "end", "offset"}, expr.AsCall().FunctionName()) {
 				issue = captureError(rule, "learned predicates cannot read raw or positional AST values")
 			}
 		case ast.LiteralKind:
 			switch value := expr.AsLiteral().(type) {
 			case types.String:
-				if _, ok := captureTokens[string(value)]; !ok && !analyze.PublicToken(string(value)) {
+				if _, ok := captureTokens[string(value)]; !ok && !analyze.PublicToken(string(value)) && !grammarLiterals[expr.ID()] {
 					issue = captureError(rule, "use documented public tokens and structural AST symbols, not raw literals")
 				}
 			case types.Bytes:
@@ -65,7 +110,33 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 		default:
 		}
 	}))
+	if issue == nil && rawInputs && len(grammarLiterals) != 0 {
+		return captureError(rule, "CLI grammar and record literals may only be used over the logical tree")
+	}
 	return issue
+}
+
+var cliFlag = regexp.MustCompile(`^(?:-[a-zA-Z0-9]|--[a-zA-Z0-9][a-zA-Z0-9-]{0,40})$`)
+var recordKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+func validGrammarArg(index int, value string) bool {
+	switch index {
+	case 0:
+		return captureProgramPattern.MatchString(value)
+	case 1, 2, 3:
+		if len(value) > 256 {
+			return false
+		}
+		for _, flag := range strings.Fields(value) {
+			if !cliFlag.MatchString(flag) {
+				return false
+			}
+		}
+		return true
+	case 4:
+		return value == "" || len(value) == 1 && strings.Contains(":=,/", value)
+	}
+	return false
 }
 
 func captureError(rule Rule, message string) error {

@@ -9,7 +9,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-const LogicalVersion = 3
+const LogicalVersion = 4
 
 type LogicalTree struct {
 	Statements        []*LogicalNode
@@ -23,8 +23,6 @@ type LogicalTree struct {
 type LogicalNode struct {
 	Kind, Operator, Program, Fd, PublicFlag, PublicToken string
 	Descriptor                                           int64
-	ForwardOption, BindScope                             string
-	ListenPort, TargetPort                               int64
 	Static, DefaultStdinRead, Negated, Background        bool
 	Coprocess, Disown, Opaque                            bool
 	HttpResponseBodyStdout, ShellSourceStdin             bool
@@ -41,6 +39,7 @@ type LogicalNode struct {
 	path         string
 	read         func(string, string, any)
 	ordinaryCall bool
+	words        []Word
 }
 
 func (n *LogicalNode) Observe(field string, value any) {
@@ -109,6 +108,7 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 		node.ordinaryCall = ordinaryPipelineCall(stmt)
 		call := b.calls[int(cmd.Pos().Offset())]
 		if node.ordinaryCall {
+			node.words = call.Words
 			facts := pipelineCallFacts(call)
 			node.HttpResponseBodyStdout, node.ShellSourceStdin = facts.HttpResponseBodyStdout, facts.ShellSourceStdin
 		}
@@ -120,9 +120,6 @@ func (b logicalBuilder) statement(stmt *syntax.Stmt) *LogicalNode {
 			node.Head = b.wordList(cmd.Args[0])
 			for _, arg := range cmd.Args[1:] {
 				node.Args = append(node.Args, b.word(arg, true))
-			}
-			if node.ordinaryCall && node.Program == "ssh" {
-				markForwardOperands(call.Words[1:], node.Args)
 			}
 		}
 		node.Assignments = b.assignments(cmd.Assigns)
@@ -337,8 +334,6 @@ func (n *LogicalNode) FieldKnown(field string) bool {
 		return n.PublicFlag != ""
 	case "PublicToken":
 		return n.PublicToken != ""
-	case "ForwardOption", "BindScope", "ListenPort", "TargetPort":
-		return n.ForwardOption != ""
 	case "HttpResponseBodyStdout":
 		return n.HttpResponseBodyStdout || n.ordinaryCall && n.Program != "" && n.Program != "curl" && n.Program != "wget"
 	case "ShellSourceStdin":
