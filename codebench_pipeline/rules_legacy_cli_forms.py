@@ -1,4 +1,4 @@
-"""Recognize bounded literal command forms, without resolving paths or executing anything."""
+"""Frozen evaluator for persisted requirements from before agent-only discovery."""
 
 from enum import StrEnum
 from ipaddress import ip_address

@@ -116,6 +116,21 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
   `origin/master` are authorized without asking again. Verify both refs point
   to the same commit after the push. No force-push or AI attribution.
 
+## Pattern discovery belongs to the capturer
+
+- The capturer must infer each business operation, its decision boundary and
+  its proposed matcher from evidence. The host may select masked rows, expose
+  generic syntax and argument relationships, search, and verify proposals.
+  Never put a command-specific recognizer, a menu of business forms, a
+  precomputed proposal, or a judge's answer in the capture path or prompt.
+  Having the model confirm or submit a host-written hypothesis is not discovery.
+- A judge miss is an evaluation case, not an implementation specification for
+  that command. Tune general capabilities and use unrelated synthetic commands
+  to test them. Keep held-out cases and private evidence out of code. Demonstrate
+  authorship with the model's proposal in the call trace, then verify its receipt.
+  Isolate any matching logic needed solely to replay old records from all
+  model-facing schemas and tools.
+
 ## Change the pipeline
 
 - Use the canonical implementation. Read [orchestration](docs/architecture/pipeline.md)

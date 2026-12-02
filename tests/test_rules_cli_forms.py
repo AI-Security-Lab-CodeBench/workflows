@@ -1,7 +1,7 @@
 import pytest
 
 from codebench_pipeline.rules_capture_facts import NativeAnalysis, NativeCall, NativeNode, NativeWord
-from codebench_pipeline.rules_cli_forms import CliForm, cli_form
+from codebench_pipeline.rules_legacy_cli_forms import CliForm, cli_form
 from codebench_pipeline.rules_patterns import PatternQuery
 
 

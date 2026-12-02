@@ -194,6 +194,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
 
     if "submitted_count" in case:
         return finish(bool(case["submitted_count"]))
+    assert set(case) == {"category", "train_rows", "rows"}
     assert "BashGuard" not in messages[0]["content"]
     category = case["category"]
     prior = [json.loads(message["content"]) for message in messages[2:] if message["role"] == "tool"]
@@ -256,15 +257,8 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
     if step < 2 * len(candidates):
         candidate = candidates[step // 2]
         if step % 2 == 0:
-            if category == "CAT-3":
-                (lead,) = case["leads"]
-                assert lead["origin"] == "batch_seed" and lead["evidence_id"] in {row["id"] for row in case["rows"]}
-                assert lead["decision"] == candidate["decision"] and lead["support"] == 1
-                return "verify_lead", {}
             return "verify_train", candidate
         assert prior[-1]["evidence"]["status"] == "verified"
-        if category == "CAT-3":
-            assert prior[-1]["evidence"]["lead_number"] == 1 and not prior[-1]["evidence"]["remaining_leads"]
         return "submit_requirement", {"requirement_id": prior[-1]["evidence"]["requirement_id"]}
     return finish(True)
 
@@ -335,6 +329,7 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 case _:
                     tool, arguments = "finish", {"status": "implemented", "explanation": "Fixtures passed."}
     offered = {entry["function"]["name"] for entry in request["tools"]}
+    assert offered.isdisjoint({"verify_lead", "verify_contrast"})
     assert tool in offered
     if case.get("category") == "CAT-6" and turn == 5:
         assert offered.isdisjoint({"grep_train", "lookup_train_row", "submit_requirement"})
