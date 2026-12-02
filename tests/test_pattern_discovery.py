@@ -87,8 +87,12 @@ def test_agent_queries_earn_verified_submission_references() -> None:
         assert feedback.evidence and feedback.evidence["counterexample_count"] == 0
         (near_miss,) = [w for w in feedback.evidence["witnesses"] if w["kind"] == "near_miss"]
         assert near_miss["gold"]["action"] == "allow" and near_miss["id"] not in {rows[i].id for i in expected}
-        session.submit(json.dumps({"requirement_id": feedback.evidence["requirement_id"],
-                                   "operation": "the requested display mode uses the reviewed option"}))
+        submission = {"requirement_id": feedback.evidence["requirement_id"], "unchecked_assumption": ""}
+        with pytest.raises(EvaluationError, match="verb phrase"):
+            session.submit(json.dumps({**submission, "verb_phrase": "Deny a request for the display mode"}))
+        session.submit(json.dumps({**submission, "verb_phrase": "requests the reviewed display mode."}))
+        assert search.requirements[submission["requirement_id"]].requirement_text.startswith(
+            "WHEN the command requests the reviewed display mode, Bashguard SHALL")
         assert {rows[i].id for i in expected} == set(search.requirements[
             feedback.evidence["requirement_id"]
         ].receipt.positive_ids)
