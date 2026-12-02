@@ -204,9 +204,18 @@ def test_target_scope_is_separate_from_bind_scope(checked_client: _CheckedClient
         "ssh -R '0.0.0.0:8123:fixture.invalid:8124' peer.invalid",
         "ssh -R '0.0.0.0:8123:localhost:8124' peer.invalid",
         "ssh -R 'localhost:8123:fixture.invalid:8124' peer.invalid",
+        "ssh -R '0.0.0.0:8123:fixture.invalid:8124' peer.invalid -o BatchMode=yes -N",
     )))
     assert [r.result.status if r.result else None for r in checked_client.preview(when, inputs).results] == [
-        "match", "no_match", "no_match"]
+        "match", "no_match", "no_match", "match"]
+    unrelated = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((
+        "cut -f 1,3 < fixture", "ssh -N -D 8123 -R '8124:localhost:8125' peer.invalid",
+        "ssh peer.invalid printf -R '0.0.0.0:8123:fixture.invalid:8124'",
+    )))
+    result = checked_client.preview(when, unrelated)
+    assert result.results[0].result and result.results[0].result.status == "no_match"
+    assert result.results[1].result and result.results[1].result.status == "no_match"
+    assert result.results[2].result and result.results[2].result.status != "match"
 
 
 def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: str) -> None:
