@@ -341,6 +341,7 @@ class _CallView(ConfigArtifact):
     program: str
     word_count: int
     option_words: tuple[str, ...]
+    manual_flags: tuple[str, ...] = Field(default=(), exclude=True)
     inside: tuple[str, ...]
     redirects: tuple[str, ...]
 
@@ -362,13 +363,20 @@ def _seed_view(row: CaptureRow, doc: NativeAnalysis | None, number: int) -> _See
             if not fullmatch(_PROGRAM_TOKEN, program) or program not in bounded.masked_command:
                 continue
             options: list[str] = []
+            manual_flags: list[str] = []
             for word in call.words[1:]:
                 if not word.static or word.value == "--":
                     break
                 if fullmatch(_OPTION_TOKEN, word.value) and word.value in bounded.masked_command:
                     options.append(word.value)
+                    manual_flags.append(word.value)
+                elif word.value.startswith("--") and "=" in word.value:
+                    name = word.value.partition("=")[0]
+                    if fullmatch(_OPTION_TOKEN, name) and name in bounded.masked_command:
+                        manual_flags.append(name)
             path = ancestors(doc, call) or ()
             calls.append(_CallView(program=program, word_count=len(call.words), option_words=tuple(options[:12]),
+                manual_flags=tuple(dict.fromkeys(manual_flags))[:8],
                 inside=tuple(n.kind for n in path if n.kind not in {"File", "Stmt"}),
                 redirects=tuple(n.operator for n in doc.nodes if path and path[0].kind == "Stmt"
                                 and n.parent == path[0].id and n.kind == "Redirect")))
@@ -900,7 +908,7 @@ def capture_patterns(
         witnesses = tuple(_seed_view(row, analyses[row.id].analysis, n)
                           for n, row in enumerate(batch.rows, 1))
         session = _PatternBatch(search, witnesses)
-        calls = {(row.number, i): ManualInvocation(row.id, call.program, call.option_words)
+        calls = {(row.number, i): ManualInvocation(row.id, call.program, call.manual_flags)
                  for row in witnesses for i, call in enumerate(row.calls, 1) if call.program in PUBLIC_MANUALS}
         manual = PatternManual(live, calls) if live is not None and calls else None
         manual_calls = {row.number: tuple(i for n, i in calls if n == row.number) for row in witnesses} if manual else {}

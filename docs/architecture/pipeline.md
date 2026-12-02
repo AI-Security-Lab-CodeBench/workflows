@@ -233,8 +233,9 @@ with a scoped `pattern_documentation` configuration. It uses the shared
 organization admission ledger and that configuration’s trusted origins. The
 first configured domain is used as the search site. Each batch chooses a
 numbered seed and public invocation, searches using only its public program
-name and literal option spellings, and fetches a trusted manual. No operand
-values or shell source go to the provider. Qwen explains each distinct shown
+name and a fixed manual-search phrase, and fetches a trusted manual. The worker
+locates the flags in that page locally; neither option tokens (which can carry
+attached values), operand values, nor shell source go to the provider. Qwen explains each distinct shown
 option, what it consumes, and how the operands are used in that invocation.
 Every claimed flag meaning cites a numbered passage, which the host records
 verbatim with the fetched page identity; otherwise

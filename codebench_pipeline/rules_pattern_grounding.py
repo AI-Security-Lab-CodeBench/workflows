@@ -105,8 +105,9 @@ class PatternManual:
             raise EvaluationError(Diagnostic(code="manual_scope", message="Select an available seed and call in manual_calls."))
         self.selected = choice
         self.flags = tuple(dict.fromkeys(f for f in invocation.options if _OPTION.fullmatch(f) and len(f) <= 64))[:8]
-        # Never send the seed, operand values, shell text, or labels to search.
-        subject = f"{invocation.program} {' '.join(self.flags)} official manual options option arguments input output operands"
+        # A token resembling a short-option cluster can contain an attached
+        # private value. Locate options locally in the fetched public manual.
+        subject = f"{invocation.program} command manual synopsis description options arguments operands"
         domains = self.live.config.allowed_domains
         query = (f"site:{domains[0]} " if domains else "") + subject
         ids = [invocation.row_id]

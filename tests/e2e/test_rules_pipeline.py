@@ -524,6 +524,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         await admit_tool_dispatch()
         if isinstance(operation.request, QueryInput):
             assert operation.request.query.startswith("site:manual.test ")
+            assert operation.request.query.split()[2:] == "command manual synopsis description options arguments operands".split()
             assert not any(word in operation.request.query for word in ("train:", "hello", "example.txt", "CAT-"))
             return (LiveHit(url=manual_url, snippet="Search result only"),)
         assert operation.request.url == manual_url
