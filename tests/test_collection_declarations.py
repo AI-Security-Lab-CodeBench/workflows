@@ -297,7 +297,7 @@ class CollectionDeclarationTests(TestCase):
         payload: dict[str, JsonValue] = original.model_dump(mode="json")
         payload["transform"] = {
             "parser_id": "cheatsheets_front_matter",
-            "sha256": original.transform.sha256,
+            "sha256": "c72984484228cb6366f7747b242e08118cd7093895ae41c654c082d56a4d1055",
             "options_json": old_options,
             "batch_size": 17,
         }

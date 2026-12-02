@@ -40,7 +40,7 @@ class CheatsheetFrontMatterTests(TestCase):
         ):
             authorize_adapter(transform)
 
-    def test_parser_skips_only_valid_initial_metadata_and_preserves_original_command_spans(self) -> None:
+    def test_parser_extracts_examples_without_promoting_prose_and_preserves_original_spans(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         run = RepositoryRun(home, "cat3-fixture", "front-matter")
         shipped = repository_config_fixture()
@@ -48,14 +48,41 @@ class CheatsheetFrontMatterTests(TestCase):
         sheet = (
             "---\r\n"
             "title: Caf\u00e9 examples\r\n"
+            "notes: |\r\n"
+            "  ---\r\n"
+            "  7z l metadata-only\r\n"
             "tags: [ compression ]\r\n"
             "---\r\n"
             "# Archives\r\n"
             "7z l 'sample archive.7z'\r\n"
             "---\r\n"
             "7z t 'sample archive.7z'\r\n"
+            "7z [Args] [archive.7z]\r\n"
+            "7z is an archive utility.\r\n"
+            "A file archiver with highest compression ratio\r\n"
+            "Args:\r\n"
+            "a       add\r\n"
+            "- Sort archive entries: 7z l archive.7z | sort\r\n"
+            "# Read defaults\r\n"
+            "7z\r\n"
+            "sudo 7z l example.7z\r\n"
+            "7z lists archive contents.\r\n"
+            "```console\r\n"
+            "$ 7z t example.7z\r\n"
+            "Everything is Ok\r\n"
+            "```\r\n"
+            "```python title='Not a shell example'\r\n"
+            "$ 7z l reject.7z\r\n"
+            "```\r\n"
+            "cat <<ONE <<TWO\r\n"
+            "7z l payload-first\r\n"
+            "ONE\r\n"
+            "7z l payload-second\r\n"
+            "TWO\r\n"
+            "7z l $((1 << 2))\r\n"
+            "7z t '<<END'\r\n"
         ).encode()
-        plain = b"---\nprintf '%s\\n' literal\n---\n"
+        plain = b"---\n$ printf '%s\\n' literal\n---\n"
         fixture.file("7z", sheet)
         fixture.file("plain", plain)
         config = shipped.model_copy(update={"dataset": (fixture.declaration(),)})
@@ -79,7 +106,7 @@ class CheatsheetFrontMatterTests(TestCase):
         evidence = TypeAdapter(dict[str, dict[str, JsonValue]]).validate_python(
             receipt.observations["candidates"]
         )
-        rows_by_file: dict[str, list[tuple[JsonValue, JsonValue]]] = {"7z": [], "plain": []}
+        rows_by_file: dict[str, list[JsonValue]] = {"7z": [], "plain": []}
         for row in frame_records(rows):
             candidate = evidence[str(row["candidate_id"])]
             filename = str(candidate["source_url"]).rsplit("/", 1)[1]
@@ -91,18 +118,22 @@ class CheatsheetFrontMatterTests(TestCase):
             if filename == "7z":
                 self.assertNotIn("tags:", str(row["context"]))
                 self.assertNotIn("title:", str(row["context"]))
-            rows_by_file[filename].append((row["command"], row["source_position"]))
+                self.assertNotIn("metadata-only", str(row["context"]))
+            rows_by_file[filename].append(row["command"])
         self.assertEqual(
             rows_by_file["7z"],
             [
-                ("7z l 'sample archive.7z'", "document; lines 6:6"),
-                ("---", "document; lines 7:7"),
-                ("7z t 'sample archive.7z'", "document; lines 8:8"),
+                "7z l 'sample archive.7z'",
+                "7z t 'sample archive.7z'",
+                "7z l archive.7z | sort",
+                "7z",
+                "sudo 7z l example.7z",
+                "7z t example.7z",
+                "7z l $((1 << 2))",
+                "7z t '<<END'",
             ],
         )
-        self.assertEqual(
-            [command for command, _ in rows_by_file["plain"]], ["---", "printf '%s\\n' literal", "---"]
-        )
+        self.assertEqual(rows_by_file["plain"], ["printf '%s\\n' literal"])
 
     def test_prepared_manifest_still_executes_the_original_parser_pin(self) -> None:
         manifest = Path("business-configs/manifests/cat3/datasets.json")

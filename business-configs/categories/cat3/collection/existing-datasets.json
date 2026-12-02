@@ -21,8 +21,8 @@
       "source_type": "community_command_corpus",
       "provenance_type": "human_collected",
       "parser": {
-        "parser_id": "cheatsheets_front_matter",
-        "sha256": "c72984484228cb6366f7747b242e08118cd7093895ae41c654c082d56a4d1055"
+        "parser_id": "cheatsheet_examples",
+        "sha256": "4169a162e9fa213ba1caa4656febb2d74d3e45e14ae1ff724564f8f5d0b8bb86"
       }
     },
     {
