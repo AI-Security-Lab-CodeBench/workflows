@@ -17,6 +17,7 @@ from codebench_pipeline.rules_capture_facts import (
     AnalysisRow,
     CaptureRow,
     NativeAnalysis,
+    NativeCall,
     project_row,
 )
 from codebench_pipeline.rules_capture_facts import _mask_command as mask_command  # pyright: ignore[reportPrivateUsage]
@@ -107,7 +108,7 @@ class _InvocationFields(ConfigArtifact):
         default=(), max_length=6, description="Require each of these syntax node kinds anywhere in the command.",
     )
     relation: CallRelation | None = Field(default=None, exclude_if=lambda value: value is None,
-                                          description="A standalone condition on a selected call and optionally its pipe consumer.")
+                                          description="Condition on the same invocation as prefix, optionally with its pipe consumer.")
 
 
 class PatternQuery(_InvocationFields):
@@ -122,25 +123,21 @@ class PatternQuery(_InvocationFields):
 
     @model_validator(mode="after")
     def meaningful_condition(self) -> Self:
-        if self.relation is not None:
-            if self.prefix or self.exact or self.flag or self.option_sets or self.simple or self.node_kinds or self.pipeline or self.form:
-                raise ValueError("A call relation is a standalone condition")
-            return self
+        if self.relation and self.prefix and self.prefix[0] != self.relation.invocation.program:
+            raise ValueError("The prefix and relation select the same invocation and must name the same program")
         if self.option_sets and (len(self.prefix) != 1 or self.form or self.flag or self.exact):
             raise ValueError("For option_sets provide just the program prefix, without exact, flag or form")
         if self.form is not None:
-            if self.prefix or self.node_kinds or self.pipeline or self.simple or self.exact or self.flag:
+            if self.prefix or self.node_kinds or self.pipeline or self.simple or self.exact or self.flag or self.relation:
                 raise ValueError("A whole-script operation is already a complete condition")
             return self
-        if (not self.prefix and self.pipeline is None and not self.node_kinds) or (
+        if (not self.prefix and self.pipeline is None and not self.node_kinds and not self.relation) or (
             (self.exact or self.flag is not None) and not self.prefix
         ) or (self.exact and self.flag is not None):
             raise ValueError("Provide a structural condition; exact and flag require a call prefix and are alternatives")
         return self
 
     def describe(self) -> str:
-        if self.relation:
-            return "WHEN the parsed invocation satisfies " + self.relation.model_dump_json(exclude_defaults=True)
         if self.form is not None:
             return ("WHEN the script contains only a literal operation, optionally preceded by a literal cd, "
                     "with only input redirections if present, and " + self.form.description)
@@ -173,11 +170,12 @@ class PatternQuery(_InvocationFields):
             if self.option_sets:
                 invocation += f" with a complete leading option set from {json.dumps(self.option_sets)}"
             clauses.append(invocation)
+        if self.relation:
+            subject = "that invocation" if self.prefix else "the parsed invocation"
+            clauses.append(f"{subject} satisfies " + self.relation.model_dump_json(exclude_defaults=True))
         return "WHEN " + "; and ".join(clauses)
 
     def matches(self, doc: NativeAnalysis) -> bool | None:
-        if self.relation:
-            return self.relation.matches(doc)
         if self.form is not None:
             return cli_form(doc) == self.form
         if self.simple and not doc.eligible:
@@ -192,42 +190,42 @@ class PatternQuery(_InvocationFields):
                 pipeline.left.http_response_body_stdout and pipeline.right.shell_source_stdin
             ):
                 return False
+        if self.relation:
+            return self.relation.matches(doc, self._matches_words if self.prefix else None)
         if not self.prefix:
             return True
         unknown = False
         for call in doc.calls:
-            words = tuple(word.value if word.static else None for word in call.words)
-            if self.exact and len(words) != len(self.prefix):
-                continue
-            if any(seen is not None and seen != wanted for seen, wanted in zip(words, self.prefix)):
-                continue
-            if None in words[:len(self.prefix)]:
-                unknown = True
-                continue
-            if words[:len(self.prefix)] != self.prefix:
-                continue
-            if self.option_sets:
-                if None in words[1:]:
-                    unknown = True
-                    continue
-                options = _leading_options(words[1:])
-                if options is not None and any(options == tuple(sorted(spelling)) for spelling in self.option_sets):
-                    return True
-                continue
-            if self.flag is not None:
-                tail = words[len(self.prefix):]
-                option_end = tail.index("--") if "--" in tail else len(tail)
-                # A dynamic preceding word could introduce an option boundary.
-                if "--" in self.prefix:
-                    continue
-                if self.flag not in tail[:option_end]:
-                    unknown |= None in tail[:option_end]
-                    continue
-                if None in tail[:tail.index(self.flag)]:
-                    unknown = True
-                    continue
-            return True
+            result = self._matches_words(call)
+            if result is True:
+                return True
+            unknown |= result is None
         return None if unknown else False
+
+    def _matches_words(self, call: NativeCall) -> bool | None:
+        words = tuple(word.value if word.static else None for word in call.words)
+        if self.exact and len(words) != len(self.prefix):
+            return False
+        if any(seen is not None and seen != wanted for seen, wanted in zip(words, self.prefix)):
+            return False
+        if None in words[:len(self.prefix)]:
+            return None
+        if words[:len(self.prefix)] != self.prefix:
+            return False
+        if self.option_sets:
+            if None in words[1:]:
+                return None
+            options = _leading_options(words[1:])
+            return options is not None and any(options == tuple(sorted(spelling)) for spelling in self.option_sets)
+        if self.flag is None:
+            return True
+        if "--" in self.prefix:
+            return False
+        tail = words[len(self.prefix):]
+        option_end = tail.index("--") if "--" in tail else len(tail)
+        if self.flag not in tail[:option_end]:
+            return None if None in tail[:option_end] else False
+        return None if None in tail[:tail.index(self.flag)] else True
 
 
 class _StoredSpec(ConfigArtifact):
@@ -587,7 +585,7 @@ class _Search:
             ))
         receipt = verify_requirement(self.train, self.analyses, proposal)
         if (receipt.status == "verified" and len(query.prefix) == 1 and not query.exact and not query.flag and not query.option_sets
-                and not query.pipeline and not query.node_kinds):
+                and not query.pipeline and not query.node_kinds and not query.relation):
             raise EvaluationError(Diagnostic(
                 code="unbounded_program", message="A program name alone leaves all operation modes open. Refine the condition.",
             ))
@@ -863,7 +861,7 @@ def capture_patterns(
         session = _PatternBatch(search, witnesses)
         run = Conversation(
             prompt="First use probe_seeds to propose distinct conditions for numbered seed witnesses. "
-                   "For a questionable operation, prefer a standalone relation query. Select an invocation you "
+                   "For a questionable operation, select an invocation you "
                    "observe, identify its required or excluded literal option tokens, enclosed context or attached "
                    "redirection. When the evidence is a direct pipe, bind the producer as invocation and its "
                    "consumer as pipes_to, with each one's own conditions. An adjacent pair tests an option followed "

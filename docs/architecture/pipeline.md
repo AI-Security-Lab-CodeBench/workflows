@@ -220,6 +220,9 @@ a `relation` over one invocation or a direct producer-to-consumer pipe. Tests
 for present or absent option tokens and adjacent symbolic operands apply to
 one invocation before `--`. A redirect on a different statement does not
 satisfy the test. Unresolved attachments and dynamic arguments remain unknown.
+When the agent combines a relation with a word prefix, both must match the
+same invocation (the producer for a pipe). Whole-command constraints such as
+`simple` and `pipeline` still apply to the entire script.
 Full-train verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.

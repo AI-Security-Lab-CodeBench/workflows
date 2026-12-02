@@ -55,3 +55,15 @@ def test_attachment_is_on_the_selected_call_statement() -> None:
     outer = nodes[-1].model_copy(update={"parent": 1})
     assert condition.matches(doc.model_copy(update={"nodes": (*nodes[:-1], outer)}), call) is False
     assert condition.matches(doc.model_copy(update={"nodes": ()}), call) is None
+
+
+def test_word_and_relation_conditions_cannot_be_satisfied_by_different_calls() -> None:
+    relation = CallRelation(invocation=CallCondition(program="formatter", has=("--totals",)))
+    query = DiscoveryQuery(prefix=("formatter", "--short"), relation=relation).predicate()
+    split = NativeAnalysis(eligible=False, reasons=(), nodes=(), calls=(
+        _call(0, ("formatter", "--short")), _call(30, ("formatter", "--totals"))))
+    assert query.matches(split) is False
+    together = split.model_copy(update={"calls": (_call(0, ("formatter", "--short", "--totals")),)})
+    assert query.matches(together) is True
+    assert query.model_copy(update={"simple": True}).matches(together) is False
+    assert query.model_copy(update={"pipeline": "direct"}).matches(together) is False
