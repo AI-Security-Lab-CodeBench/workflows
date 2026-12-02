@@ -22,6 +22,7 @@ from codebench_pipeline.dataframe_schemas import (
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
 from codebench_pipeline.dataset_branches import Branch
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE
 from codebench_pipeline.dataset_config import DeduplicationPolicy
 from codebench_pipeline.stage_configuration import (
     CategoryEligibilityConfig,
@@ -32,11 +33,13 @@ from codebench_pipeline.typed_config import ConfigArtifact
 type Annotations = DataFrame[ProposedAnnotationsTable]
 FINALIZATION_TABLE_IO: Final = "finalization_table_io_manager"
 EVIDENCE_ATTRIBUTES: Final = {
+    "deduplicated_commands": COMMAND_SELECTION_EVIDENCE,
     "deduplicated_annotations": "duplicates",
     "category_eligible_annotations": "category_exclusions",
 }
 PROJECTION_SCHEMAS: Final = {
     "filtered_commands": FilteredCommandsTable,
+    "deduplicated_commands": FilteredCommandsTable,
     "proposed_annotations": ProposedAnnotationsTable,
     "labeling_failures": LabelingFailuresTable,
     "merged_command_candidates": CommandCandidatesTable,
@@ -99,6 +102,19 @@ class FilteringInput:
 
 
 FILTERING_INPUT: Final = PythonObjectDagsterType(python_type=FilteringInput, name="FilteringInput")
+
+
+@dataclass(slots=True)
+class CommandSelectionInput:
+    commands: DataFrame[FilteredCommandsTable]
+    signature: str | None = None
+    cached: pd.DataFrame | None = None
+    analyzer_digest: str | None = None
+
+
+COMMAND_SELECTION_INPUT: Final = PythonObjectDagsterType(
+    python_type=CommandSelectionInput, name="CommandSelectionInput"
+)
 
 
 @dataclass(frozen=True, slots=True)

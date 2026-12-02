@@ -764,15 +764,16 @@ def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) 
     thread_ids = set()
     logs = []
     digest = "f" * 64
-    gold = Labels.model_validate(_labels("CAT-3", "allow"))
+    gold = Labels.model_validate(_labels("CAT-3", "ask"))
     train = Corpus(split="train", digest=digest, sources=(CorpusSource(category="CAT-3", url="fixture", sha256=digest),),
-                   rows=tuple(CorpusRow(id=f"train:{digest}:{i}", command="pwd -P", gold=gold) for i in range(count)))
+                   rows=tuple(CorpusRow(id=f"train:{digest}:{i}", command=f"echo -n fixture-{i}", gold=gold)
+                              for i in range(count)))
     sample = sample_corpus(train, SampleCount(count=count))
 
     def action(messages, _case, *, empty):
         if len(messages) == 2:
-            return "probe_seeds", {"hypotheses": [{"seed": 1, "action": "allow",
-                "query": {"prefix": ["pwd", "-P"], "simple": True, "exact": True}}]}
+            return "probe_seeds", {"hypotheses": [{"seed": 1, "action": "ask",
+                "query": {"prefix": ["echo", "-n"], "simple": True}}]}
         feedback = json.loads(messages[-1]["content"])["evidence"]
         if "hypotheses" in feedback:
             feedback, = feedback["hypotheses"]

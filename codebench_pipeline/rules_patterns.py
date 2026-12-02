@@ -11,6 +11,7 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import Field, JsonValue, TypeAdapter, model_validator
 
 from codebench_pipeline.agent_trace import graph_log_context
+from codebench_pipeline.command_similarity import SIMILARITY_REVISION, CommandSimilarity
 from codebench_pipeline.live_grounding import LiveGrounding
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_agents import AgentTool, Conversation, Feedback, RuleAgent
@@ -401,12 +402,19 @@ class PatternFinish(PatternFinishInput):
     explanation: str
 
 
+class PatternSeedSelection(ConfigArtifact):
+    revision: str
+    settings: CommandSimilarity
+    representative_ids: tuple[str, ...]
+
+
 class PatternCapture(ConfigArtifact):
     category: Category
     train_digest: Digest
     train_rows: int
     seeds: SplitPin
     selection: SampleSelection
+    command_selection: PatternSeedSelection | None = Field(default=None, exclude_if=lambda value: value is None)
     parser_version: str
     guide_sha256: Digest
     inference_digest: Digest
@@ -415,6 +423,10 @@ class PatternCapture(ConfigArtifact):
     runs: tuple[AgentRun, ...]
     manuals: dict[str, CommandManualEvidence] = Field(default_factory=dict, exclude_if=lambda value: not value)
     finishes: tuple[PatternFinish | None, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    def uses_command_similarity(self, settings: CommandSimilarity) -> bool:
+        selected = self.command_selection
+        return selected is not None and selected.revision == SIMILARITY_REVISION and selected.settings == settings
 
 
 class _Seeds(ConfigArtifact):
@@ -876,7 +888,10 @@ def capture_patterns(
     search = _Search(train, category, analyses)
     facts = tuple(project_row(row.id, row.command, row.gold, analyses[row.id])
                   for row in seeds.for_capture(category).rows)
-    groups = capture_batches(train, facts, category, evidence_bytes=18 * 1024, rows_per_batch=batching.rows_per_batch)
+    groups = capture_batches(
+        train, facts, category, evidence_bytes=18 * 1024, rows_per_batch=batching.rows_per_batch,
+        similarity=batching.command_similarity,
+    )
     if not groups:
         raise EvaluationError(Diagnostic(code="missing_seeds", message="No seeds for the selected category"))
 
@@ -978,6 +993,10 @@ def capture_patterns(
     return PatternCapture(
         category=category, train_digest=train.digest, train_rows=len(train.rows),
         seeds=seeds.pin, selection=seeds.selection,
+        command_selection=PatternSeedSelection(
+            revision=SIMILARITY_REVISION, settings=batching.command_similarity,
+            representative_ids=tuple(row.id for group in groups for row in group.rows),
+        ),
         parser_version=client.runtime_version, guide_sha256=agent.guide_sha256, inference_digest=inference_digest,
         sources=tuple(source for source in train.sources if source.category == category),
         requirements=tuple(search.requirements.values()), runs=tuple(run for run, _, _ in results),

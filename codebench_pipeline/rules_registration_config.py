@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, JsonValue, field_validator, model_validator
 
+from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
@@ -60,6 +61,9 @@ DEFAULT_SAMPLE: Final = SampleCount(count=200)
 class PatternBatching(ConfigArtifact):
     rows_per_batch: int = Field(default=16, ge=1)
     parallel_batches: int = Field(default=32, ge=1, le=32)
+    command_similarity: CommandSimilarity = Field(
+        default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
+    )
 
 
 DEFAULT_PATTERN_BATCHING: Final = PatternBatching()

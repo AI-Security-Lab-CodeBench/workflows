@@ -41,7 +41,7 @@ from codebench_pipeline.config_assets import (
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS
 from codebench_pipeline.dataset_assets_annotations import annotation_assets
-from codebench_pipeline.dataset_assets_sources import category_rules, filtered_commands
+from codebench_pipeline.dataset_assets_sources import category_rules, deduplicated_commands, filtered_commands
 from codebench_pipeline.dataset_branches import COLLECTION_BRANCHES, DECLARED_SOURCE_STAGES, asset_branch
 from codebench_pipeline.dataset_dependencies import RELEASE_STAGES
 from codebench_pipeline.dataset_engine import scoped_code_versions
@@ -166,6 +166,7 @@ def build_definitions(home: Path) -> Definitions:
             category_rules,
             *(asset for branch in COLLECTION_BRANCHES for asset in declared_source_assets(branch)),
             filtered_commands,
+            deduplicated_commands,
             *annotation_assets(),
             *human_assets(),
             *finalization_assets(),
@@ -231,8 +232,8 @@ def build_definitions(home: Path) -> Definitions:
     ]
     preparation_job = UnresolvedAssetJobDefinition(
         name="prepare_dataset",
-        description="Acquire and filter all three branches before labeling.",
-        selection=AssetSelection.assets(filtered_commands, category_rules).upstream() - live_configuration,
+        description="Acquire, filter and deduplicate all three branches before labeling.",
+        selection=AssetSelection.assets(deduplicated_commands, category_rules).upstream() - live_configuration,
         config=build_config,
     )
     release_job = UnresolvedAssetJobDefinition(

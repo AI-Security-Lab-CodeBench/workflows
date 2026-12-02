@@ -19,10 +19,14 @@ class NativeDatasetCycle:
         self.sensor = sensor
         self.cursor = AssetDaemonCursor.empty()
 
-    def tick(self, instance: DagsterInstance, *, prepare_only: bool = False) -> tuple[RunRequest, ...]:
+    def tick(
+        self, instance: DagsterInstance, *, prepare_only: bool = False, through_labeling: bool = False,
+    ) -> tuple[RunRequest, ...]:
         selection = self.sensor.asset_selection
         if prepare_only:
-            selection &= AssetSelection.assets(["datasets", "filtered_commands"]).upstream()
+            selection &= AssetSelection.assets(["datasets", "deduplicated_commands"]).upstream()
+        if through_labeling:
+            selection &= AssetSelection.assets(["datasets", "labeling_attempts"]).upstream()
         requests, self.cursor, _ = AutomationTickEvaluationContext(
             evaluation_id=self.cursor.evaluation_id + 1,
             instance=instance,
@@ -42,13 +46,14 @@ class NativeDatasetCycle:
         instance: DagsterInstance,
         *,
         prepare_only: bool = False,
+        through_labeling: bool = False,
         partition: str | None = None,
         requested_assets: set[AssetKey] | None = None,
     ) -> dict[str, bool]:
         job = self.definitions.get_implicit_global_asset_job_def()
         materialized: dict[str, bool] = {}
         for _ in range(20):
-            requests = self.tick(instance, prepare_only=prepare_only)
+            requests = self.tick(instance, prepare_only=prepare_only, through_labeling=through_labeling)
             if not requests:
                 return materialized
             for request in requests:

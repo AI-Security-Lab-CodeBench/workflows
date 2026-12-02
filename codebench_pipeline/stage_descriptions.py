@@ -46,8 +46,7 @@ Patterns route candidates but never assign safety labels.
 **How it works:** Each candidate is matched against the category's command-family patterns,
 then checked for oversized text, unresolved placeholders, opaque shell constructs and
 unbalanced quotes. Every row is retained with either an eligible marker or a concrete
-quarantine reason. This deterministic pass decides what can proceed to labeling, not
-whether an eligible command is safe.
+ quarantine reason. Eligible rows proceed to command similarity selection.
 
 **Input:** All raw candidates, category command-family patterns and filtering settings.
 
@@ -58,6 +57,17 @@ whether an eligible command is safe.
 **Output:** `FilteredCommandsTable`, retaining every candidate and adding risk routing,
 `filter_decision` and `filter_reason`. Filtering does not assign safety labels.
 Quarantined records remain here, not in the downstream human-review queue.
+""",
+    "deduplicated_commands": """
+**How it works:** Parse filter-eligible commands with Bashguard. Compare masked forms
+in conservative similarity groups and retain up to three distinct forms per group by
+default, prioritizing the farthest pair and then the largest distance to the nearest
+selected form. Unavailable syntax and rows without a command are recorded separately.
+
+**Input:** Filter-eligible originals and command similarity settings.
+**Output:** Selected original rows with unchanged command values, context and provenance.
+The selection receipt records group membership and selected IDs. Only these rows are
+eligible for labeling.
 """,
     "labeling_attempts": """
 **How it works:** Take eligible commands in source-trust order and run a separate
@@ -70,7 +80,7 @@ Transient retries do not consume a model turn; server errors are recorded separa
 even if retrieval subsequently succeeds. There is no five-call total per row.
 Only fetched pages from configured trusted origins can support the label.
 
-**Input:** Eligible filtered commands, labeling rules and mapped inference settings.
+**Input:** Selected original commands, labeling rules and mapped inference settings.
 **Grounding and finalization:** `maximum_grounding_turns` counts full grounding
 iterations (default 5), not provider calls. A mixed response runs retrievals and
 ignores finalize; malformed nonterminal responses still spend an iteration.

@@ -6,7 +6,8 @@ from pandera.typing import DataFrame
 from pydantic import JsonValue, TypeAdapter
 
 from codebench_pipeline.batch_labeling_ranked import QUOTA_DEFERRED, QUOTA_RECEIPT
-from codebench_pipeline.dataframe_schemas import LabelingAttemptsTable, model_records
+from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, model_records
+from codebench_pipeline.dataset_command_selection import selection_reconciles
 from codebench_pipeline.dataset_finalization import normalized_command
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.grounding_sources import CandidateEvidence
@@ -34,6 +35,7 @@ class ReleaseInputs:
         stage: Literal[
             "merged_command_candidates",
             "filtered_commands",
+            "deduplicated_commands",
             "labeling_attempts",
             "proposed_annotations",
             "deduplicated_annotations",
@@ -156,9 +158,16 @@ def reconciled_counts(
     excluded_ids = {str(row["candidate_id"]) for row in category_exclusions}
     attempts_ids = _identity_set(attempts)
     dedup_ids, eligible_ids = _identity_set(dedup), _identity_set(eligible)
+    filter_ids = _identity_set(filtered.loc[filtered["filter_decision"] == "eligible"])
+    selected_ids = filter_ids
+    if "deduplicated_commands" in inputs.resolved.manifest.references:
+        selected = FilteredCommandsTable.validate(inputs.frame("deduplicated_commands"))
+        selected_ids = _identity_set(selected)
+        if not selection_reconciles(filter_ids, selected):
+            raise HumanReviewError("stale", "Command selection evidence does not reconcile with the filter")
     if (
         _identity_set(merged) != _identity_set(filtered)
-        or _identity_set(filtered.loc[filtered["filter_decision"] == "eligible"]) != attempts_ids
+        or selected_ids != attempts_ids
         or attempts_ids != success_ids | failure_ids
         or success_ids & failure_ids
         or _identity_set(attempts.loc[attempts["status"] == "success"]) != success_ids
@@ -184,6 +193,7 @@ def reconciled_counts(
     return {
         "candidates": len(merged),
         "eligible_to_label": len(attempts),
+        "removed_before_labeling": len(filter_ids) - len(selected_ids),
         "filter_decisions": {str(k): int(v) for k, v in filtered["filter_decision"].value_counts().items()},
         "supported": len(proposed),
         "unsupported": len(failures) - deferred,

@@ -133,7 +133,7 @@ def main() -> None:
     for name, help_text in {
         "status": "List project containers without changing anything",
         "up": "Start missing services without replacing existing containers",
-        "prepare": "Roll out published code and prepare CAT-3 through filtering, without labeling",
+        "prepare": "Roll out published code and prepare CAT-3 through command deduplication, without labeling",
         "stages": "List stages from the running code",
     }.items():
         commands.add_parser(name, help=help_text)

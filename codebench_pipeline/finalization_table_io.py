@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from shutil import rmtree
 from tempfile import TemporaryDirectory
+from typing import cast
 
 import pandas as pd
 import pandera.pandas as pa
@@ -21,15 +22,18 @@ from dagster import (
     JsonMetadataValue,
     MetadataValue,
     OutputContext,
+    TextMetadataValue,
     failure_hook,
     io_manager,
 )
 from dagster._core.events import AssetObservationData
 from pydantic import JsonValue
 
+from codebench_pipeline.bashguard_audit import BashGuardAnalyzer
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.collection_config import CollectionMergeConfig, DeclaredSourceStageConfig
 from codebench_pipeline.collection_stage_settings import collection_operation
+from codebench_pipeline.command_similarity import CommandSimilarity
 from codebench_pipeline.config_assets import ConfigRunIOManager, RegisteredConfig
 from codebench_pipeline.dataframe_io import AssetSnapshot, UpstreamTableReference, materialized_reference
 from codebench_pipeline.dataframe_schemas import (
@@ -46,6 +50,7 @@ from codebench_pipeline.dataset_branches import (
     DECLARED_SOURCE_STAGES,
     asset_branch,
 )
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE
 from codebench_pipeline.dataset_config import DeduplicationPolicy
 from codebench_pipeline.dataset_engine import (
     ReusedTable,
@@ -53,6 +58,7 @@ from codebench_pipeline.dataset_engine import (
     authorize_table_inputs,
     prepare_table_cache,
     record_table_output_metadata,
+    stage_signature,
 )
 from codebench_pipeline.dataset_storage_io import RegisteredDatasetTableIO
 from codebench_pipeline.documentation_authorization import SourceInventoryAuthorization, inventory_binding
@@ -69,6 +75,7 @@ from codebench_pipeline.finalization_table_asset import (
     PROJECTION_SCHEMAS,
     CollectionCacheInput,
     CollectionInput,
+    CommandSelectionInput,
     FilteringInput,
     FinalizationInput,
     LabelingInput,
@@ -76,7 +83,7 @@ from codebench_pipeline.finalization_table_asset import (
     ProjectionInput,
 )
 from codebench_pipeline.human_review import HumanReviewError
-from codebench_pipeline.input_provenance import input_materialization
+from codebench_pipeline.input_provenance import current_materialization, input_materialization
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.object_store import safe_key
 from codebench_pipeline.source_evidence import (
@@ -104,6 +111,7 @@ class _FinalizationStep:
     loaded: (
         FinalizationInput
         | FilteringInput
+        | CommandSelectionInput
         | LabelingInput
         | MergeInput
         | ProjectionInput
@@ -142,18 +150,22 @@ class _FinalizationStep:
 
 
 class FinalizationTableIO(IOManager):
-    def __init__(self, tables: RegisteredDatasetTableIO, configuration: ConfigRunIOManager) -> None:
+    def __init__(
+        self, tables: RegisteredDatasetTableIO, configuration: ConfigRunIOManager, analyzer: BashGuardAnalyzer,
+    ) -> None:
         self.tables = tables
         self.configuration = configuration
         self._scratch = TemporaryDirectory(prefix="dataset-steps-")
         self._scratch_root = Path(self._scratch.name)
         self.steps: dict[tuple[str, str], _FinalizationStep] = {}
+        self.analyzer = analyzer
 
     def load_input(
         self, context: InputContext
     ) -> (
         FinalizationInput
         | FilteringInput
+        | CommandSelectionInput
         | LabelingInput
         | MergeInput
         | ProjectionInput
@@ -198,7 +210,11 @@ class FinalizationTableIO(IOManager):
             if not isinstance(value, pd.DataFrame):
                 raise IntegrityError("Finalization annotations input must be a table")
             if step.stage == "labeling_attempts":
+                self._require_current_command_selection(context, snapshot, value)
                 result = step.loaded = LabelingInput(FilteredCommandsTable.validate(value))
+            elif step.stage == "deduplicated_commands":
+                self._require_current_filter(context, snapshot)
+                result = step.loaded = CommandSelectionInput(FilteredCommandsTable.validate(value))
             elif step.stage == "filtered_commands":
                 producer = input_materialization(context)
                 if (
@@ -226,6 +242,54 @@ class FinalizationTableIO(IOManager):
                 result = step.loaded = FinalizationInput(ProposedAnnotationsTable.validate(value))
         self._prepare(context, step)
         return result
+
+    def _require_processing_input(
+        self, context: InputContext, key: AssetKey, snapshot: AssetSnapshot,
+        config: ConfigArtifact, input_name: str, parent_stage: str,
+    ) -> AssetSnapshot:
+        partition = context.asset_partition_key
+        parent_key = AssetKey(["datasets", parent_stage])
+        try:
+            reference = self.tables.reference_at(parent_key.path, partition)
+            parent = AssetSnapshot(reference, self.tables.read_version(reference))
+        except FileNotFoundError as error:
+            raise HumanReviewError("stale", f"Materialize {parent_stage} before {key.path[-1]}") from error
+        producer = current_materialization(context.instance, key, partition)
+        evidence = producer.asset_materialization if producer is not None else None
+        signature = evidence.metadata.get("input_fingerprint") if evidence is not None else None
+        if (
+            producer is None or materialized_reference(context.instance, producer) != snapshot.reference
+            or not isinstance(signature, TextMetadataValue)
+            or signature.value != stage_signature(
+                key.path[-1], config, {input_name: parent.value},
+                source=self.tables.implementation_source, storage_identity=self.tables.storage.model_dump_json(),
+            )
+        ):
+            raise HumanReviewError("stale", f"Materialize current {key.path[-1]} before using its commands")
+        return parent
+
+    def _require_current_filter(self, context: InputContext, filtered: AssetSnapshot) -> None:
+        registered = self.tables.run_configuration(context.step_context.run_id, context.asset_partition_key)
+        self._require_processing_input(
+            context, AssetKey(["datasets", "filtered_commands"]), filtered,
+            registered.filter_config(), "command_candidates", "merged_command_candidates",
+        )
+
+    def _require_current_command_selection(
+        self, context: InputContext, selected: AssetSnapshot, frame: pd.DataFrame,
+    ) -> None:
+        registered = self.tables.run_configuration(context.step_context.run_id, context.asset_partition_key)
+        filtered = self._require_processing_input(
+            context, context.asset_key, selected, registered.scopes.deduplicated_commands, "commands", "filtered_commands",
+        )
+        self._require_current_filter(context, filtered)
+        if self._selection_parser_digest(frame) != self.analyzer.command_analysis_digest():
+            raise HumanReviewError("stale", "The command parser changed; materialize deduplicated_commands again")
+
+    @staticmethod
+    def _selection_parser_digest(frame: pd.DataFrame) -> object:
+        evidence = frame.attrs.get(COMMAND_SELECTION_EVIDENCE)
+        return cast(dict[str, object], evidence).get("analyzer_sha256") if isinstance(evidence, dict) else None
 
     def _load_collection(
         self, context: InputContext, step: _FinalizationStep
@@ -319,6 +383,14 @@ class FinalizationTableIO(IOManager):
         config: ConfigArtifact | TypedConfig = TypedConfig()
         inputs: dict[str, pd.DataFrame | CategoryRules]
         match loaded:
+            case CommandSelectionInput():
+                if not isinstance(mapped, CommandSimilarity):
+                    return
+                if mapped != registered.scopes.deduplicated_commands:
+                    raise IntegrityError("Mapped command similarity settings differ from the run configuration")
+                config = mapped
+                inputs = {"commands": loaded.commands}
+                loaded.analyzer_digest = self.analyzer.command_analysis_digest()
             case FilteringInput():
                 if not isinstance(mapped, FilterConfig):
                     return
@@ -394,6 +466,9 @@ class FinalizationTableIO(IOManager):
             evidence_attribute=EVIDENCE_ATTRIBUTES.get(step.stage),
             output_schema=step.output_schema,
         )
+        if isinstance(loaded, CommandSelectionInput) and step.reused is not None:
+            if self._selection_parser_digest(step.reused.table) != loaded.analyzer_digest:
+                step.reused = None
         if step.reused is None:
             step.attempt = uuid.uuid4().hex
         elif isinstance(loaded, FinalizationInput):
@@ -577,9 +652,11 @@ class FinalizationTableIO(IOManager):
         )
 
 
-@io_manager(required_resource_keys={"dataset_io_manager", "config_run_io_manager"})
+@io_manager(required_resource_keys={"dataset_io_manager", "config_run_io_manager", "bashguard_analyzer"})
 def finalization_table_io(context: InitResourceContext) -> IOManager:
-    return FinalizationTableIO(context.resources.dataset_io_manager, context.resources.config_run_io_manager)
+    return FinalizationTableIO(
+        context.resources.dataset_io_manager, context.resources.config_run_io_manager, context.resources.bashguard_analyzer,
+    )
 
 
 @failure_hook(required_resource_keys={FINALIZATION_TABLE_IO})

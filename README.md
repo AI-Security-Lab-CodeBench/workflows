@@ -47,7 +47,7 @@ different deployment file. `status` is read-only and works without env files.
 `up` starts missing services without replacing running ones. For an intentional
 application update, drain runs and use `prepare` from the clean published
 checkout. It recreates the workers after the idle check, updates ingress if
-needed, and prepares through filtering with build automation stopped.
+needed, and prepares through command deduplication with build automation stopped.
 Both commands bring up the production services before building or starting
 MLflow. If MLflow fails to build or become healthy, the command reports the
 failure without stopping Dagster or the UI.
@@ -90,4 +90,4 @@ runs before retiring the old stack. Keep operator credentials and unrelated
 data separate from the disposable dataset. `up` refuses to adopt unmarked
 containers or volumes and never deletes them, including an unmarked volume
 already using the reserved `codebench_mlflow-data` name. On the new stack
-`prepare` runs through filtering; it does not start labeling.
+`prepare` runs through command deduplication; it does not start labeling.

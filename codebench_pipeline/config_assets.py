@@ -31,6 +31,7 @@ from codebench_pipeline.collection_stage_settings import (
     CollectionOperation,
     collection_operation,
 )
+from codebench_pipeline.command_similarity import CommandSimilarity
 from codebench_pipeline.config_directory import ConfigDirectorySnapshot
 from codebench_pipeline.dagster_table_metadata import MetadataSink
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, rules_input
@@ -506,6 +507,11 @@ def configuration_assets(home: Path, *, authoring_root: Path | None = None) -> l
             "filtered_commands",
             FilterConfig,
             FilterConfig.project,
+        ),
+        global_mapping(
+            "deduplicated_commands",
+            CommandSimilarity,
+            lambda registered: registered.scopes.deduplicated_commands,
         ),
         mixed_mapping(
             "proposed_annotations",
