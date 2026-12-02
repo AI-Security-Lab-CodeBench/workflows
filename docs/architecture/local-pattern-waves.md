@@ -8,7 +8,7 @@ With an exported snapshot, the complete trial takes one command:
 
 ```sh
 python -m scripts.audit_pattern_waves --snapshot "$snapshot" --out "$private_trial" \
-  --batch CAT-1/1 --batch CAT-5/1 --model "$model" --judge-model "$independent_model" --repair
+  --batch CAT-1/1 --batch CAT-5/1 --model "$model" --judge-model "$independent_model" --repair --confirm
 ```
 
 1. Build the parser from the checkout (`go build -o /private/path/parser ./cmd/bashguard-http`
@@ -28,7 +28,10 @@ python -m scripts.audit_pattern_waves --snapshot "$snapshot" --out "$private_tri
    --out AUDIT_DIR --judge-model PROVIDER/OTHER_MODEL --repair`. The judge sees each frozen
    claim and **all** visible train commands, in mixed order, without the row labels, probes or
    prior judgments. The host compares its semantic readings with the exact reviewed tuple.
-   `--rescue-seed-only` also screens claims whose probe found no support outside the batch.
+   Claims whose probe found only their seeds also receive this screen by default; their
+   **prose** can identify novel support. `--no-rescue-seed-only` gives a cheaper probe-only shortlist.
+   `--confirm` freezes passes, changes row order and judge effort, and requires a second
+   full screen. Only positive rows agreed on by both screens count toward confirmed support.
    Use `--order-seed` and `--judge-variant` to check judgment stability on frozen claims.
 
 Discovery proposes independent patterns from a batch. When needed, a separate call reads

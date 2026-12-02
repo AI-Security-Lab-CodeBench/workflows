@@ -46,7 +46,7 @@ def test_offline_capture_to_prose_handoff(tmp_path: Path, monkeypatch: pytest.Mo
     try:
         monkeypatch.setattr(sys, "argv", ["audit", "--snapshot", str(source), "--batch", "CAT-1/1",
                                           "--out", str(audited), "--model", "fake/a", "--judge-model", "fake/b",
-                                          "--chunk", "2", "--repair"])
+                                          "--chunk", "2", "--repair", "--confirm"])
         audit_pattern_waves.main()
     finally:
         os.umask(original)
@@ -57,5 +57,6 @@ def test_offline_capture_to_prose_handoff(tmp_path: Path, monkeypatch: pytest.Mo
     [retained] = json.loads((audited / "requirements.json").read_bytes())
     assert retained["claim"] == "Exports the active index locally" and retained["decision"] == expected
     assert retained["generation"] == "semantic_repair"
+    assert (audited / "confirmation.json").is_file() and (audited / "frozen.json").is_file()
     assert retained["contrast"] == rows[1]["id"] and retained["support"] == [rows[i]["id"] for i in [0, 2, 3]]
     assert retained["unsearchable"] == 1 and "regex" not in retained

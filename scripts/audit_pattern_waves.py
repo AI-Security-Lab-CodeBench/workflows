@@ -147,6 +147,40 @@ def refine(snapshot: Snapshot, report: Document, verdicts: Document, wave: Wave,
     return {"summary": {**report["summary"], "phase": "semantic_repair"}, "results": results}
 
 
+def confirm(data: Snapshot, generations: list[tuple[Document, Document]], out: Path, judge: Generate,
+            workers: int, chunk: int, order_seed: str, judge_model: str) -> list[Document]:
+    """Freeze first-screen passes. Only agree-on-support rows survive a second presentation."""
+    records: dict[str, list[Document]] = {}
+    prior: dict[str, Document] = {}
+    for report, measured in generations:
+        for req in requirements(data, report, measured):
+            batch, index = req["candidate"].rsplit(":", 1)
+            items = records.setdefault(batch, [])
+            prior[f"{batch}:{len(items)}"] = {**req, "generation": report["summary"].get("phase", "discovery")}
+            items.append(report["results"][batch][int(index)])
+    frozen = {"summary": generations[0][0]["summary"], "results": records, "first_screen": prior}
+    payload = json.dumps(frozen).encode()
+    atomic(out / "frozen.json", payload)
+    repeat = audit(data, frozen, judge, workers=workers, chunk=chunk, rescue=True, order_seed=order_seed)
+    repeat.update(judge=judge_model, order_seed=order_seed, report_sha256=hashlib.sha256(payload).hexdigest())
+    atomic(out / "confirmation.json", json.dumps(repeat).encode())
+    retained: list[Document] = []
+    for req in requirements(data, frozen, repeat):
+        baseline = prior[req["candidate"]]
+        left, right = set(baseline["support"]), set(req["support"])
+        common: set[str] = left & right
+        batch_rows = set(data.batches[req["batch"]])
+        seen = {r.masked_command for r in data.rows if r.id in batch_rows}
+        nonseed = common - batch_rows
+        if not any(r.id in nonseed and r.masked_command not in seen for r in data.rows):
+            continue
+        unresolved = set(req["uncertain"]) | set(baseline["uncertain"]) | (left ^ right)
+        retained.append({**req, "support": sorted(common), "uncertain": sorted(unresolved),
+                         "generation": baseline["generation"],
+                         "first_screen_report_sha256": baseline["capture_report_sha256"]})
+    return retained
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--snapshot", type=Path, required=True)
@@ -162,7 +196,9 @@ def main() -> None:
     p.add_argument("--order-seed", default="")
     p.add_argument("--workers", type=int, default=5)
     p.add_argument("--chunk", type=int, default=12)
-    p.add_argument("--rescue-seed-only", action="store_true")
+    p.add_argument("--rescue-seed-only", action=argparse.BooleanOptionalAction, default=True,
+                   help="Audit anchored prose even if its regex found no fresh support (default: enabled).")
+    p.add_argument("--confirm", action="store_true", help="Require a second full screen and intersect its support.")
     p.add_argument("--repair", action="store_true", help="Run one independent revision wave and re-audit frozen repairs.")
     a = p.parse_args()
     os.umask(0o077)
@@ -186,6 +222,7 @@ def main() -> None:
                   report_sha256=hashlib.sha256(report_bytes).hexdigest())
     atomic(a.out / "audit.json", json.dumps(result).encode())
     retained = requirements(data, report, result)
+    generations = [(report, result)]
     print(json.dumps({k: {"passes": v["supported_on_known_rows"], "support": len(v["semantic_support"]),
                           "conflicts": len(v["conflict_ids"]), "unknown": len(v["uncertain"])}
                       for k, v in result["claims"].items()}))
@@ -199,9 +236,14 @@ def main() -> None:
                          report_sha256=hashlib.sha256((a.out / "repaired.json").read_bytes()).hexdigest())
             atomic(a.out / "repaired-audit.json", json.dumps(final).encode())
             retained.extend({**r, "generation": "semantic_repair"} for r in requirements(data, repaired, final))
+            generations.append((repaired, final))
             print("Repairs:", {k: (v["supported_on_known_rows"], len(v["semantic_support"]), len(v["conflict_ids"]))
                                for k, v in final["claims"].items()})
+    if a.confirm:
+        retained = confirm(data, generations, a.out, LocalText(a.out, a.judge_model, "medium"), a.workers,
+                           a.chunk, a.order_seed + ":confirmation", a.judge_model)
     atomic(a.out / "requirements.json", json.dumps(retained).encode())
+    print(f"Retained {len(retained)} prose requirements on known visible train.")
 
 
 if __name__ == "__main__":
