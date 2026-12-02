@@ -75,7 +75,7 @@ class Pool:
 class Admission:
     def __init__(
         self, app: ASGIApp, qwen_limit: int, maximum_waiting: int, queue_timeout: int, state_dir: Path,
-        telemetry: QwenTelemetry,
+        telemetry: QwenTelemetry, qwen_max_retries: int, qwen_retry_base_seconds: int,
     ) -> None:
         self.app = app
         self.telemetry = telemetry
@@ -85,6 +85,8 @@ class Admission:
             LUNA_MODEL: Pool(2, maximum_waiting),
         }
         self.queue_timeout = queue_timeout
+        self.qwen_max_retries = qwen_max_retries
+        self.qwen_retry_base_seconds = qwen_retry_base_seconds
         self.worker_auth = f'Bearer {os.environ["CODEBENCH_LITELLM_API_KEY"]}'.encode()
 
     def qwen_available(self) -> bool:
@@ -174,12 +176,13 @@ class Admission:
         if guard is not None and guard.fenced and not guard.draining:
             await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
             return
-        # A nonstreaming Bad Gateway is safe to withhold from the client until
-        # the failed dispatch has drained. Replay at most once.
-        for attempt in range(2 if guard is not None else 1):
-            retry = guard is not None and attempt == 0
-            if not await self.dispatch(scope, request, body, pool, guard, public_send, retry):
+        retries = self.qwen_max_retries if guard is not None else 0
+        for attempt in range(retries + 1):
+            if not await self.dispatch(scope, request, body, pool, guard, public_send, attempt < retries):
                 return
+            # The failed attempt has released its slot. Readmission requires
+            # both the backoff and the shared scheduler drain to have elapsed.
+            await asyncio.sleep(self.qwen_retry_base_seconds * 2**attempt)
 
     async def dispatch(
         self, scope: Scope, request: Request, body: bytearray, pool: Pool,
