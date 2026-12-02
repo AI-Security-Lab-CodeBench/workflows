@@ -34,11 +34,47 @@ class AdjacentWords(ConfigArtifact):
     symbol: str = Field(pattern=r"^[-@%+:=.,_]{1,6}$", description="A literal punctuation-only operand immediately after the option.")
 
 
+class FieldShape(ConfigArtifact):
+    option: Option
+    separator: Literal[":", ","]
+    fields: tuple[Literal["any", "empty", "dash", "http_url", "decimal", "fraction", "wildcard",
+                          "loopback", "address", "other"], ...] = Field(min_length=2, max_length=16,
+        description="Ordered lexical classes in the next literal word. Use any to leave a field unconstrained. "
+                    "wildcard means * or an unspecified IP; loopback includes localhost. No literal names or numbers.")
+
+    def matches(self, call: NativeCall) -> bool | None:
+        unresolved = False
+        for before, after in zip(call.words[1:], call.words[2:]):
+            if not before.static:
+                unresolved = True
+                break  # A dynamic word might be the option boundary.
+            if before.value == "--":
+                break
+            if before.value != self.option:
+                continue
+            if not after.static:
+                unresolved = True
+                continue
+            if self.separator not in after.value:
+                continue
+            classes = (after.separated_fields or {}).get(self.separator)
+            if classes is None:
+                unresolved = True
+            elif len(classes) == len(self.fields) and all(
+                want == "any" or want == seen for want, seen in zip(self.fields, classes, strict=True)
+            ):
+                return True
+        return None if unresolved else False
+
+
 class CallCondition(ConfigArtifact):
     program: Program
     has: tuple[Option, ...] = Field(default=(), max_length=6, description="All literal option tokens required before --.")
     lacks: tuple[Option, ...] = Field(default=(), max_length=6, description="Literal option tokens that must be absent before --.")
     adjacent: AdjacentWords | None = None
+    field_shape: FieldShape | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="Lexical shape immediately after a separate literal option token before --, on this call. "
+                    "Does not establish option ownership or behavior.")
     redirect: Literal["<", ">", ">>", "<<", "<<-", "<<<", "<>", ">&", "<&", ">|"] | None = Field(
         default=None, description="A redirection directly on this invocation's statement.")
     inside: str | None = Field(default=None, pattern=r"^[A-Z][A-Za-z]{0,40}$",
@@ -46,12 +82,14 @@ class CallCondition(ConfigArtifact):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
-        if set(self.has).intersection(self.lacks) or (self.adjacent and self.adjacent.option in self.lacks):
+        if set(self.has).intersection(self.lacks) or any(
+            pair.option in self.lacks for pair in (self.adjacent, self.field_shape) if pair
+        ):
             raise ValueError("A required option cannot also be excluded")
         return self
 
     def bounded(self) -> bool:
-        return bool(self.has or self.adjacent or self.redirect or self.inside)
+        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside)
 
     def _attachment(self, doc: NativeAnalysis, call: NativeCall) -> bool | None:
         path = ancestors(doc, call)
@@ -81,7 +119,9 @@ class CallCondition(ConfigArtifact):
                 return False
             if self.adjacent and (self.adjacent.option, self.adjacent.symbol) not in zip(tokens, tokens[1:]):
                 return False
-        return self._attachment(doc, call) if self.inside or self.redirect else True
+        attachment = self._attachment(doc, call) if self.inside or self.redirect else True
+        shape = self.field_shape.matches(call) if self.field_shape else True
+        return False if False in (attachment, shape) else None if None in (attachment, shape) else True
 
 
 class CallRelation(ConfigArtifact):

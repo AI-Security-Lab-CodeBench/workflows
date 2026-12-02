@@ -170,6 +170,30 @@ def test_registered_call_spelling(checked_client: _CheckedClient, name: str, pos
     assert [r.result.status if r.result else None for r in result.results] == ["match", "no_match"]
 
 
+def test_dynamic_forward_bind_scope(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_call_relation import CallCondition, FieldShape
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    when, _ = read_snippet_library().bind(
+        "snip_ssh_dynamic_forwards.exists(f, f.bind_scope == 'wildcard')", "ast", {"ssh_dynamic_forwards"})
+    inputs = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((
+        "ssh -N -D '[::]:8123' example.invalid",
+        "ssh -N -D '[::1]:8123' example.invalid",
+        "ssh -N -D 8123 example.invalid",
+        "ssh -N -D '0.0.0.0:99999' example.invalid",
+    )))
+    assert [r.result.status if r.result else None for r in checked_client.preview(when, inputs).results] == [
+        "match", "no_match", "no_match", "no_match"]
+    spelling = CallCondition(program="ssh", field_shape=FieldShape(
+        option="-D", separator=":", fields=("wildcard", "decimal")))
+    lexical_matches = []
+    for row in checked_client.analyze(inputs):
+        assert row.analysis is not None
+        lexical_matches.append(spelling.matches(row.analysis, row.analysis.calls[0]))
+    # The last spelling matches in discovery; construction checks the port range.
+    assert lexical_matches == [True, False, False, True]
+
+
 def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: str) -> None:
     train = Corpus(
         split="train", digest=_DIGEST,

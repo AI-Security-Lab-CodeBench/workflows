@@ -341,6 +341,7 @@ class _CallView(ConfigArtifact):
     program: str
     word_count: int
     option_words: tuple[str, ...]
+    following_word_fields: tuple[tuple[str, str, tuple[str, ...]], ...] = Field(default=(), exclude_if=lambda v: not v)
     manual_flags: tuple[str, ...] = Field(default=(), exclude=True)
     inside: tuple[str, ...]
     redirects: tuple[str, ...]
@@ -364,18 +365,24 @@ def _seed_view(row: CaptureRow, doc: NativeAnalysis | None, number: int) -> _See
                 continue
             options: list[str] = []
             manual_flags: list[str] = []
-            for word in call.words[1:]:
+            following_fields: list[tuple[str, str, tuple[str, ...]]] = []
+            for index, word in enumerate(call.words[1:], 2):
                 if not word.static or word.value == "--":
                     break
                 if fullmatch(_OPTION_TOKEN, word.value) and word.value in bounded.masked_command:
                     options.append(word.value)
                     manual_flags.append(word.value)
+                    if index < len(call.words) and call.words[index].raw in bounded.masked_command:
+                        for delimiter, classes in (call.words[index].separated_fields or {}).items():
+                            if len(following_fields) < 4:
+                                following_fields.append((word.value, delimiter, classes))
                 elif word.value.startswith("--") and "=" in word.value:
                     name = word.value.partition("=")[0]
                     if fullmatch(_OPTION_TOKEN, name) and name in bounded.masked_command:
                         manual_flags.append(name)
             path = ancestors(doc, call) or ()
             calls.append(_CallView(program=program, word_count=len(call.words), option_words=tuple(options[:12]),
+                following_word_fields=tuple(following_fields),
                 manual_flags=tuple(dict.fromkeys(manual_flags))[:8],
                 inside=tuple(n.kind for n in path if n.kind not in {"File", "Stmt"}),
                 redirects=tuple(n.operator for n in doc.nodes if path and path[0].kind == "Stmt"

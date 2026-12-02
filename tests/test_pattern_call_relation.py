@@ -1,4 +1,4 @@
-from codebench_pipeline.rules_call_relation import AdjacentWords, CallCondition, CallRelation
+from codebench_pipeline.rules_call_relation import AdjacentWords, CallCondition, CallRelation, FieldShape
 from codebench_pipeline.rules_capture_facts import (
     NativeAnalysis,
     NativeCall,
@@ -55,6 +55,20 @@ def test_attachment_is_on_the_selected_call_statement() -> None:
     outer = nodes[-1].model_copy(update={"parent": 1})
     assert condition.matches(doc.model_copy(update={"nodes": (*nodes[:-1], outer)}), call) is False
     assert condition.matches(doc.model_copy(update={"nodes": ()}), call) is None
+
+
+def test_field_shape_is_positional_and_old_analysis_stays_unknown() -> None:
+    call = _call(0, ("reporter", "--columns", "1,2"))
+    shape = FieldShape(option="--columns", separator=",", fields=("decimal", "any"))
+    assert shape.matches(call) is None
+    data = call.words[-1].model_copy(update={"separated_fields": {",": ("decimal", "decimal")}})
+    call = call.model_copy(update={"words": (*call.words[:-1], data)})
+    assert shape.matches(call) is True
+    assert shape.model_copy(update={"fields": ("address", "any")}).matches(call) is False
+    assert shape.model_copy(update={"fields": ("decimal", "any", "any")}).matches(call) is False
+    assert shape.matches(_call(0, ("reporter", "--columns", "12"))) is False
+    boundary = _call(0, ("reporter", "--", "--columns", "1,2"))
+    assert shape.matches(boundary.model_copy(update={"words": (*boundary.words[:-1], data)})) is False
 
 
 def test_word_and_relation_conditions_cannot_be_satisfied_by_different_calls() -> None:

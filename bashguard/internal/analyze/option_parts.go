@@ -109,6 +109,28 @@ func boundedFields(value, separator string) ([]*CLIField, bool) {
 	return append(fields, classifyField(value[start:])), !bracket
 }
 
+// Describe literal fields after a selector using the same lexical classes as
+// optionParts. Adjacency alone says nothing about a particular CLI's grammar.
+func separatedFieldClasses(value string) map[string][]string {
+	var out map[string][]string
+	for _, separator := range []string{":", ","} {
+		if !strings.Contains(value, separator) {
+			continue
+		}
+		fields, ok := boundedFields(value, separator)
+		if !ok || len(fields) < 2 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]string)
+		}
+		for _, field := range fields {
+			out[separator] = append(out[separator], field.Class)
+		}
+	}
+	return out
+}
+
 // OptionParts reads a bounded static call using the caller's CLI grammar.
 // After the first positional argument, only the explicitly
 // listed trailing options are accepted. Unknown syntax never proves absence.

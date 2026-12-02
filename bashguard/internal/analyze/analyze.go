@@ -72,8 +72,15 @@ func Analyze(source string) (Document, error) {
 				from, to := int(word.Pos().Offset()), int(word.End().Offset())
 				raw := source[from:to]
 				value, static := staticWord(word, raw)
+				var fields map[string][]string
+				if static && len(record.Words) > 0 {
+					prev := record.Words[len(record.Words)-1]
+					if prev.Static && IsCLISelector(prev.Value) {
+						fields = separatedFieldClasses(value)
+					}
+				}
 				record.Words = append(record.Words, Word{
-					Start: from, End: to, Raw: raw, Value: value, Static: static,
+					Start: from, End: to, Raw: raw, Value: value, Static: static, SeparatedFields: fields,
 				})
 			}
 			doc.Calls = append(doc.Calls, record)

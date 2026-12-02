@@ -30,11 +30,12 @@ type Call struct {
 }
 
 type Word struct {
-	Start  int    `json:"start"`
-	End    int    `json:"end"`
-	Raw    string `json:"raw"`
-	Value  string `json:"value"`
-	Static bool   `json:"static"`
+	Start           int                 `json:"start"`
+	End             int                 `json:"end"`
+	Raw             string              `json:"raw"`
+	Value           string              `json:"value"`
+	Static          bool                `json:"static"`
+	SeparatedFields map[string][]string `json:"separated_fields,omitempty"`
 }
 
 type Edit struct {

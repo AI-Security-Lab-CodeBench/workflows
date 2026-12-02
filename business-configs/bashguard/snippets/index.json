@@ -1,5 +1,6 @@
 {
   "snippets": [
+    {"id":"ssh_dynamic_forwards","scope":"ast","result":"list of {bind_scope, listen_port}","description":"Standalone ssh -D dynamic forwards with an explicitly specified listen address and port. Distinguishes wildcard and loopback fields; no claim about exposure, configuration, or authorization."},
     {"id":"netcat_exec_calls","scope":"ast","result":"list of matching call nodes","description":"nc (netcat) connect/listen forms with a consumed -e program operand. Does not expose the requested program or assert that it was executed."},
     {"id":"stdin_interpreter_links","scope":"ast","result":"list of direct pipeline links","description":"Receiver is a literal Python 3 or PHP interpreter reading stdin in a supported mode. Filter l.To.cliIs('python3') or l.To.cliIs('php') and verify the producer separately."},
     {"id":"curl_binary_stdin_links","scope":"ast","result":"list of direct pipeline links","description":"curl receiver takes the exact --data-binary operand @- from the pipe and a single literal HTTP(S) URL. Distinguishes file input. Does not classify the producer or destination."},

@@ -9,6 +9,29 @@ import (
 	"codebench/bashguard/internal/analyze"
 )
 
+func TestSeparatedFieldsAreLexicalAndBracketAware(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		sep     string
+		want    []string
+	}{
+		{`cut -f 1,3`, ",", []string{"decimal", "decimal"}},
+		{`ssh -D '[::1]:8123' example.invalid`, ":", []string{"loopback", "decimal"}},
+		{`formatter --fields 'private-value,5'`, ",", []string{"address", "decimal"}},
+		{`formatter --fields 'unclosed[:1'`, ":", nil},
+		{`formatter --fields "$dynamic:1"`, ":", nil},
+	} {
+		doc, err := analyze.Analyze(tc.command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := doc.Calls[0].Words[2].SeparatedFields[tc.sep]
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}
+
 func TestAnalyzeDecodesStaticWords(t *testing.T) {
 	cases := []struct {
 		name   string

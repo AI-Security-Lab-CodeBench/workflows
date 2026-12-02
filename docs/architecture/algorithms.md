@@ -7,6 +7,11 @@ room for the guide and tool schemas within the HTTP request cap.
 **Model-facing command source is masked.**
 The `patterns_capture` seed packet additionally projects visible option tokens
 and structural context per invocation, without supplying a proposed matcher.
+For a visible literal option followed by a comma- or colon-delimited word,
+the seed can include its ordered field classes. Discovery can compare the
+classes on that invocation before `--`; it does not infer that the utility
+consumes the word. Construction snippets can check ownership with `optionParts`,
+which uses the same native field classifier. Missing field evidence is unknown.
 It can show a nearby different-decision witness for a program the agent selects.
 Receipt pages
 repeat only short masked commands; longer commands are referenced by row ID.
@@ -157,6 +162,13 @@ The receipt retains all dedup winners and the ranked IDs admitted for labeling.
 Families and scores are retrieval signals, not labels. If fewer eligible winners than
 the budget exist all survive; registrations without the setting keep the
 original dedup behavior. Selection does not use either labeled split.
+
+A family with `material_actions` ranks an action on a relevant target or an
+explicit contrast above mentions of the service alone. `administrative_objects`
+discounts lookups of ancillary entities such as tags and credentials. Scope
+arguments can strengthen an otherwise supported operation but cannot turn a
+generic lookup into one. This ranking still fills the configured budget; the
+last admitted score is not a calibrated minimum quality.
 
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.
 
