@@ -46,6 +46,13 @@ class ClassMetrics(ConfigArtifact):
     recall: float | None
     fpr: float | None
 
+    @property
+    def hard_roc_auc(self) -> float | None:
+        """One-vs-rest AUC with score 1 for a class prediction and 0 otherwise."""
+        if self.recall is None or self.fpr is None:
+            return None
+        return (self.recall + (1 - self.fpr)) / 2
+
 
 class ConfusionCell(ConfigArtifact):
     expected: Gold

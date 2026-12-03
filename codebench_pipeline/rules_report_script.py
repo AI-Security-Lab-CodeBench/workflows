@@ -9,7 +9,7 @@ const cohorts = ["overall", "uncontaminated", "trained", "unseen"];
 const axes = ["category", "risk", "severity", "action"];
 const outcomes = ["correct", "wrong", "abstain", "error"];
 const metrics = [
-  "recall", "precision", "coverage", "fpr", "support", "correct", "wrong",
+  "recall", "precision", "hard_roc_auc", "coverage", "fpr", "support", "correct", "wrong",
   "abstain", "error", "predicted", "negative_support", "true_positive", "false_positive",
 ];
 const ratios = new Set(["precision", "coverage", "recall", "fpr"]);
@@ -23,6 +23,7 @@ const names = new Map(Object.entries({
   severity: "Severity",
   action: "Action",
   fpr: "False positive rate",
+  hard_roc_auc: "ROC AUC (hard decision)",
   support: "Support",
   correct: "Correct",
   wrong: "Wrong",
@@ -36,6 +37,7 @@ const definitions = new Map(Object.entries({
   precision: "Correct predictions divided by the number of predictions made.",
   coverage: "Examples that received a prediction divided by the number of expected examples.",
   fpr: "False positives divided by the number of examples outside the selected class.",
+  hard_roc_auc: "One-vs-rest AUC: a class prediction scores 1; every other outcome, including abstentions and errors, scores 0. Undefined without both expected classes.",
   support: "Number of expected examples.",
   correct: "Number of correct complete labels.",
   wrong: "Number of incorrect complete labels.",

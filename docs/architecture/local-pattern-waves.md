@@ -80,6 +80,14 @@ Compare action confusion as well as exact-tuple precision and coverage. Consiste
 within a generated train stratum is not evidence that the benchmark uses the same
 action policy for that stratum.
 
+The evaluation table and report include one-vs-rest precision, recall and
+`hard_roc_auc` for each label. Rules return decisions, not probabilities:
+a prediction of the selected class scores 1, and all other outcomes (including
+abstentions and input errors) score 0. For this two-level score the tie-adjusted
+ROC AUC equals `(recall + 1 − false positive rate) / 2`; it is undefined if
+either class is absent. Overall precision and recall still require an exact
+match on all four fields.
+
 The optional `non_deny_controls` registration field is a list of inert
 synthetic Bash commands. During finalization the pinned parser checks these
 inputs. Each deny candidate must abstain on every control before it can

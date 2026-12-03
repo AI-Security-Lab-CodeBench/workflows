@@ -91,6 +91,10 @@ def test_holdout_scores_modify_as_wrong_or_abstain_without_losing_axis_credit() 
     }
     modify = next(item for item in metrics.classes if item.value == "modify")
     assert (modify.coverage, modify.precision, modify.recall) == (0.5, None, 0.0)
+    allow = next(item for item in metrics.classes if item.axis == "action" and item.value == "allow")
+    assert allow.hard_roc_auc == 0.75
+    assert modify.hard_roc_auc == 0.5
+    assert all(item.hard_roc_auc is None for item in metrics.classes if item.axis != "action")
     assert {
         (cell.expected.action, cell.actual.action if cell.actual else None, cell.outcome): cell.count
         for cell in metrics.confusion

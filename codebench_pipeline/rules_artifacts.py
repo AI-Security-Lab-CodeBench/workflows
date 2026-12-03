@@ -174,6 +174,7 @@ def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
                 (cohort, item.axis, item.value, "coverage", item.coverage),
                 (cohort, item.axis, item.value, "recall", item.recall),
                 (cohort, item.axis, item.value, "fpr", item.fpr),
+                (cohort, item.axis, item.value, "hard_roc_auc", item.hard_roc_auc),
             ))
     frame = pd.DataFrame(measurements, columns=["cohort", "axis", "label", "metric", "value"])
     frame["value"] = frame["value"].astype("float64")
