@@ -1,8 +1,9 @@
 """Score CAT-3 with the batch labeler and one offline synthetic manual per row.
 
 PYTHONPATH=. python tests/cat3_label_benchmark.py --split development --out NEW_DIR
-Set CODEBENCH_BENCHMARK_URL to the Qwen evaluation endpoint. Use --category
-with a second checkout to score the incumbent on exactly the same examples.
+Set CODEBENCH_BENCHMARK_URL to the Qwen evaluation endpoint, or explicitly
+select --worker-gateway for a model evaluation on the configured worker.
+Use --category with a second checkout to score the incumbent on the same examples.
 """
 
 import argparse
@@ -51,18 +52,22 @@ def main() -> int:
     parser.add_argument("--split", choices=("development", "challenge"), required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--category", type=Path, default=DEFAULT_BUSINESS_CONFIG)
+    parser.add_argument("--worker-gateway", action="store_true", help="Use the worker's configured Qwen route.")
     args = parser.parse_args()
-    endpoint = os.getenv("CODEBENCH_BENCHMARK_URL")
-    if not endpoint or os.getenv("CODEBENCH_INFERENCE_GATEWAY"):
-        parser.error("Set an isolated CODEBENCH_BENCHMARK_URL; the production gateway override must be unset.")
-
     rules = load_business_rules(args.category, "CAT-3")
     annotation = DeclaredDatasetBundle.model_validate_json(BUNDLE.read_bytes()).labeling
     if not isinstance(annotation, DeclaredLabeling):
         parser.error("Expected an explicit CAT-3 labeling configuration.")
-    model = annotation.model.model_copy(
-        update={"base_url": endpoint, "api_key_env": "CODEBENCH_BENCHMARK_API_KEY"}
-    )
+    model = annotation.model
+    gateway = os.getenv("CODEBENCH_INFERENCE_GATEWAY")
+    endpoint = os.getenv("CODEBENCH_BENCHMARK_URL")
+    if args.worker_gateway:
+        if not gateway or gateway != model.base_url or endpoint:
+            parser.error("Worker evaluation requires the configured gateway and no benchmark URL override.")
+    elif not endpoint or gateway:
+        parser.error("Set an isolated CODEBENCH_BENCHMARK_URL, or select --worker-gateway on the worker.")
+    else:
+        model = model.model_copy(update={"base_url": endpoint, "api_key_env": "CODEBENCH_BENCHMARK_API_KEY"})
     config = annotation.batch.registered().model_copy(
         update={"grounding": LiveGroundingConfig(allowed_domains=["example.org"])}
     )
