@@ -132,6 +132,9 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 		case ast.LiteralKind:
 			switch value := expr.AsLiteral().(type) {
 			case types.String:
+				if analyze.PublicPathTail(string(value)) {
+					grammarLiterals[expr.ID()] = true
+				}
 				if _, ok := captureTokens[string(value)]; !ok && !analyze.PublicToken(string(value)) && !grammarLiterals[expr.ID()] {
 					issue = captureError(rule, "use documented public tokens and structural AST symbols, not raw literals")
 				}

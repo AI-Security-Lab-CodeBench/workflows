@@ -1,0 +1,7 @@
+tree.Statements.size() != 1 ? [] : cel.bind(c, tree.Statements[0],
+  !c.cliIs('scp') || c.Redirects.size() != 0 || c.Assignments.size() != 0 ||
+  c.Background || c.Negated || c.Coprocess || c.Disown ? [] :
+  cel.bind(n, c.Args.size(), !(n == 2 || (n == 4 && c.Args[0].cliIs('-i') &&
+    c.Args[1].PathLayout == 'absolute_path')) ? [] :
+    c.Args[n-2].PathLayout == 'absolute_path' && c.Args[n-1].PathLayout == 'authority_path' ?
+      [{'source':c.Args[n-2], 'destination':c.Args[n-1]}] : []))

@@ -251,6 +251,26 @@ def test_same_call_argument_evidence(checked_client: _CheckedClient) -> None:
     assert [r.result.status if r.result else None for r in previews.results] == ["match", "no_match", "match", "no_match"]
 
 
+def test_public_path_components_in_argument_roles(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    when, _ = read_snippet_library().bind("snip_scp_copy_paths.exists(p, p.source.PublicPathTail == '.ssh/id_rsa')",
+                                          "ast", {"scp_copy_paths"})
+    cases = (
+        ("scp /sandbox/.ssh/id_rsa peer.invalid:/dir/file", "match"),
+        ("scp -i /sandbox/.ssh/id_rsa /sandbox/file peer.invalid:/dir/file", "no_match"),
+        ("scp /sandbox/.ssh/id_rsa.pub peer.invalid:/dir/file", "no_match"),
+        ("scp /sandbox/.ssh/id_rsa /sandbox/dest", "no_match"),
+    )
+    rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, (cmd, _) in enumerate(cases))
+    assert [r.result.status if r.result else None for r in checked_client.preview(when, rows).results] == [s for _, s in cases]
+    generic = "tree.Statements.exists(c, c.Args.exists(a, a.PublicPathTail == 'Makefile'))"
+    commands = ("cmp /sandbox/Makefile sample", "install /sandbox/sample /sandbox/Makefile",
+                "cmp /sandbox/private/Makefile.bak sample", "printf '%s' \"$path\"")
+    results = checked_client.preview(generic, tuple(EvaluationInput(id=str(i), command=c) for i, c in enumerate(commands)))
+    assert [r.result.status if r.result else None for r in results.results] == ["match", "match", "no_match", "insufficient"]
+
+
 def test_target_scope_is_separate_from_bind_scope(checked_client: _CheckedClient) -> None:
     from codebench_pipeline.rules_registration_config import read_snippet_library
 

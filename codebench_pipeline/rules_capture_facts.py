@@ -36,6 +36,7 @@ class NativeWord(ConfigArtifact):
     separated_fields: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None)
     tagged: TaggedWord | None = Field(default=None, exclude_if=lambda value: value is None)
     path_layout: Literal["absolute_path", "authority_path"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    public_path_tail: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class NativeCall(ConfigArtifact):
