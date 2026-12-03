@@ -3,23 +3,17 @@ import re
 
 from dagster import (
     AssetsDefinition,
-    Output,
-    asset,
 )
 from pandera.typing import DataFrame
 from pydantic import JsonValue, TypeAdapter
 
 from codebench_pipeline.category_eligibility import category_eligible_annotations as filter_category
 from codebench_pipeline.collection_merge import collection_merge_asset, merge_candidates
-from codebench_pipeline.config_assets import mapped_input
-from codebench_pipeline.dataframe_io import frame_bytes
 from codebench_pipeline.dataframe_schemas import (
     ProposedAnnotationsTable,
-    ReviewQueueTable,
     frame_records,
     validated_frame,
 )
-from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES, table_input
 from codebench_pipeline.dataset_collection_binding import (
     FINALIZATION_BINDING,
     authorize_finalization_output,
@@ -27,10 +21,7 @@ from codebench_pipeline.dataset_collection_binding import (
     finalization_binding,
 )
 from codebench_pipeline.dataset_config import DeduplicationPolicy
-from codebench_pipeline.dataset_tables import review_queue
 from codebench_pipeline.finalization_table_asset import FinalizationTable, finalization_table_assets
-from codebench_pipeline.object_store import sha256
-from codebench_pipeline.stage_configuration import ReviewQueueConfig
 
 __all__ = [
     "FINALIZATION_BINDING",
@@ -117,34 +108,7 @@ def category_eligible_annotations(
 
 
 def finalization_assets() -> list[AssetsDefinition]:
-    @asset(
-        key_prefix=["datasets"],
-        group_name="dataset_building",
-        partitions_def=DATASET_PARTITIONS,
-        io_manager_key="dataset_io_manager",
-        dagster_type=TABLE_TYPES[ReviewQueueTable],
-        config_schema={},
-        ins={
-            "category_eligible_annotations": table_input(
-                "category_eligible_annotations", ProposedAnnotationsTable
-            ),
-            "mapped_config": mapped_input("human_review_queue", ReviewQueueConfig),
-        },
-    )
-    def human_review_queue(
-        category_eligible_annotations: DataFrame[ProposedAnnotationsTable],
-        mapped_config: ReviewQueueConfig,
-    ) -> Output[DataFrame[ReviewQueueTable]]:
-        return Output(
-            review_queue(category_eligible_annotations, mapped_config.taxonomy, mapped_config.review_columns),
-            metadata={
-                "review_input_digest": sha256(frame_bytes(category_eligible_annotations)),
-                "review_policy_digest": sha256(mapped_config.model_dump_json().encode()),
-            },
-        )
-
     return [
         collection_merge_asset(),
         *finalization_table_assets(deduplicated_annotations, category_eligible_annotations),
-        human_review_queue,
     ]

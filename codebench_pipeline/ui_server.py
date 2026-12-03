@@ -14,7 +14,6 @@ from starlette.routing import Mount
 
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.data_views import DatasetDataService
-from codebench_pipeline.release_runner import ReleaseContinuation
 from codebench_pipeline.review_service import ReviewService
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.viewer import viewer_environment
@@ -66,7 +65,7 @@ def serve(home: Path, bundle: Path, port: int, *, host: str = "127.0.0.1") -> No
     )
     with dataset_instance(home) as instance:
         data = DatasetDataService(home, instance)
-        review = ReviewService(home, data, ReleaseContinuation(home, instance, port))
+        review = ReviewService(home, data)
         api = make_dataset_api(
             data,
             review,

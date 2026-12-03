@@ -63,19 +63,14 @@ class ReviewRegistration:
 def annotation_stage() -> ReviewStage:
     return ReviewStage(
         stage_id="annotations",
-        title="Dataset command review",
+        title="Historical dataset command review",
         asset_keys=tuple(
             tuple(asset_path(stage))
             for stage in (
-                "deduplicated_annotations",
-                "category_eligible_annotations",
                 "human_review_queue",
                 "human_review_decisions",
-                "dataset_release",
             )
         ),
-        completion_label="Complete review and publish",
-        can_continue=True,
-        continuation_label="Continue publication",
+        completion_label="Complete historical review",
         review_columns=("command", "category_id", "risk_id", "severity", "class"),
     )

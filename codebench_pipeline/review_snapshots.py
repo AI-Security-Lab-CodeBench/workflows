@@ -36,7 +36,7 @@ from codebench_pipeline.review_artifacts import (
 from codebench_pipeline.review_identity import review_identity
 from codebench_pipeline.stage_configuration import DeclaredGlobalConfig
 from codebench_pipeline.stage_implementation import capture_implementation
-from codebench_pipeline.storage import IntegrityError, digest, fingerprint
+from codebench_pipeline.storage import IntegrityError, fingerprint
 
 type ReviewArtifactReader = Callable[[StorageConfig, AssetReference], pd.DataFrame | CategoryRules]
 
@@ -231,8 +231,7 @@ class ReviewSnapshots:
         evidence = {
             stage: artifact.evidence() for stage, artifact in artifacts.items() if stage != "category_rules"
         }
-        package = Path(__file__).parent
-        implementation = {name: digest(package / name) for name in REVIEW_POLICY_FILES}
+        implementation = manager.review_store.bound_implementation().review_policy
         record_fingerprints = {
             str(row["candidate_id"]): review_identity(row, review_columns) for row in frame_records(reviewed)
         }
@@ -270,7 +269,7 @@ class ReviewSnapshots:
         )
         store = manager.object_store()
         for name, expected in implementation.items():
-            source = (package / name).read_bytes()
+            source = manager.implementation_source.read(f"codebench_pipeline/{name}")
             if sha256(source) != expected:
                 raise IntegrityError("Review implementation changed during snapshot capture")
             store.write(f"review/snapshots/implementation/{expected}/{name}", source)

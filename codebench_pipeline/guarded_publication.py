@@ -97,8 +97,9 @@ def build_release_proposal(
 ) -> ReleaseProposal:
     resolved = inputs.resolved
     if (
-        inputs.token.dataset_id != execution.dataset_id
-        or inputs.token.dataset_id != resolved.snapshot.dataset_id
+        execution.dataset_id != resolved.snapshot.dataset_id
+        or (inputs.token is not None and inputs.token.dataset_id != execution.dataset_id)
+        or (inputs.token is None and inputs.decisions)
         or settings.digest != execution.mapping_digest
     ):
         raise HumanReviewError("stale", "Release evidence belongs to another dataset")
@@ -178,6 +179,8 @@ def build_release_proposal(
         )
     selected = select_survivors(survivors, {risk.id: cap for risk in taxonomy.risks}, source_weights)
     ordered = selected.ordered
+    if inputs.token is None and set(ordered).intersection(resolved.snapshot.candidate_ids):
+        raise HumanReviewError("stale", "Automatic release selected an uncertain candidate")
     selected_ids = frozenset(ordered)
     selected_attempts = {
         attempt.candidate_id: attempt
@@ -195,14 +198,19 @@ def build_release_proposal(
         [labels[identity] for identity in identities],
         taxonomy,
         cap,
-        approved_ids=approved,
+        approved_ids=approved if inputs.token is not None else None,
         selected_ids=selected_ids,
         authored_rules_json=resolved.rules.model_dump_json(indent=2),
+        generated_at=inputs.generated_at,
+        certain_only=inputs.token is None,
     )
     output = validated_frame(
         [{key: value for key, value in row.items()} for row in published.commands], CommandsTable
     )
-    output.attrs[REVIEW_BINDING] = inputs.token.model_dump(mode="json")
+    if inputs.token is not None:
+        output.attrs[REVIEW_BINDING] = inputs.token.model_dump(mode="json")
+    else:
+        output.attrs["certain_label_snapshot"] = resolved.snapshot.snapshot_id
     if len(output) != len(ordered):
         raise HumanReviewError("stale", "Fair selection differs from final machine admission")
     sampling = sample_survivors([row for row in survivors if row.identity in selected_ids], selected_attempts)
@@ -220,7 +228,8 @@ def build_release_proposal(
             "partition": execution.dataset_id,
             "release_configuration": execution.configuration_digest,
             "review_snapshot": resolved.snapshot.snapshot_id,
-            "review_completion": inputs.token.model_dump(mode="json"),
+            **({"mapping_digest": settings.digest} if inputs.token is None else {}),
+            "review_completion": inputs.token.model_dump(mode="json") if inputs.token is not None else None,
             "implementation": {
                 **resolved.manifest.implementation,
                 **execution.publication_versions,

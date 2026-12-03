@@ -99,6 +99,8 @@ def human_assets() -> list[AssetsDefinition]:
     ) -> Output[DataFrame[CommandsTable]]:
         require_decision_frame(approved.persisted_decisions, approved.decisions)
         token = approved.evidence.token
+        if token is None:
+            raise HumanReviewError("stale", "Historical reviewed release requires its completion token")
         if not ProposedAnnotationsTable.validate(category_eligible_annotations).equals(
             approved.evidence.resolved.reviewed
         ):

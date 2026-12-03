@@ -340,11 +340,12 @@ CodeBench builds a labeled dataset of shell commands from source material. A rel
 Pinned datasets ─────┐
 Pinned documentation ├─→ merge → filter → deduplicate commands → label against evidence
 Keenable snippets ───┘                                              ├─ unsupported → audit
-                                                                    └─ supported → exact deduplication
+                                                                    └─ supported ┬→ uncertain_candidates (audit)
+                                                                                 └→ exact deduplication
                                                                         ↓
                                                                 category eligibility
                                                                         ↓
-                                                           resolve required review
+                                                             certain labels only
                                                                         ↓
                                                                   dataset release
 ```
@@ -353,13 +354,13 @@ Keenable snippets ───┘                                              ├�
 
 The `test_dataset_crawl` group contains nested groups for collection (pinned
 datasets, pinned documentation, and Keenable), filtering, labeling, audit,
-and finalization through review and release. The independent pinned split
+and finalization through certain-label release. The independent pinned split
 imports and shared configuration have their own groups. Group names organize
 the asset graph without changing asset keys or partitions.
 
-`global_config` publishes the validated registration, and `category_rules` extracts its taxonomy as a separate persisted asset. Mappings for repository collection, merge and deduplication read only `global_config`. Proposal validation and category eligibility read only `category_rules`. Keenable candidate collection, filtering, labeling, review queue and release mappings read both. A run that selects a mapping without its inputs loads their existing materializations for that partition.
+`global_config` publishes the validated registration, and `category_rules` extracts its taxonomy as a separate persisted asset. Mappings for repository collection, merge and deduplication read only `global_config`. Proposal validation and category eligibility read only `category_rules`. Keenable candidate collection, filtering, labeling and release mappings read both. A run that selects a mapping without its inputs loads their existing materializations for that partition.
 
-Each operation has a dedicated typed mapping containing the fields its consumer uses. Repository capture receives pinned locations and download limits; extraction receives parser pins and preserves each candidate's origin. Only the merge mapping supplies source weights. Filtering gets routing patterns. Labeling gets its prompt taxonomy, selected examples, inference settings and live grounding policy, without source-acquisition declarations or taxonomy version metadata. Review receives label validation rules, editable columns and the publication cap that binds its completion snapshot; the cap does not select review rows. Release applies the cap and receives publication taxonomy and candidate-provenance settings. Human decisions take their dataset identity from the partition and their authorization from the completed review snapshot, so they have no configuration mapping.
+Each operation has a dedicated typed mapping containing the fields its consumer uses. Repository capture receives pinned locations and download limits; extraction receives parser pins and preserves each candidate's origin. Only the merge mapping supplies source weights. Filtering gets routing patterns. Labeling gets its prompt taxonomy, selected examples, inference settings and live grounding policy. Release gets the publication taxonomy, per-risk cap and candidate-provenance settings. It does not depend on the uncertainty audit or any review decision.
 
 `datasets/filtered_commands` is the row-by-row filter audit. The Data tab for
 `datasets/deduplicated_commands` shows the originals selected for labeling.

@@ -1,6 +1,5 @@
 from collections.abc import Callable
 from pathlib import Path
-from typing import assert_never
 
 import pandas as pd
 from pydantic import JsonValue, TypeAdapter
@@ -59,27 +58,16 @@ class ReviewService(ReviewWorkflow):
         self,
         home: Path,
         data: DatasetDataService,
-        publish: Callable[[CompletionToken], PublicationReference | CompletionEffect],
+        publish: Callable[[CompletionToken], PublicationReference | CompletionEffect] | None = None,
         branch: Branch = "dataset",
     ) -> None:
         self.branch: Branch = branch
         self.snapshots = ReviewSnapshots.from_environment(home, data, branch)
 
-        def on_complete(token: CompletionToken) -> CompletionEffect:
-            result = publish(token)
-            match result:
-                case PublicationReference():
-                    return CompletionEffect(publication=result, run_id=result.dagster_run_id)
-                case CompletionEffect():
-                    return result
-                case _:
-                    assert_never(result)
-
         super().__init__(
             HumanReviewStore(home),
             annotation_stage(),
             AnnotationReviewSource(self.snapshots, lambda dataset_id: self.snapshots.capture(dataset_id)),
-            on_complete=on_complete,
         )
 
     def validate_edits(
@@ -104,6 +92,38 @@ class ReviewService(ReviewWorkflow):
         return EvidenceResponse(fields={**original.fields, **stored.fields})
 
     def download(self, target: PublicationTarget) -> bytes:
+        if target.publication_id.startswith("certain-"):
+            from dagster import AssetKey, DagsterEventType
+
+            from codebench_pipeline.artifact_storage_binding import record_binding, text_metadata
+            from codebench_pipeline.guarded_publication_certain import (
+                CERTAIN_RELEASE_IO,
+                RECEIPT,
+                require_controls,
+            )
+            from codebench_pipeline.object_store import sha256
+
+            run_id = target.publication_id.removeprefix("certain-")
+            data = self.snapshots.data
+            records = data.instance.get_records_for_run(run_id, of_type=DagsterEventType.ASSET_MATERIALIZATION)
+            for record in records.records:
+                if record.asset_key != AssetKey(["datasets", "dataset_release"]) or record.partition_key is None:
+                    continue
+                digest = text_metadata(record, RECEIPT)
+                if digest is None or data.registry.producing_dataset(record.partition_key) != target.dataset_id:
+                    continue
+                storage, ref = record_binding(self.snapshots.home, data.instance, record, manager_key=CERTAIN_RELEASE_IO)
+                store = ObjectStore.from_environment(storage)
+                prefix = f"releases/{target.dataset_id}/dataset/{record.run_id}"
+                with self.store.reader() as tx:
+                    require_controls(tx, target.dataset_id, digest)
+                    manifest = store.read(f"{prefix}/proposal-manifest.json")
+                    payload = store.read(f"{prefix}/commands.csv")
+                    receipt = TypeAdapter(dict[str, JsonValue]).validate_json(manifest)
+                    if sha256(manifest) != digest or receipt["csv_sha256"] != sha256(payload) or receipt["parquet_sha256"] != ref.digest:
+                        raise HumanReviewError("conflict", "Automatic publication differs from its receipt")
+                    return payload
+            raise HumanReviewError("not_found", "No certain-label publication belongs to this dataset and run")
         with self.store.reader() as tx:
             reference = tx.get_publication(target.publication_id)
             if (

@@ -37,7 +37,7 @@ CACHE_INPUTS: dict[str, dict[str, str]] = {
         "annotations": "category_eligible_annotations",
     },
 }
-RELEASE_STAGES = ("human_review_decisions", "dataset_release")
+RELEASE_STAGES = ("dataset_release",)
 
 
 def review_evidence_stages() -> frozenset[str]:
@@ -60,7 +60,8 @@ def preparation_stages() -> tuple[str, ...]:
             for branch in COLLECTION_BRANCHES
             for stage in branch.declared_stages
         ),
-        *(stage for stage in FINALIZATION_STAGES if stage not in RELEASE_STAGES),
+        *(stage for stage in FINALIZATION_STAGES if stage not in {*RELEASE_STAGES, "human_review_queue", "human_review_decisions"}),
+        "uncertain_candidates",
     )
 
 

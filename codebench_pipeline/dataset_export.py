@@ -33,7 +33,11 @@ def prepare_dataset(
     approved_ids: frozenset[str] | None = None,
     selected_ids: frozenset[str] | None = None,
     authored_rules_json: str | None = None,
+    generated_at: str | None = None,
+    certain_only: bool = False,
 ) -> Publication:
+    if certain_only and approved_ids is not None:
+        raise ValueError("A certain-only release cannot include human approvals")
     if type(limit_per_risk) is not int or limit_per_risk < 0:
         raise ValueError("Per-risk limit must be a nonnegative integer")
     indexed = index_records(candidates)
@@ -69,7 +73,7 @@ def prepare_dataset(
             eligible_ids.append(candidate.candidate_id)
         if not reason and uncertain:
             if approved_ids is None:
-                reason = "human review required"
+                reason = "uncertain label" if certain_only else "human review required"
             elif candidate.candidate_id not in approved_ids:
                 reason = "human review excluded"
         if not reason and (
@@ -164,7 +168,7 @@ def prepare_dataset(
         "category_id": rules.category_id,
         "category": rules.canonical,
         "version": rules.version,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated_at or datetime.now(timezone.utc).isoformat(),
         "limit_per_risk": limit_per_risk,
         "candidates": len(candidates),
         "records": len(rows),
@@ -215,7 +219,7 @@ def prepare_dataset(
         + (
             "Selection also follows supplied human-approved identities; the caller retains the decision ledger.\n\n"
             if approved_ids is not None
-            else "Uncertain records remain withheld for human review.\n\n"
+            else "Uncertain records remain withheld from the automatic release.\n\n"
         )
         + "```json\n"
         + json.dumps(statistics, ensure_ascii=False, indent=2, allow_nan=False)

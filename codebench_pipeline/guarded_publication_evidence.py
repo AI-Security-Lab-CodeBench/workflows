@@ -32,8 +32,9 @@ class ReleaseInputs:
 
     snapshots: ReviewSnapshots
     resolved: ResolvedReview
-    token: CompletionToken
+    token: CompletionToken | None
     decisions: tuple[ReviewDecision, ...]
+    generated_at: str | None = None
 
     def frame(
         self,
@@ -86,7 +87,9 @@ class ReleaseExecution:
         settings: DatasetReleaseConfig,
         authorization: ReleaseAuthorization,
     ) -> "ReleaseExecution":
-        if run.dataset_id != inputs.token.dataset_id or run.dataset_id != inputs.resolved.snapshot.dataset_id:
+        if run.dataset_id != inputs.resolved.snapshot.dataset_id or (
+            inputs.token is not None and run.dataset_id != inputs.token.dataset_id
+        ):
             raise HumanReviewError("stale", "Release evidence belongs to another dataset")
         if settings.digest != authorization.mapping_digest:
             raise HumanReviewError("stale", "Release mapping differs from the authorized configuration")
@@ -184,7 +187,10 @@ def reconciled_counts(
         or len(excluded_ids) != len(category_exclusions)
         or eligible_ids & excluded_ids
         or dedup_ids != eligible_ids | excluded_ids
-        or {row.candidate_id for row in inputs.decisions} != set(inputs.resolved.snapshot.candidate_ids)
+        or (
+            inputs.token is not None
+            and {row.candidate_id for row in inputs.decisions} != set(inputs.resolved.snapshot.candidate_ids)
+        )
     ):
         raise HumanReviewError(
             "stale", "Collection source, filter, labeling, deduplication or review counts do not reconcile"
@@ -214,5 +220,6 @@ def reconciled_counts(
         "exact_duplicates": len(duplicates),
         "category_excluded": len(category_exclusions),
         "category_eligible": len(eligible),
+        **({"uncertain_eligible": len(inputs.resolved.snapshot.candidate_ids)} if inputs.token is None else {}),
         "reviewed": len(inputs.decisions),
     }

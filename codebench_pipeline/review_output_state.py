@@ -23,8 +23,19 @@ from codebench_pipeline.stage_configuration import DeclaredGlobalConfig
 def read_current_snapshot(home: Path, manager: DataFrameIOManager, context: InputContext) -> AssetSnapshot:
     state: Literal["legacy_unreviewed", "stale"] | None = None
     if context.asset_key.path[-1] == "dataset_release":
+        from codebench_pipeline.artifact_storage_binding import text_metadata
+        from codebench_pipeline.dataframe_io import materialized_reference
+        from codebench_pipeline.guarded_publication_certain import RECEIPT, inspect_certain_release
+        from codebench_pipeline.input_provenance import input_materialization
         from codebench_pipeline.publication_inspection import read_inspected_publication
+        from codebench_pipeline.stage_implementation import capture_implementation
 
+        event = input_materialization(context)
+        if event is not None and (digest := text_metadata(event, RECEIPT)) is not None:
+            registry = DatasetRegistry(home)
+            dataset_id = registry.producing_dataset(context.asset_partition_key)
+            return inspect_certain_release(manager, registry.current_revision(dataset_id), HumanReviewStore(home, implementation=capture_implementation()),
+                                          dataset_id, event, materialized_reference(context.instance, event), digest)
         dataset_id = DatasetRegistry(home).producing_dataset(context.asset_partition_key)
         published = read_inspected_publication(home, dataset_id, context.instance, asset_branch(context.asset_key.path))
         if published is not None:

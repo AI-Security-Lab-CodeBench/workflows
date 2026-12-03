@@ -249,7 +249,7 @@ class ArtifactCurrentness:
                 return False
         elif branch == "keenable" or stage in FINALIZATION_STAGES:
             require_source_rights(registered.source_config("keenable"))
-        if stage != "category_rules" and stage not in RELEASE_STAGES:
+        if stage not in {"category_rules", "uncertain_candidates", *RELEASE_STAGES}:
             index = evidence.get("evidence")
             if not isinstance(index, JsonMetadataValue) or not isinstance(index.value, dict):
                 return False
