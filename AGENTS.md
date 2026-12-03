@@ -2,7 +2,7 @@
 
 ## Operate the stack
 
-One **shared** `codebench` Compose project runs one pipeline version. On the
+One **shared** `codebench` Compose project serves the baseline pipeline. On the
 development host it runs on the `codebench-rootless-docker.service` user daemon,
 not necessarily the CLI's `default` engine. An empty `docker ps` on the default
 socket is **not** evidence that the deployment is absent. Connect read-only first:
@@ -55,6 +55,27 @@ resolved secret-bearing config. Leave the shared stack running after work.
 For additional Keenable organizations, put numbered `KEENABLE_API_KEY_N` entries
 in the private pipeline env file; use the same `KEENABLE_ORG`/`KEENABLE_ORG_N` label
 only for keys that share an organization's quota.
+
+### Run parallel experiments
+
+Use `python3 scripts/stack.py --env-file "$deployment_env" experiment --slot <slot>
+--image codebench/app:<full-published-sha> --select <dagster-selection>`
+and `--partition` for partitioned selections. Use `rules-1` through `rules-3`
+for rules and `labeling-1` through `labeling-3` for labeling. These six slots
+start workers on demand in the same deployment. An occupied slot rejects the
+launch; use another free slot or wait. Do not remove a busy worker. Record the
+image with the experiment and use it for subsequent selections and retries.
+
+Experiment revisions may be published on separate branches and built from clean
+checkouts without changing `master` or the baseline image. Never use `prepare`
+or restart the webserver, daemon, or shared inference gateway to deploy an
+experiment. Worker count does not change model capacity or provider quotas.
+
+Materialize the common upstream assets once, then select only the downstream
+work that differs. Reuse an existing materialization when its inputs, mapped
+settings and producer are compatible. Slots share storage: coordinate writes
+to the same asset and partition, including unpartitioned outputs, and do not
+replace a shared input while another experiment depends on it.
 
 ### Roll out a reader fix without changing pipeline state
 

@@ -53,6 +53,27 @@ MLflow. If MLflow fails to build or become healthy, the command reports the
 failure without stopping Dagster or the UI.
 Run `python3 scripts/stack.py --help` for stage selection and targeted E2E.
 
+**Parallel experiments:** build each published experiment revision as
+`codebench/app:<full Git SHA>` on the designated engine. From a checkout with
+the experiment CLI, run these independently once their upstream assets exist:
+
+```sh
+python3 scripts/stack.py --env-file "$deployment_env" experiment --slot rules-1 \
+  --image "codebench/app:$rules_sha" --partition CAT-3 \
+  --select 'datasets/map_patterns_capture_config,codebench/patterns_capture'
+python3 scripts/stack.py --env-file "$deployment_env" experiment --slot labeling-1 \
+  --image "codebench/app:$labeling_sha" --partition CAT-3 \
+  --select 'datasets/map_labeling_attempts_config,datasets/reranked_commands,datasets/labeling_attempts'
+```
+
+Each command claims one of three slots in its pool, materializes only its
+Dagster selection, and releases the slot on exit. Both use the shared
+Dagster instance and persisted inputs. A slot controls concurrent execution;
+it does not namespace an asset's outputs. Reserve the same asset/partition
+for one writer at a time. To verify two images against synthetic inputs,
+use `stack.py e2e tests/deployment/test_parallel_experiments.py::test_parallel_experiments
+--image codebench/app:<labeling-sha> --peer-image codebench/app:<rules-sha>`.
+
 The UI is published on the **Docker host's loopback**, port `3041`; use a
 loopback-only tunnel when the engine is remote. PostgreSQL, MinIO and the
 pipeline communicate over service DNS on an internal bridge. Webserver and daemon
