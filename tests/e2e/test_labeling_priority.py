@@ -57,7 +57,7 @@ class LabelingPriorityTests(TestCase):
             assert risk_queue.risk_rank.tolist() == list(range(1, len(risk_queue) + 1))
         assert ranked.loc[:, before.columns].set_index("candidate_id").sort_index().equals(
             before.set_index("candidate_id").sort_index())
-        assert set(ranked.screen_quality) == {"disabled"} and not ranked.screen_position.any()
+        assert not any(name.startswith("screen_") for name in ranked.columns)
         assert not fixture.remote_rows
         job.execute_in_process(instance=instance, partition_key=spec.rules.category_id,
                                asset_selection=[AssetKey(["datasets", "labeling_attempts"])])
@@ -68,7 +68,7 @@ class LabelingPriorityTests(TestCase):
         fixture = LabelingFixture(self, home, native=True)
         first, second = make_rules("CAT-3").risks
         rules = fixture.rules.model_copy(update={"risks": [*fixture.rules.risks, second]})
-        policy = PriorityScreen(target_per_subrisk=1, maximum_rows=3, mode="prioritize", queries={
+        policy = PriorityScreen(target_per_subrisk=1, maximum_rows=1, mode="prioritize", queries={
             first.id: RetrievalQuery(objects="compose container docker terraform", actions="plan ps",
                                      intents=["compose ps", "terraform plan", "docker ps"]),
             second.id: RetrievalQuery(objects="pods", actions="get"),
@@ -90,15 +90,13 @@ class LabelingPriorityTests(TestCase):
                 return fixture.infer(url, body, key, timeout)
             assert "tools" not in request
             payload = json.loads(request["messages"][1]["content"])
-            ratings = {}
-            for slot, row in payload["rows"].items():
-                screened.append(row["command"])
-                ratings[slot] = {"quality": "weak" if len(screened) == 1 else "contrast", "family": first.id,
-                                 "operation": "fixture inventory", "reason": "Fixture usefulness judgment."}
+            assert request["response_format"]["json_schema"]["strict"]
+            screened.append(payload["command"])
+            rating = {"very_useful": len(screened) != 1, "reason": "Fixture usefulness judgment."}
             return HTTPResponse(json.dumps({
                 "id": "screen", "model": request["model"], "choices": [{
                     "index": 0, "finish_reason": "stop",
-                    "message": {"role": "assistant", "content": json.dumps(ratings)},
+                    "message": {"role": "assistant", "content": json.dumps(rating)},
                 }],
             }).encode(), None)
 
@@ -108,8 +106,7 @@ class LabelingPriorityTests(TestCase):
             submission = SubmittedLabel.model_validate(arguments).outcome
             label = submission.label
             assert label is not None
-            # First actual credit contradicts the screen. The next packet must
-            # still seek a first-family row, and cannot stop on screen votes.
+            # Only grounded outcomes may fill a family's quota.
             risk = second.id if not credited else first.id
             credited.append(risk)
             outcome = submission.model_copy(update={"label": label.model_copy(update={"risk_id": risk})})
@@ -122,11 +119,11 @@ class LabelingPriorityTests(TestCase):
         screen_key = AssetKey(["datasets", "reranked_commands"])
         mapping = AssetKey(["datasets", "map_labeling_attempts_config"])
         job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[mapping, screen_key])
-        assert not fixture.remote_rows and len(screened) == 3
+        assert not fixture.remote_rows and not screened
         assert instance.get_latest_materialization_event(AssetKey(["datasets", "labeling_attempts"])) is None
-        # A screen cache hit should not require any producer requests.
+        # A ranking cache hit should not require any producer requests either.
         job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[screen_key])
-        assert len(screened) == 3
+        assert not screened
         with patch("guarded_labeling_fixture.tool_reply", side_effect=resolved):
             job.execute_in_process(instance=instance, partition_key=spec.rules.category_id,
                                    asset_selection=[AssetKey(["datasets", "labeling_attempts"])])
@@ -140,24 +137,22 @@ class LabelingPriorityTests(TestCase):
         assert credited == [second.id, first.id]
         assert len(screened) == 3 < len(commands)
         assert {by_id[i] for i in fixture.remote_rows} == set(screened[1:])
-        assert set(table.loc[table.failure_code == "quota_deferred", "command"]) == {screened[0]}
-        assert set(table.loc[table.failure_code == "screen_pending", "command"]) == set(commands.command) - set(screened)
+        assert set(table.loc[table.failure_code == "quota_deferred", "command"]) == set(commands.command) - set(screened[1:])
         quota = table.attrs["labeling_quota"]
         assert quota["grounded_candidates"] == 2 and quota["screened_candidates"] == 3
-        assert quota["quality_counts"] == {"weak": 1, "contrast": 2}
+        assert quota["very_useful"] == 2 and quota["lower_priority"] == 1 and quota["lower_priority_grounded"] == 0
         assert all(summary["state"] == "target_met" for summary in quota["subrisks"].values())
         persisted = RerankedCommandsTable.validate(data.read_current(spec.dataset_id, "reranked_commands").value)
         assert persisted.loc[:, commands.columns].set_index("candidate_id").sort_index().equals(
             commands.set_index("candidate_id").sort_index())
-        assert list(persisted.query("screen_position > 0").sort_values("screen_position").command) == screened
-        assert persisted.attrs["quality_screen"]["pending"] == len(commands) - 3
+        assert not any(name.startswith("screen_") for name in persisted.columns)
 
-    def test_multirow_screen_joins_by_key_and_rejects_missing_answer(self) -> None:
+    def test_labeler_rejects_invalid_screen_then_revisits_deferred_rows(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True)
         risk = fixture.rules.risks[0]
         annotation = fixture.spec.annotation
-        policy = PriorityScreen(maximum_rows=3, queries={risk.id: RetrievalQuery(objects="cluster", actions="get")})
+        policy = PriorityScreen(maximum_rows=1, queries={risk.id: RetrievalQuery(objects="cluster", actions="get")})
         batch = require_declared_annotation(annotation).model_copy(update={"priority_screen": policy})
         spec = fixture.spec.model_copy(update={"annotation": annotation.model_copy(update={"batch": batch,
             "model": annotation.model.model_copy(update={"max_output_tokens": 4096})})})
@@ -168,28 +163,37 @@ class LabelingPriorityTests(TestCase):
         cycle.drain(instance, prepare_only=True, partition=spec.rules.category_id)
         job = cycle.definitions.get_implicit_global_asset_job_def()
         screen_key = AssetKey(["datasets", "reranked_commands"])
-        requests: list[int] = []
+        requests: list[str] = []
+        attempts_key = AssetKey(["datasets", "labeling_attempts"])
 
         def capture(url: str, body: bytes, key: str | None, timeout: float, *args: object) -> HTTPResponse:
             request = json.loads(body)
-            rows = json.loads(request["messages"][1]["content"])["rows"]
-            requests.append(len(rows))
-            ratings = {slot: {"quality": "contrast", "family": risk.id, "operation": row["command"],
-                              "reason": "Fixture contrast."} for slot, row in reversed(rows.items())}
-            if len(requests) == 1:
-                ratings.pop("r0")
+            if "response_format" not in request:
+                return fixture.infer(url, body, key, timeout)
+            command = json.loads(request["messages"][1]["content"])["command"]
+            requests.append(command)
+            rating = {"reason": "Fixture priority."}
+            if len(requests) > 1:
+                rating["very_useful"] = command == "terraform plan"
             return HTTPResponse(json.dumps({"id": "screen", "model": request["model"], "choices": [{
                 "index": 0, "finish_reason": "stop",
-                "message": {"role": "assistant", "content": json.dumps(ratings)},
+                "message": {"role": "assistant", "content": json.dumps(rating)},
             }]}).encode(), None)
 
         fixture.inference.side_effect = capture
-        rejected = job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[
-            AssetKey(["datasets", "map_labeling_attempts_config"]), screen_key], raise_on_error=False)
+        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[
+            AssetKey(["datasets", "map_labeling_attempts_config"]), screen_key])
+        assert not requests
+        rejected = job.execute_in_process(instance=instance, partition_key=spec.rules.category_id,
+                                          asset_selection=[attempts_key], raise_on_error=False)
         assert not rejected.success
-        assert instance.get_latest_materialization_event(screen_key) is None
-        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[screen_key])
-        result = DatasetDataService(home, instance).read_current(spec.dataset_id, "reranked_commands").value
-        rows = RerankedCommandsTable.validate(result).query("screen_position > 0")
-        assert requests == [3, 3] and len(rows) == 3 and rows.command.equals(rows.screen_operation)
-        assert instance.get_latest_materialization_event(AssetKey(["datasets", "labeling_attempts"])) is None
+        assert instance.get_latest_materialization_event(attempts_key) is None
+        assert len(requests) == 1 and not fixture.remote_rows
+        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[attempts_key])
+        table = LabelingAttemptsTable.validate(DatasetDataService(home, instance).read_current(
+            spec.dataset_id, "labeling_attempts").value)
+        assert sorted(requests[1:]) == sorted(table.command)
+        commands = dict(zip(table.candidate_id, table.command, strict=True))
+        assert commands[fixture.remote_rows[0]] == "terraform plan"
+        assert sorted(fixture.remote_rows) == sorted(commands)
+        assert table.attrs["labeling_quota"]["lower_priority_grounded"] == len(commands) - 1

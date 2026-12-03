@@ -27,7 +27,8 @@ class PriorityScreen(OperationRanking):
     screening_enabled: bool = Field(default=True, exclude_if=lambda enabled: enabled)
     target_per_subrisk: int = Field(default=250, ge=1)
     maximum_rows: int = Field(default=128, ge=1)
-    mode: Literal["prioritize", "gate"] = "gate"
+    # Accept legacy gate registrations; the labeling runner always revisits low-priority rows.
+    mode: Literal["prioritize", "gate"] = "prioritize"
 
 
 class BatchPromptConfig(TypedConfig):

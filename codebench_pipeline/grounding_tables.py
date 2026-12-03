@@ -14,10 +14,8 @@ from codebench_pipeline.batch_labeling import (
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.batch_labeling_protocol import LiveSupport
 from codebench_pipeline.batch_labeling_ranked import (
-    QUALITY_DEFERRED,
     QUOTA_DEFERRED,
     QUOTA_RECEIPT,
-    SCREEN_PENDING,
     RankedLabeling,
 )
 from codebench_pipeline.command_shortlist import RankedCommand
@@ -39,7 +37,6 @@ from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
 from codebench_pipeline.labeling_jury import verify_jury_consensus
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, validate_attempts
-from codebench_pipeline.labeling_quality import QualityRating
 from codebench_pipeline.labeling_stage_settings import LabelingSources
 from codebench_pipeline.repository_config import SourceWeight
 from codebench_pipeline.repository_receipts import RepositoryRun
@@ -161,20 +158,12 @@ class GuardedLabeling:
         settings = self.mapped.labeling_attempts
         rules = self.mapped.rules
         role_binding = self.execution.nonsecret_binding(self.batch, settings.model)
-        ratings = None
         ranks = None
         if self.batch.priority_screen is not None:
-            screened = RerankedCommandsTable.validate(commands)
+            RerankedCommandsTable.validate(commands)
             ranks = [RankedCommand(str(i), str(f), float(s), str(p)) for i, f, s, p in zip(
                 eligible["candidate_id"], eligible["priority_family"], eligible["priority_score"], eligible["operation_prefix"],
                 strict=True)]
-            if self.batch.priority_screen.screening_enabled:
-                ratings = {
-                    str(row["candidate_id"]): QualityRating.model_validate({
-                        key: row[f"screen_{key}"] for key in ("quality", "operation", "family", "reason")
-                    })
-                    for _, row in screened.iterrows() if row["screen_quality"] not in {"pending", "disabled"}
-                }
         ranked = RankedLabeling(
             rules,
             settings.model,
@@ -182,7 +171,6 @@ class GuardedLabeling:
             evidence,
             settings.max_request_bytes,
             execution=self.execution,
-            ratings=ratings,
             ranks=ranks,
         )
 
@@ -218,12 +206,6 @@ class GuardedLabeling:
             attempt.failure_code == QUOTA_DEFERRED and attempt.attempt_evidence_reference == QUOTA_RECEIPT
             for attempt in outcomes
         )
-        screened_out = sum(
-            attempt.failure_code == QUALITY_DEFERRED and attempt.attempt_evidence_reference == QUOTA_RECEIPT
-            for attempt in outcomes
-        )
-        pending = sum(attempt.failure_code == SCREEN_PENDING and attempt.attempt_evidence_reference == QUOTA_RECEIPT
-                      for attempt in outcomes)
         frame.attrs = {
             **commands.attrs,
             "labeling_quota": quota,
@@ -235,9 +217,8 @@ class GuardedLabeling:
             "labeling_coverage": {
                 "eligible": len(candidates),
                 "success": sum(attempt.status == "success" for attempt in outcomes),
-                "failure": sum(attempt.status == "failure" for attempt in outcomes) - deferred - screened_out - pending,
+                "failure": sum(attempt.status == "failure" for attempt in outcomes) - deferred,
                 "deferred": deferred,
-                **({"quality_deferred": screened_out, "screen_pending": pending} if ratings is not None else {}),
             },
         }
         if self.batch.jury is not None:

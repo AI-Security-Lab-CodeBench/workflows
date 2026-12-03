@@ -33,8 +33,7 @@
     "max_request_bytes": 262144,
     "batch": {
       "priority_screen": {
-        "screening_enabled": false,
-        "maximum_rows": 512,
+        "screening_enabled": true,
         "mode": "prioritize",
         "target_per_subrisk": 250,
         "scope_terms": "recursive all force cascade selector namespace orphan purge filter exclude include dry run preview approve retain snapshot backup final production staging rollback",
