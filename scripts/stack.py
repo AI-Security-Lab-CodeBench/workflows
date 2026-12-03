@@ -12,11 +12,12 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = "/opt/codebench/config/workspace.yaml"
 WAIT = ["--wait", "--wait-timeout", "120"]
+EXPERIMENT_SLOTS = tuple(f"{pool}-{n}" for pool in ("rules", "labeling") for n in range(1, 4))
 
 
 class Options(argparse.Namespace):
     action: str
-    env_file: Path
+    env_file: Path | None
     dataset: str
     stage: str
     node: str
@@ -24,6 +25,10 @@ class Options(argparse.Namespace):
     manifest: Path
     category: str
     stats_only: bool
+    slot: str
+    select: str
+    partition: str | None
+    peer_image: str | None
 
 
 def output(*args: str) -> str:
@@ -64,6 +69,23 @@ def build_missing_images(compose: list[str], services: list[str]) -> None:
     if images.difference(local_images):
         require_clean_revision()
         run(*compose, "build", *services)
+
+
+def experiment_worker(compose: list[str], slot: str, image: str, command: list[str], *,
+                      prefix: str = "codebench-experiment") -> list[str]:
+    if slot not in EXPERIMENT_SLOTS or not re.fullmatch(r"codebench/app:[0-9a-f]{40}", image):
+        raise ValueError("Select an experiment slot and a local codebench/app:<full Git SHA> image.")
+    # Compose interpolates the image for this invocation only. The unique container
+    # name atomically claims the slot; Docker refuses a second run until it exits.
+    return ["env", f"CODEBENCH_APP_IMAGE={image}", *compose, "run", "--rm", "--no-deps",
+            "--pull", "never", "--name", f"{prefix}-{slot}", "-T", "webserver", *command]
+
+
+def materialize_selection(selection: str, partition: str | None = None) -> list[str]:
+    command = ["dagster", "asset", "materialize", "-m", "codebench_pipeline.definitions", "--select", selection]
+    if partition is not None:
+        command.extend(["--partition", partition])
+    return command
 
 
 def e2e(compose: list[str], node: str, image: str | None = None) -> None:
@@ -128,7 +150,7 @@ def main() -> None:
     from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", type=Path, default=ROOT / ".env", help="Compose deployment settings")
+    parser.add_argument("--env-file", type=Path, help="Compose deployment settings (default: .env)")
     commands = parser.add_subparsers(dest="action", required=True)
     for name, help_text in {
         "status": "List project containers without changing anything",
@@ -147,6 +169,12 @@ def main() -> None:
     e2e_command = commands.add_parser("e2e", help="Run one affected pytest node using a disposable database")
     e2e_command.add_argument("node")
     e2e_command.add_argument("--image", help="Run a local immutable app image as a one-off QA container")
+    e2e_command.add_argument("--peer-image", help="Second immutable image for the parallel deployment E2E")
+    experiment = commands.add_parser("experiment", help="Materialize selected assets in a revision-pinned worker")
+    experiment.add_argument("--slot", choices=EXPERIMENT_SLOTS, required=True)
+    experiment.add_argument("--image", required=True, help="Local published codebench/app:<full Git SHA>")
+    experiment.add_argument("--select", required=True, help="Dagster asset selection; omit shared upstream assets")
+    experiment.add_argument("--partition")
     configure = commands.add_parser(
         "configure-splits", help="Register pinned train and test inputs from private JSON"
     )
@@ -170,7 +198,7 @@ def main() -> None:
         "-p",
         "codebench",
         "--env-file",
-        str(args.env_file.resolve()),
+        str((args.env_file or ROOT / ".env").resolve()),
         "-f",
         str(ROOT / "compose.yaml"),
     ]
@@ -204,7 +232,29 @@ def main() -> None:
     elif args.action == "unsynced":
         run(*cli, "build", "--dataset", args.dataset)
         run(*sensor, "start", "-w", WORKSPACE, "dataset_build_requests")
+    elif args.action == "experiment":
+        assert args.image is not None
+        # A branch supplies the image only. Use the same Compose settings as the live deployment.
+        release = output("docker", "inspect", "-f",
+                         '{{index .Config.Labels "com.docker.compose.project.working_dir"}}', "codebench-webserver-1")
+        deployment_env = output("docker", "inspect", "-f",
+                                '{{index .Config.Labels "com.docker.compose.project.environment_file"}}',
+                                "codebench-webserver-1")
+        if not Path(release).is_absolute() or not Path(deployment_env).is_file():
+            raise SystemExit("Cannot identify the running CodeBench release and environment file.")
+        if args.env_file is not None and args.env_file.resolve() != Path(deployment_env).resolve():
+            raise SystemExit("Use the environment file recorded on the running deployment for experiments.")
+        deployed = ["docker", "compose", "-p", "codebench", "--env-file", deployment_env,
+                    "-f", str(Path(release) / "compose.yaml")]
+        run(*experiment_worker(deployed, args.slot, args.image, materialize_selection(args.select, args.partition)))
+    elif args.action == "e2e" and args.node == "tests/deployment/test_parallel_experiments.py::test_parallel_experiments":
+        if not args.image or not args.peer_image:
+            parser.error("The cross-image E2E requires --image and --peer-image.")
+        run(sys.executable, str(ROOT / "tests/deployment/test_parallel_experiments.py"),
+            args.image, args.peer_image, timeout=300)
     elif args.action == "e2e":
+        if args.peer_image:
+            parser.error("--peer-image applies only to the parallel deployment E2E.")
         e2e(compose, args.node, args.image)
     elif args.action == "configure-splits":
         with args.manifest.open("rb") as manifest:
