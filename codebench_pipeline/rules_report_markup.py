@@ -17,6 +17,7 @@ MARKUP = Template("""<!doctype html>
       <h1>Rules evaluation</h1>
       <p>Compare Bashguard’s exact-label outcomes across test cohorts and examine performance by category.</p>
     </header>
+    $summary
     <section id="explorer" aria-labelledby="explorer-title" hidden>
       <h2 id="explorer-title">Explore metrics</h2>
       <div class="filters">

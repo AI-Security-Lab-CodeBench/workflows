@@ -41,7 +41,13 @@ class RulesReportTable(pa.DataFrameModel):
 def rules_eval_report(
     context: AssetExecutionContext, metrics: DataFrame[RulesMetricsTable],
 ) -> Output[DataFrame[RulesReportTable]]:
-    """Publish a standalone, interactive report from held-out aggregate metrics only."""
+    """Publish exactness, coverage and bounded examples from the same scored snapshot."""
+    return publish_report(context, metrics)
+
+
+def publish_report(
+    context: AssetExecutionContext, metrics: DataFrame[RulesMetricsTable],
+) -> Output[DataFrame[RulesReportTable]]:
     manager = context.resources.train_table_io
     if not isinstance(manager, DataFrameIOManager):
         raise IntegrityError("Evaluation reports require registered dataset storage")

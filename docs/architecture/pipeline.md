@@ -104,7 +104,21 @@ and evaluation subgroups.
 | `rules_dedup` | Selected construction partitions | Group exact effective packages, including their fixtures and provenance, ignoring only the generated rule ID. Keep every candidate linked to its original requirement. |
 | `rules_finalize` | Selected constructions, their capture lineage, deduplication manifest, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every effective package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Freeze one passing representative of each exact package. |
 | `rules_eval` | Frozen bundle, full train lineage metadata, and `rules_test_sample` | Score the fixed holdout only, using the entire train set to identify exact command overlap. Measure wrong predictions, abstentions, failures, coverage and exact-label accuracy. |
-| `rules_eval_report` | Held-out aggregate metrics only | Publish an interactive HTML summary without model calls or row-level data. |
+| `rules_eval_report` | Held-out metrics and bounded evidence from that evaluation | Publish matched-only exactness and coverage, with examples of field disagreements and the rules responsible. Commands, predicates and agent prose stay private. |
+
+For a previously frozen benchmark use `rules-replay-checkpoint --digest SHA256`.
+The registered object store holds `rules-checkpoints/<digest>.json` (a
+`BenchmarkCheckpoint`) and the hash-addressed selection record. The job replays
+that bundle on the complete pinned train and test merges and publishes
+`codebench/rules_checkpoint_report`. It does not retrain the bundle or approve
+it for enforcement. The evaluator must match the manifest's executable digest.
+A replay worker can package that exact executable as `/opt/codebench/bin/bashguard-checkpoint`;
+otherwise it uses the registered Bashguard service with the requested digest.
+To package it, build `bashguard/Dockerfile.checkpoint` on top of the published
+`APP_IMAGE` with a context containing only `bashguard-http`. Supply its
+`RUNTIME_SHA256` and, for dynamically linked Linux builds, its `ELF_INTERPRETER`
+from `readelf -l`. The build verifies the executable digest and version. Benchmark and normal reports
+use the same scoring and HTML renderer. Older aggregate-only reports remain readable.
 
 The trained cohort includes every selected training category, even if no
 learned rule survived for that category.

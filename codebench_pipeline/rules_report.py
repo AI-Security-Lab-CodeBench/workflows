@@ -2,9 +2,11 @@ from base64 import b64encode
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
+from codebench_pipeline.rules_report_examples import ReportEvidence
 from codebench_pipeline.rules_report_markup import MARKUP
 from codebench_pipeline.rules_report_script import SCRIPT
 from codebench_pipeline.rules_report_styles import STYLES
+from codebench_pipeline.rules_report_summary import summary_html
 from codebench_pipeline.rules_report_tokens import TOKENS
 
 if TYPE_CHECKING:
@@ -28,4 +30,10 @@ def render_rules_report(metrics: "DataFrame[RulesMetricsTable]") -> str:
         f"default-src 'none'; script-src 'sha256-{_digest(SCRIPT)}'; "
         f"style-src 'sha256-{_digest(_CSS)}'; base-uri 'none'; form-action 'none'"
     )
-    return MARKUP.substitute(policy=policy, styles=_CSS, rows=rows, script=SCRIPT)
+    evidence = metrics.attrs.get("test_evidence")
+    train = metrics.attrs.get("train_evidence")
+    summary = "" if evidence is None else summary_html(
+        ReportEvidence.model_validate(evidence, strict=False),
+        ReportEvidence.model_validate(train, strict=False) if train is not None else None,
+    )
+    return MARKUP.substitute(policy=policy, styles=_CSS, rows=rows, script=SCRIPT, summary=summary)

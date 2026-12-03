@@ -106,7 +106,7 @@ SINGLETON_RUN_CONFIGS: Final = frozenset({("codebench", "full_dataset")}) | froz
 PRIVATE_RULES_RUN_ARTIFACTS: Final = frozenset(
     ("codebench", name)
     for name in ("rules_registration", "rules_capture", "rules_dedup", "patterns_capture", "rules_construction", "rules_finalize",
-                 "rules_train_sample", "rules_test_sample")
+                 "rules_train_sample", "rules_test_sample", "rules_checkpoint_train")
 ) | frozenset(
     tuple(mapping_key(name).path) for name in (
         "rules_capture", "rules_dedup", "patterns_capture", "rules_construction",
