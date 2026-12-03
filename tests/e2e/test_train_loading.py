@@ -217,7 +217,7 @@ def test_train_loading(tmp_path: Path) -> None:
         revised = source(5, "CAT-3", b"echo,,,low,CAT-3,CAT-3.1,fixture,,allow\n")
         registry.register(spec.model_copy(update={"train": TrainConfig(sources=[revised, b])}))
         config_job.execute_in_process(
-            instance=instance, partition_key=spec.dataset_id, asset_selection=[GLOBAL_CONFIG]
+            instance=instance, partition_key=spec.rules.category_id, asset_selection=[GLOBAL_CONFIG]
         )
         stale = merge_train.execute_in_process(
             instance=instance, raise_on_error=False

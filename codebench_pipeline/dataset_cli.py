@@ -138,7 +138,7 @@ def configure_rules(
             ConfigRunIOManager.write_private(staged, approved.model_dump_json().encode(), exclusive=True)
             os.replace(staged, path)
         result = build_definitions(home).resolve_job_def("refresh_dataset_configuration").execute_in_process(
-            instance=instance, partition_key=CODEBENCH_DATASET_ID, asset_selection=[GLOBAL_CONFIG],
+            instance=instance, partition_key=spec.rules.category_id, asset_selection=[GLOBAL_CONFIG],
             run_config={"ops": {"datasets__global_config": {"config": {
                 "expected_revision": revision, "expected_rules_digest": approved.digest,
             }}}},
@@ -286,7 +286,7 @@ def main() -> None:
             register_dataset_partitions(instance, spec)
             job = build_definitions(args.home).resolve_job_def("refresh_dataset_configuration")
             result = job.execute_in_process(
-                instance=instance, partition_key=spec.dataset_id, asset_selection=[GLOBAL_CONFIG]
+                instance=instance, partition_key=spec.rules.category_id, asset_selection=[GLOBAL_CONFIG]
             )
         print(json.dumps({"dataset": spec.dataset_id, "configuration_run_id": result.run_id}))
         return
@@ -334,7 +334,7 @@ def main() -> None:
         with dataset_instance(home) as instance:
             result = job.execute_in_process(
                 instance=instance,
-                partition_key=args.dataset,
+                partition_key=spec.rules.category_id,
                 asset_selection=list(selected),
                 run_config=dataset_run_config(spec),
             )

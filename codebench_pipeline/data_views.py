@@ -44,7 +44,7 @@ class DatasetDataService:
         self.artifacts = ArtifactDataService(DatasetArtifactCatalog(self.home, instance))
 
     def datasets(self) -> DatasetList:
-        specs = [self.registry.get_snapshot(key) for key in self.registry.keys()]
+        specs = [self.registry.get_snapshot(key) for key in self.registry.active_datasets()]
         return DatasetList(
             datasets=tuple(
                 DatasetDescriptor(
@@ -77,10 +77,13 @@ class DatasetDataService:
         if stage not in KNOWN_STAGES and stage not in historical:
             raise DatasetViewError("not_found", "Unknown dataset stage")
         spec = self.specification(dataset_id)
+        partition = spec.rules.category_id
+        if self.registry.producing_dataset(partition) != dataset_id or stage in historical:
+            partition = dataset_id
         manager = DataFrameIOManager.from_environment(spec.storage)
         with build_input_context(
             asset_key=AssetKey(["datasets", *stage.split("/")]),
-            partition_key=dataset_id,
+            partition_key=partition,
             asset_partitions_def=DATASET_PARTITIONS,
             instance=self.instance,
         ) as context:

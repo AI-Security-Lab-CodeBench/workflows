@@ -16,7 +16,6 @@ from dagster import (
     InputContext,
     Output,
     PythonObjectDagsterType,
-    SpecificPartitionsPartitionMapping,
     asset,
     input_manager,
 )
@@ -25,9 +24,8 @@ from dagster_pandera import pandera_schema_to_dagster_type
 from pandera.typing import DataFrame
 
 from codebench_pipeline.config_assets import (
-    GLOBAL_CONFIG,
-    REGISTERED_CONFIG_TYPE,
     RegisteredConfig,
+    benchmark_registered_input,
     mapping_key,
 )
 from codebench_pipeline.dataframe_io import DataFrameIOManager, materialized_reference
@@ -73,7 +71,7 @@ def _category_partitions_name(split: Split) -> str:
 
 
 def register_dataset_partitions(instance: DagsterInstance, spec: DatasetBuildSpec) -> None:
-    instance.add_dynamic_partitions("dataset_builds", [spec.dataset_id])
+    instance.add_dynamic_partitions("crawl_categories", [spec.rules.category_id])
     if spec.dataset_id != CODEBENCH_DATASET_ID:
         return
     for split in _SPLITS:
@@ -97,11 +95,7 @@ _MERGE_TYPE = PythonObjectDagsterType(MergeSettings, name="TrainMergeSettings")
 _STATS_TYPE = PythonObjectDagsterType(SplitStats, name="SplitStats")
 _ROWS_TYPE = pandera_schema_to_dagster_type(SplitRowsTable)
 _CATEGORY_ROWS_TYPE = Dict[str, _ROWS_TYPE]
-_SPLIT_CONFIG = AssetIn(
-    key=GLOBAL_CONFIG,
-    dagster_type=REGISTERED_CONFIG_TYPE,
-    partition_mapping=SpecificPartitionsPartitionMapping([CODEBENCH_DATASET_ID]),
-)
+_SPLIT_CONFIG = benchmark_registered_input()
 
 
 @input_manager(required_resource_keys={TRAIN_TABLE_IO})

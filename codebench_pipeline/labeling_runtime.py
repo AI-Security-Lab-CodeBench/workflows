@@ -26,7 +26,6 @@ class LabelingRuntime:
 
     def require_current(
         self,
-        dataset_id: str,
         storage: DataFrameIOManager,
     ) -> CapacityPaths:
         if (
@@ -36,7 +35,7 @@ class LabelingRuntime:
         ):
             raise IntegrityError("Guarded labeling requires the registered dataset home")
         return DatasetRegistry(self.dataset_home).labeling_capacity_paths(
-            dataset_id, revision=storage.registered_revision
+            storage.registered_dataset_id, revision=storage.registered_revision
         )
 
     def capacity_paths(self, dataset_id: str) -> CapacityPaths:

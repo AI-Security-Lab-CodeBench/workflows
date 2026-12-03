@@ -79,7 +79,7 @@ def write_review_output(
     data = DatasetDataService(home, context.step_context.instance)
     branch = asset_branch(context.asset_key.path)
     snapshots = ReviewSnapshots.for_manager(home, data, manager, branch)
-    with manager.review_store.transaction(timeout=10, dataset_id=context.asset_partition_key) as tx:
+    with manager.review_store.transaction(timeout=10, dataset_id=manager.registered_dataset_id) as tx:
         registered = manager.run_configuration(context.run_id, context.asset_partition_key)
         resolved = snapshots.authoritative_registered(registered, manager)
         authorization_snapshot = authorize_publication(resolved, token, tx)
@@ -93,7 +93,7 @@ def write_review_output(
             return reference
         proposal = prepare_guarded_release(
             ReleaseInputs(snapshots, resolved, token, decisions),
-            manager.repository_run(context.asset_partition_key, context.run_id),
+            manager.repository_run(registered.dataset_id, context.run_id),
             registered,
             publication_versions=manager.review_store.publication_versions(),
         )
@@ -218,7 +218,7 @@ def read_bound_publication(
         return load_bound_manifest(snapshot.snapshot_id, manager.object_store())
 
     return publication_snapshot(
-        dataset_id,
+        manager.registered_dataset_id,
         branch,
         manager.review_store,
         storage_manager,

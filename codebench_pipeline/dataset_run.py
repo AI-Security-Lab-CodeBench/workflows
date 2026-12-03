@@ -60,7 +60,9 @@ class BuildOutcome(BaseModel):
 
 
 def refresh_registered_configuration(dataset_id: str, home: Path) -> str:
-    spec = DatasetRegistry(home).get(dataset_id)
+    registry = DatasetRegistry(home)
+    spec = registry.get(dataset_id)
+    registry.bind_category(spec)
     with dataset_instance(home) as instance:
         register_dataset_partitions(instance, spec)
         result = (
@@ -68,7 +70,7 @@ def refresh_registered_configuration(dataset_id: str, home: Path) -> str:
             .resolve_job_def("refresh_dataset_configuration")
             .execute_in_process(
                 instance=instance,
-                partition_key=dataset_id,
+                partition_key=spec.rules.category_id,
             )
         )
         return result.run_id
@@ -76,7 +78,9 @@ def refresh_registered_configuration(dataset_id: str, home: Path) -> str:
 
 def run_registered(dataset_id: str, home: Path, *, prepare_only: bool = False) -> BuildOutcome:
     """Force the named native job for one registered partition."""
-    spec = DatasetRegistry(home).get(dataset_id)
+    registry = DatasetRegistry(home)
+    spec = registry.get(dataset_id)
+    registry.bind_category(spec)
     job_name = "prepare_dataset" if prepare_only else "build_dataset"
     with exclusive(home / "build-locks" / f"{spec.dataset_id}.lock"), dataset_instance(home) as instance:
         register_dataset_partitions(instance, spec)
@@ -85,7 +89,7 @@ def run_registered(dataset_id: str, home: Path, *, prepare_only: bool = False) -
             .resolve_job_def(job_name)
             .execute_in_process(
                 instance=instance,
-                partition_key=spec.dataset_id,
+                partition_key=spec.rules.category_id,
                 run_config=dataset_run_config(spec),
             )
         )

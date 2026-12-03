@@ -48,7 +48,7 @@ def checked_review_artifacts(
 ) -> dict[str, ReviewArtifact]:
     """Validate current successful receipts against their direct inputs and the review policy."""
     artifacts: dict[str, ReviewArtifact] = {}
-    partition = registered.dataset_id
+    partition = registered.rules.category_id
     stages = review_evidence_stages()
     if include_queue:
         stages = stages | {"human_review_queue"}
@@ -104,7 +104,7 @@ def checked_review_artifacts(
                 validate_source_receipt(table, declaration, manager)
             if stage == "human_review_queue":
                 with manager.review_store.reader() as tx:
-                    batch = tx.get_current_batch(partition, "annotations", compact=True)
+                    batch = tx.get_current_batch(registered.dataset_id, "annotations", compact=True)
                 if table.attrs.get(REVIEW_PREPARATION) != {
                     "batch_id": batch.batch_id,
                     "snapshot_id": batch.snapshot.snapshot_id,

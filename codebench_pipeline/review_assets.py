@@ -104,7 +104,7 @@ def human_assets() -> list[AssetsDefinition]:
         ):
             raise HumanReviewError("stale", "Release inputs differ from the completed snapshot")
         execution = ReleaseExecution.bind(
-            dataset_io_manager.repository_run(context.partition_key, context.run_id),
+            dataset_io_manager.repository_run(dataset_io_manager.registered_dataset_id, context.run_id),
             approved.evidence,
             mapped_config,
             approved.authorization,

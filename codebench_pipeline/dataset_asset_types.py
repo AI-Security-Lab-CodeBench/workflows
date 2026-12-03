@@ -22,7 +22,7 @@ from codebench_pipeline.dataframe_schemas import (
 )
 from codebench_pipeline.dataset_branches import Branch, asset_path
 
-DATASET_PARTITIONS = DynamicPartitionsDefinition(name="dataset_builds")
+DATASET_PARTITIONS = DynamicPartitionsDefinition(name="crawl_categories")
 TABLE_TYPES: dict[type[pa.DataFrameModel], DagsterType] = {
     schema: pandera_schema_to_dagster_type(schema)
     for schema in (

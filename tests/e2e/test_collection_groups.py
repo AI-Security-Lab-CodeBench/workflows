@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from dagster import AssetKey, AssetRecordsFilter, DagsterInstance, Definitions, ExecuteInProcessResult
 from keenable_mcp_fixture import SNIPPET, keenable_mcp_fixture
+from test_dataset_rules import make_rules
 from test_declared_dataset_graph import (
     collection_fixture,
     fixture_spec,
@@ -18,12 +19,14 @@ from test_keenable import PLAN
 from test_keenable_snippets import model_reply
 
 from codebench_pipeline.collection_config import KeenableSnippetDeclaration
+from codebench_pipeline.artifact_views import ArtifactKey, ArtifactQuery, ArtifactJSON
 from codebench_pipeline.config_assets import CONFIG_DIRECTORY
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_io import DataFrameIOManager
 from codebench_pipeline.dataframe_schemas import frame_records
 from codebench_pipeline.dataset_collection_binding import FINALIZATION_BINDING, authorize_finalization_output
 from codebench_pipeline.dataset_registry import DatasetRegistry
+from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.keenable_inspection import INSPECTIONS, AuthoredInspection
@@ -34,8 +37,34 @@ from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.source_evidence import SOURCE_RECEIPT
 from codebench_pipeline.stage_configuration import DeclaredGlobalConfig
+from codebench_pipeline.storage import IntegrityError
 
 MERGE_KEY: Final = AssetKey(["datasets", "merged_command_candidates"])
+
+
+def test_crawl_partition_identity(tmp_path: Path) -> None:
+    registry = DatasetRegistry(tmp_path)
+    original = fixture_spec(tmp_path)
+    other = original.model_copy(update={"dataset_id": "other", "rules": make_rules("CAT-4"), "config_directory": None})
+    for spec in (original, other):
+        registry.register(spec)
+        refresh_registered_configuration(spec.dataset_id, tmp_path)
+    with pytest.raises(IntegrityError, match="already has an active registration"):
+        registry.register(original.model_copy(update={"dataset_id": "duplicate"}))
+    with dataset_instance(tmp_path) as instance:
+        instance.add_dynamic_partitions("dataset_builds", ["obsolete"])
+        graph = build_definitions(tmp_path).resolve_asset_graph()
+        for key in graph.get_all_asset_keys():
+            node = graph.get(key)
+            if node.group_name.startswith("test_dataset_crawl"):
+                assert node.partitions_def is not None
+                assert set(node.partitions_def.get_partition_keys(dynamic_partitions_store=instance)) == {"CAT-3", "CAT-4"}
+        viewer = DatasetDataService(tmp_path, instance).artifacts
+        key = ("datasets", "category_rules")
+        assert viewer.partitions(ArtifactKey(asset_key=key)).partitions == ("CAT-3", "CAT-4")
+        for category in ("CAT-3", "CAT-4"):
+            result = viewer.query(ArtifactQuery(asset_key=key, partition_key=category))
+            assert isinstance(result, ArtifactJSON) and result.value["category_id"] == category
 
 
 def materialize_collection_outputs(
@@ -75,7 +104,7 @@ def test_merge_consumes_and_authorizes_all_three_collection_group_outputs(tmp_pa
             ),
         )
         DatasetRegistry(tmp_path).register(spec)
-        instance.add_dynamic_partitions("dataset_builds", [spec.dataset_id])
+        instance.add_dynamic_partitions("crawl_categories", [spec.rules.category_id])
         ledger = LabelingRuntime.for_home(tmp_path).keenable_admission.directory
         ledger.mkdir()
         ledger_state = ledger / f"{sha256(b'key:fixture-key').hexdigest()}.json"
@@ -85,7 +114,7 @@ def test_merge_consumes_and_authorizes_all_three_collection_group_outputs(tmp_pa
         ledger_state.write_text(prior_boot, encoding="utf-8")
 
         definitions = build_definitions(tmp_path)
-        run = materialize_collection_outputs(definitions, instance, spec.dataset_id)
+        run = materialize_collection_outputs(definitions, instance, spec.rules.category_id)
         assert run.success
         assert queries == [f"{seed.inspection.query} Focus: proposed changes."]
         (archive,) = ledger.glob("*.archive")
@@ -150,11 +179,11 @@ def test_configured_empty_keenable_merges_but_failed_replacement_cannot_reuse_it
     with collection_fixture(fixture_spec(tmp_path)) as spec, dataset_instance(tmp_path) as instance:
         registry = DatasetRegistry(tmp_path)
         registry.register(spec)
-        instance.add_dynamic_partitions("dataset_builds", [spec.dataset_id])
+        instance.add_dynamic_partitions("crawl_categories", [spec.rules.category_id])
         definitions = build_definitions(tmp_path)
 
         with keenable_mcp_fixture(empty=True) as queries:
-            healthy = materialize_collection_outputs(definitions, instance, spec.dataset_id)
+            healthy = materialize_collection_outputs(definitions, instance, spec.rules.category_id)
         assert queries == [INSPECTIONS["terraform_preview"].query]
         assert healthy.success
         data = DatasetDataService(tmp_path, instance)
@@ -173,7 +202,7 @@ def test_configured_empty_keenable_merges_but_failed_replacement_cannot_reuse_it
             "state": "configured",
             "digest": output.reference.digest,
         }
-        listing = AssetRecordsFilter(asset_key=MERGE_KEY, asset_partitions=[spec.dataset_id])
+        listing = AssetRecordsFilter(asset_key=MERGE_KEY, asset_partitions=[spec.rules.category_id])
         (previous_merge,) = instance.fetch_materializations(listing, limit=1).records
 
         assert spec.declared_collection is not None
@@ -185,7 +214,7 @@ def test_configured_empty_keenable_merges_but_failed_replacement_cannot_reuse_it
         registry.register(with_keenable_declaration(spec, broken))
         with keenable_mcp_fixture(failed=True):
             failed = definitions.resolve_job_def("build_keenable").execute_in_process(
-                instance=instance, partition_key=spec.dataset_id, raise_on_error=False
+                instance=instance, partition_key=spec.rules.category_id, raise_on_error=False
             )
         assert not failed.success
         (failure,) = failed.get_step_failure_events()
@@ -198,7 +227,7 @@ def test_configured_empty_keenable_merges_but_failed_replacement_cannot_reuse_it
         merge_job = definitions.get_implicit_global_asset_job_def()
         with pytest.raises(HumanReviewError, match="keenable acquisition receipt binding changed"):
             merge_job.execute_in_process(
-                instance=instance, partition_key=spec.dataset_id, asset_selection=[MERGE_KEY]
+                instance=instance, partition_key=spec.rules.category_id, asset_selection=[MERGE_KEY]
             )
         (latest_merge,) = instance.fetch_materializations(listing, limit=1).records
         assert latest_merge.storage_id == previous_merge.storage_id
@@ -208,10 +237,10 @@ def test_disabled_keenable_replaces_prior_candidates_without_provider_calls(tmp_
     with collection_fixture(fixture_spec(tmp_path)) as spec, dataset_instance(tmp_path) as instance:
         registry = DatasetRegistry(tmp_path)
         registry.register(spec)
-        instance.add_dynamic_partitions("dataset_builds", [spec.dataset_id])
+        instance.add_dynamic_partitions("crawl_categories", [spec.rules.category_id])
         definitions = build_definitions(tmp_path)
         with keenable_mcp_fixture() as queries:
-            assert materialize_collection_outputs(definitions, instance, spec.dataset_id).success
+            assert materialize_collection_outputs(definitions, instance, spec.rules.category_id).success
         assert queries == [INSPECTIONS["terraform_preview"].query]
 
         data = DatasetDataService(tmp_path, instance)
@@ -236,7 +265,7 @@ def test_disabled_keenable_replaces_prior_candidates_without_provider_calls(tmp_
             patch("codebench_pipeline.declared_source_assets.KeenableCredentials.bind") as credentials,
             keenable_mcp_fixture(failed=True) as blocked_queries,
         ):
-            assert materialize_collection_outputs(definitions, instance, spec.dataset_id).success
+            assert materialize_collection_outputs(definitions, instance, spec.rules.category_id).success
         model.assert_not_called()
         credentials.assert_not_called()
         assert blocked_queries == []

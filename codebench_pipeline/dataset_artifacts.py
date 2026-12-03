@@ -8,6 +8,7 @@ from dagster import (
     AssetRecordsFilter,
     DagsterInstance,
     Definitions,
+    DynamicPartitionsDefinition,
     EventLogRecord,
     PartitionsDefinition,
 )
@@ -33,8 +34,8 @@ from codebench_pipeline.config_assets import (
     mapping_key,
 )
 from codebench_pipeline.data_view_models import DatasetViewError
-from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS
 from codebench_pipeline.dataset_branches import annotation_stage_id, asset_branch, automatic_stage_id
+from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.finalization_cache_reuse import materialization_attempt_succeeded
 from codebench_pipeline.human_review_store import HumanReviewStore
@@ -48,6 +49,7 @@ from codebench_pipeline.rules_settings import RULES_CONFIG_IO
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.train_assets import TRAIN_TABLE_IO
 
+_HISTORICAL_PARTITIONS: Final = DynamicPartitionsDefinition(name="dataset_builds")
 _RETIRED_CONFIGS: Final = frozenset(
     tuple(mapping_key(scope).path) for scope in ("semantic_evidence", "labeling_documentation")
 )
@@ -79,7 +81,7 @@ class DatasetArtifactCatalog:
             return ArtifactOutput(RULES_CONFIG_IO, "result", RETIRED_RULES_PARTITIONS[key], None)
         if key[0] == "datasets":
             manager = RULES_CONFIG_IO if key in _LEGACY_RUN_CONFIGS else ""
-            return ArtifactOutput(manager, "result", DATASET_PARTITIONS, None)
+            return ArtifactOutput(manager, "result", _HISTORICAL_PARTITIONS, None)
         raise DatasetViewError("not_found", "No persisted artifact binding")
 
     @staticmethod
@@ -100,7 +102,7 @@ class DatasetArtifactCatalog:
             return ArtifactPartitions(asset_key=key.asset_key, partitions=())
         partitions: list[str | None] = []
         candidates: Sequence[str | None]
-        if output.partitions == DATASET_PARTITIONS:
+        if output.partitions == _HISTORICAL_PARTITIONS:
             candidates = self.registry.keys()
         elif output.partitions is None:
             candidates = (None,)
@@ -126,7 +128,7 @@ class DatasetArtifactCatalog:
         partition = target.partition_key
         if (partition is None) != (output.partitions is None) or (
             output.partitions is not None
-            and output.partitions != DATASET_PARTITIONS
+            and output.partitions != _HISTORICAL_PARTITIONS
             and partition not in self._active_partitions(output.partitions)
         ):
             raise DatasetViewError("not_found", "No persisted artifact binding")
@@ -161,7 +163,7 @@ class DatasetArtifactCatalog:
                     stale = retired
                     if directory and partition is not None:
                         try:
-                            approved = self.registry.get_snapshot(partition).config_directory
+                            approved = self.registry.get_for_category(partition).config_directory
                             captured = manager.directory(record.run_id)
                             version = extract_data_version_from_entry(record.event_log_entry)
                             stale = (
@@ -186,13 +188,21 @@ class DatasetArtifactCatalog:
             selected.append(latest)
         else:
             cursor = None
+            # Witness IDs pin the split digest and row index. Their original
+            # split may predate the change from singleton to unpartitioned.
+            historical_split = partition is None and target.asset_key in {
+                ("train", "merged_rows"), ("test", "merged_rows")
+            }
             while True:
                 page = self.instance.fetch_materializations(records_filter, limit=100, cursor=cursor)
                 selected.extend(
                     record
                     for record in page.records
                     if record.asset_materialization is not None
-                    and record.asset_materialization.partition == partition
+                    and (
+                        record.asset_materialization.partition == partition
+                        or (historical_split and record.asset_materialization.partition == CODEBENCH_DATASET_ID)
+                    )
                     and text_metadata(record, "codebench/content_digest") == requested
                 )
                 if not page.has_more:
@@ -215,10 +225,11 @@ class DatasetArtifactCatalog:
         is_latest = selected[0].storage_id == latest.storage_id
         state = None if is_latest else "stale"
         if target.asset_key[-1] == "dataset_release" and partition is not None:
+            dataset_id = self.registry.producing_dataset(partition)
             branch = asset_branch(target.asset_key)
             review_stages = {annotation_stage_id(branch), automatic_stage_id(branch)}
             with HumanReviewStore(self.home).reader() as tx:
-                published = tx.last_publication(partition, branch=branch)
+                published = tx.last_publication(dataset_id, branch=branch)
                 if not is_latest and published is not None:
                     if not any(
                         item.dagster_run_id == selected[0].run_id
@@ -226,14 +237,14 @@ class DatasetArtifactCatalog:
                         and item.authorization.review_stage in review_stages
                         and not item.authorization.artifact_id
                         and not item.authorization.scope_id
-                        for item in tx.list_publications(partition)
+                        for item in tx.list_publications(dataset_id)
                     ):
                         raise DatasetViewError(
                             "not_materialized", "The selected release has no publication receipt"
                         )
             if published is None:
                 try:
-                    declared = self.registry.location(partition).has_declared_collection
+                    declared = self.registry.location(dataset_id).has_declared_collection
                 except FileNotFoundError:
                     declared = True
                 if declared:
@@ -247,7 +258,7 @@ class DatasetArtifactCatalog:
                         "not_materialized", "The release does not match its publication receipt"
                     )
                 try:
-                    current_storage = self.registry.location(partition).storage
+                    current_storage = self.registry.location(dataset_id).storage
                 except FileNotFoundError:
                     state = "stale"
                 else:
@@ -257,7 +268,7 @@ class DatasetArtifactCatalog:
                         from codebench_pipeline.publication_inspection import read_inspected_publication
 
                         release = read_inspected_publication(
-                            self.home, partition, self.instance, branch
+                            self.home, dataset_id, self.instance, branch
                         )
                         if release is None or release.reference != reference:
                             raise DatasetViewError(

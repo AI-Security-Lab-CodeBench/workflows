@@ -5,17 +5,13 @@ from pathlib import Path
 from typing import assert_never
 
 import pandas as pd
-from dagster import AssetKey, build_input_context
 from pydantic import JsonValue
 
 from codebench_pipeline.category_rules import CategoryRules
-from codebench_pipeline.dataframe_io import DataFrameIOManager
+from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_schemas import frame_records
-from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS
 from codebench_pipeline.dataset_branches import HISTORICAL_PROCESSING_STAGES
 from codebench_pipeline.dataset_dependencies import KNOWN_STAGES
-from codebench_pipeline.dataset_registry import DatasetRegistry
-from codebench_pipeline.review_output_state import read_current_snapshot
 from codebench_pipeline.runtime_instance import dataset_instance
 
 
@@ -59,17 +55,9 @@ def preview_asset(home: Path, dataset: str, stage: str, limit: int) -> dict[str,
         raise ValueError(f"Unknown dataset stage: {stage}")
     if not 1 <= limit <= 1000:
         raise ValueError("Preview limit must be between 1 and 1000")
-    spec = DatasetRegistry(home).get_snapshot(dataset)
-    manager = DataFrameIOManager.from_environment(spec.storage)
     with dataset_instance(home) as instance:
-        with build_input_context(
-            asset_key=AssetKey(["datasets", *stage.split("/")]),
-            partition_key=dataset,
-            asset_partitions_def=DATASET_PARTITIONS,
-            instance=instance,
-        ) as context:
-            snapshot = read_current_snapshot(home, manager, context)
-            value = snapshot.value
+        snapshot = DatasetDataService(home, instance).read_current(dataset, stage)
+        value = snapshot.value
     result: dict[str, JsonValue] = {
         "home": str(home.resolve()),
         "dataset": dataset,

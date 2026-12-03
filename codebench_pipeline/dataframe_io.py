@@ -245,6 +245,7 @@ class DataFrameIOManager(ConfigurableIOManager):
     review_home: str | None = None
     review_token: str | None = None
     registered_revision: Digest | None = None
+    registered_dataset_id: str = ""
     _review_store: HumanReviewStore | None = PrivateAttr(default=None)
     _object_store: ObjectStore | None = PrivateAttr(default=None)
     _configuration_producers: dict[str, EventLogRecord] = PrivateAttr(default_factory=dict)
@@ -278,7 +279,7 @@ class DataFrameIOManager(ConfigurableIOManager):
             raise HumanReviewError("conflict", "Review database is not bound to this run")
         return self._review_store
 
-    def run_configuration(self, run_id: str, dataset_id: str) -> DeclaredGlobalConfig:
+    def run_configuration(self, run_id: str, partition: str) -> DeclaredGlobalConfig:
         from codebench_pipeline.config_assets import ConfigRunIOManager
         from codebench_pipeline.dataset_registry import DatasetRegistry
         from codebench_pipeline.human_review import HumanReviewError
@@ -292,9 +293,10 @@ class DataFrameIOManager(ConfigurableIOManager):
             producer.run_id, materialization=producer
         )
         if (
-            registered.dataset_id != dataset_id
+            registered.dataset_id != self.registered_dataset_id
+            or registered.rules.category_id != partition
             or registered.registration_digest != self.registered_revision
-            or DatasetRegistry(Path(self.review_home)).current_revision(dataset_id)
+            or DatasetRegistry(Path(self.review_home)).current_revision(registered.dataset_id)
             != self.registered_revision
         ):
             raise HumanReviewError("stale", "Registered dataset configuration changed during the run")

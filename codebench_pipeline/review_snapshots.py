@@ -259,6 +259,7 @@ class ReviewSnapshots:
         reviewed.attrs = annotation_metadata
         snapshot = ReviewSnapshot(
             dataset_id=dataset_id,
+            partition_key=registered.rules.category_id,
             review_stage="annotations",
             snapshot_id=snapshot_id,
             artifact_storage=manager.storage,

@@ -36,6 +36,7 @@ from codebench_pipeline.config_assets import (
     CONFIG_DIRECTORY,
     GLOBAL_CONFIG,
     ConfigRunIOManager,
+    benchmark_registration,
     configuration_assets,
     mapping_key,
 )
@@ -180,16 +181,16 @@ def build_definitions(home: Path) -> Definitions:
 
     def partition_config(key: str) -> dict[str, JsonValue]:
         return TypeAdapter(dict[str, JsonValue]).validate_python(
-            dataset_run_config(registry.get(key)).to_config_dict()
+            dataset_run_config(registry.get_for_category(key)).to_config_dict()
         )
 
     def release_config(key: str) -> dict[str, JsonValue]:
         return TypeAdapter(dict[str, JsonValue]).validate_python(
-            release_run_config(registry.get(key)).to_config_dict()
+            release_run_config(registry.get_for_category(key)).to_config_dict()
         )
 
     def partition_tags(key: str) -> dict[str, str]:
-        spec = registry.get(key)
+        spec = registry.get_for_category(key)
         return {"dataset/category": spec.rules.category_id, "dataset/revision": spec.revision}
 
     build_config = PartitionedConfig(
@@ -308,6 +309,7 @@ def build_definitions(home: Path) -> Definitions:
             ),
         ],
         resources={
+            "benchmark_registration": benchmark_registration,
             FINALIZATION_TABLE_IO: finalization_table_io,
             "bashguard_analyzer": ResourceDefinition(
                 resource_fn=BashGuardAnalyzer.from_environment, config_schema={}

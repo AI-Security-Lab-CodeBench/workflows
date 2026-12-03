@@ -76,7 +76,7 @@ class RegisteredDatasetTableIO(DataFrameIOManager):
             value = obj
             reference = self.persist_value(obj) if admission is None else admission.output
             partition = context.asset_partition_key
-            with self.review_store.transaction(timeout=10, dataset_id=partition) as tx:
+            with self.review_store.transaction(timeout=10, dataset_id=self.registered_dataset_id) as tx:
                 if admission is not None or stage in FINALIZATION_STAGES:
                     from codebench_pipeline.dataset_collection_binding import authorize_finalization_output
 
@@ -104,7 +104,7 @@ class RegisteredDatasetTableIO(DataFrameIOManager):
                 except FileNotFoundError:
                     previous = None
                 if previous != reference and "/".join(key[1:]) in review_evidence_stages():
-                    tx.invalidate(partition, "Upstream asset reference changed")
+                    tx.invalidate(self.registered_dataset_id, "Upstream asset reference changed")
                 self.publish_reference(context, reference)
         if admission is not None:
             _record_registration(context, admission.registration_digest)
@@ -159,18 +159,22 @@ def dataset_storage_io(
 
     def bind(context: InitResourceContext) -> DataFrameIOManager:
         run = context.dagster_run
-        partition = dataset_id or (run.tags.get(PARTITION_NAME_TAG) if run is not None else None)
-        if partition is None:
-            raise IntegrityError("Dataset storage requires a dataset partition")
+        partition = run.tags.get(PARTITION_NAME_TAG) if run is not None else None
+        registration = dataset_id
+        if registration is None:
+            if partition is None:
+                raise IntegrityError("Crawl storage requires a category partition")
+            registration = registry.dataset_for_partition(partition)
         settings = StorageBinding.model_validate(context.resource_config)
-        revision = settings.registered_revision or registry.current_revision(partition)
+        revision = settings.registered_revision or registry.current_revision(registration)
         manager_type = DataFrameIOManager
         if review:
             manager_type = RegisteredDatasetTableIO
         elif dataset_id is not None:
             manager_type = SplitDatasetTableIO
         manager = manager_type(
-            storage=registry.storage(partition, revision=revision),
+            storage=registry.storage(registration, revision=revision),
+            registered_dataset_id=registration,
             review_home=review_home,
             review_token=settings.review_token,
             registered_revision=revision if review or dataset_id is not None else None,

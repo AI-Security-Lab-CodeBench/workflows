@@ -295,7 +295,7 @@ complete pinned train corpus, including those omitted rows.
 2. Run `train-load --category <category>` for each configured train category
    (for CAT-6-only train: `train-load --category CAT-6`), then `train-merge`,
    then `rules-sample-train`. These commands use the same `--home`. The merge
-   and sample both use the singleton `codebench` partition. Run
+   and sample are unpartitioned. Run
    `patterns-capture --category <category>` and
    `rules-construct --category <category>` for each approved learning category,
    then `rules-finalize`. Capture starts from its category's seeds but tests
@@ -304,7 +304,7 @@ complete pinned train corpus, including those omitted rows.
    candidates on the full train merge. No learning job reads test.
 3. Run `test-load --category <category>` for **every** configured holdout
    category, then `test-merge`, `rules-sample-test`, and `rules-eval`.
-   The merge, sample, evaluation and report use the `codebench` partition.
+   The merge, sample, evaluation and report are unpartitioned.
    Test sampling does not filter by approved learning categories, so unseen
    categories and `modify` gold labels are eligible. Each split has one
    deterministic order: categories are interleaved by population, and within
@@ -349,7 +349,7 @@ Keenable snippets ───┘                                              ├�
                                                                   dataset release
 ```
 
-**Orchestration.** The [Dagster definitions](../../codebench_pipeline/definitions.py) connect persistent assets by their inputs. A partition identifies the dataset being built. Configuration assets load and validate the authored settings; each consumer receives just its settings through a mapping in its own group. The graph declares what depends on what. Dagster selects and runs the work, and the Data and Review panels read persisted outputs without rerunning it.
+**Orchestration.** The [Dagster definitions](../../codebench_pipeline/definitions.py) connect persistent assets by their inputs. Each crawl partition identifies a category, such as `CAT-3`. Its active registration owns the source, review and storage settings. Registration names are not partition keys. Train and test have independent category lists; split merges and cross-category rules outputs have no partition. Configuration assets load and validate the authored settings; each consumer receives just its settings through a mapping in its own group. The Data and Review panels read persisted outputs without rerunning it.
 
 The `test_dataset_crawl` group contains nested groups for collection (pinned
 datasets, pinned documentation, and Keenable), filtering, labeling, audit,

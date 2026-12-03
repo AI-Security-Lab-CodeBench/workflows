@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Final
 
 from dagster import (
+    AllPartitionMapping,
     AssetExecutionContext,
     AssetIn,
     AssetKey,
@@ -20,6 +21,7 @@ from dagster import (
     PythonObjectDagsterType,
     TextMetadataValue,
     asset,
+    input_manager,
 )
 from dagster._core.definitions.data_version import extract_data_version_from_entry
 from pydantic import BaseModel, JsonValue, RootModel
@@ -124,6 +126,21 @@ def registered_input() -> AssetIn:
     return AssetIn(key=GLOBAL_CONFIG, dagster_type=REGISTERED_CONFIG_TYPE)
 
 
+def benchmark_registered_input() -> AssetIn:
+    return AssetIn(
+        key=GLOBAL_CONFIG, dagster_type=REGISTERED_CONFIG_TYPE,
+        partition_mapping=AllPartitionMapping(), input_manager_key="benchmark_registration",
+    )
+
+
+@input_manager(required_resource_keys={"config_run_io_manager"})
+def benchmark_registration(context: InputContext) -> RegisteredConfig:
+    manager = context.resources.config_run_io_manager
+    if not isinstance(manager, ConfigRunIOManager):
+        raise IntegrityError("Benchmark settings require the registered configuration manager")
+    return manager.benchmark_config(context.instance)
+
+
 def require_registered_rules(registered: RegisteredConfig, category_rules: CategoryRules) -> None:
     if category_rules != registered.rules:
         raise IntegrityError("Category rules differ from the run configuration; replan the build")
@@ -186,6 +203,18 @@ class ConfigRunIOManager(ConfigurableIOManager):
     """Read config from its producing run, or the partition's observed directory."""
 
     home: str
+
+    def benchmark_config(self, instance: DagsterInstance) -> RegisteredConfig:
+        registry = DatasetRegistry(Path(self.home))
+        category = registry.get_snapshot(CODEBENCH_DATASET_ID).rules.category_id
+        record = current_configuration_record(instance, GLOBAL_CONFIG, category)
+        config = self.registered(record.run_id, materialization=record)
+        if (
+            config.dataset_id != CODEBENCH_DATASET_ID
+            or config.registration_digest != registry.current_revision(CODEBENCH_DATASET_ID)
+        ):
+            raise IntegrityError("Refresh the benchmark registration before consuming its settings")
+        return config
 
     def run_output_path(self, run_id: str, key: AssetKey, partition: str | None) -> Path:
         if partition is None or tuple(key.path) not in PARTITIONED_RUN_CONFIGS:
@@ -314,7 +343,7 @@ def config_directory_asset(home: Path, authoring_root: Path | None = None) -> As
         "data version. Observation does not approve changes to registered policy or source rights.",
     )
     def config_directory(context: AssetExecutionContext) -> Output[ConfigDirectorySnapshot]:
-        spec = DatasetRegistry(home).get(context.partition_key)
+        spec = DatasetRegistry(home).get_for_category(context.partition_key)
         if spec.config_directory is None:
             raise IntegrityError("This registration does not authorize a live configuration directory")
         root = authoring_root
@@ -338,14 +367,14 @@ def configuration_assets(home: Path, *, authoring_root: Path | None = None) -> l
         io_manager_key="config_run_io_manager",
         dagster_type=REGISTERED_CONFIG_TYPE,
         ins={"directory": AssetIn(key=CONFIG_DIRECTORY)},
-        description="**How it works:** Read the validated registration for this dataset partition. "
+        description="**How it works:** Read the validated registration for this crawl category. "
         "Require the persisted directory input to match the approved content hash, then publish "
         "the captured bytes and validated settings for downstream stages.",
     )
     def global_config(
         context: AssetExecutionContext, config: GlobalConfig, directory: ConfigDirectorySnapshot | None
     ) -> Output[RegisteredConfig]:
-        spec = DatasetRegistry(home).get(context.partition_key)
+        spec = DatasetRegistry(home).get_for_category(context.partition_key)
         if config.expected_revision and config.expected_revision != fingerprint(spec.model_dump_json()):
             raise IntegrityError("Run configuration no longer matches the registered specification")
         approved = spec.config_directory

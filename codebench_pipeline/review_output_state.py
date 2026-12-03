@@ -25,12 +25,11 @@ def read_current_snapshot(home: Path, manager: DataFrameIOManager, context: Inpu
     if context.asset_key.path[-1] == "dataset_release":
         from codebench_pipeline.publication_inspection import read_inspected_publication
 
-        published = read_inspected_publication(
-            home, context.asset_partition_key, context.instance, asset_branch(context.asset_key.path)
-        )
+        dataset_id = DatasetRegistry(home).producing_dataset(context.asset_partition_key)
+        published = read_inspected_publication(home, dataset_id, context.instance, asset_branch(context.asset_key.path))
         if published is not None:
             return published
-        if not DatasetRegistry(home).location(context.asset_partition_key).has_declared_collection:
+        if not DatasetRegistry(home).location(dataset_id).has_declared_collection:
             reference = manager.current_reference(context)
             return AssetSnapshot(reference, manager.read_version(reference), "legacy_unreviewed")
     reference = manager.current_reference(context)
@@ -97,7 +96,7 @@ def review_output_stale(
                     if manager is not None
                     else ReviewSnapshots.from_environment(home, data, branch)
                 )
-                resolved = snapshots.current_with_store(context.asset_partition_key, review_store)
+                resolved = snapshots.current_with_store(data.registry.producing_dataset(context.asset_partition_key), review_store)
                 authorize_publication(resolved, actual, tx)
     except (HumanReviewError, DatasetViewError):
         return True
