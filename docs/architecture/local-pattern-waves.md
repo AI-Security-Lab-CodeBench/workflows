@@ -80,6 +80,17 @@ Compare action confusion as well as exact-tuple precision and coverage. Consiste
 within a generated train stratum is not evidence that the benchmark uses the same
 action policy for that stratum.
 
+The optional `non_deny_controls` registration field is a list of inert
+synthetic Bash commands. During finalization the pinned parser checks these
+inputs. Each deny candidate must abstain on every control before it can
+contribute to its requirement's support. Ask and allow rules are unaffected.
+A malformed control fails finalization; a rule-level control failure is
+recorded in the requirement ledger along with its fixture replay. Controls
+are not discovery seeds, model inputs, or additional scored train rows.
+Changing them requires a new freeze, and their digest is checked before
+holdout scoring. A pass on controls used to select rules is not an
+independent evaluation.
+
 ### Registered construction snippets
 
 The rules config accepts `snippet_library_sha256`. Compute the pin using

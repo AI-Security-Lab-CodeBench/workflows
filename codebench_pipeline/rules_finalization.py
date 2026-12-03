@@ -14,7 +14,9 @@ from codebench_pipeline.rules_contracts import (
     Diagnostic,
     EvaluatedRow,
     EvaluationError,
+    EvaluationInput,
     EvaluationReceipt,
+    Fixture,
     Other,
     Package,
 )
@@ -124,7 +126,7 @@ def _replay_errors(receipt: EvaluationReceipt, input_errors: dict[str, Diagnosti
 
 def _check_rule(
     package: Package, requirement: Requirement, train: Corpus, client: BashguardClient,
-    analyses: dict[str, AnalysisRow], input_errors: dict[str, Diagnostic],
+    analyses: dict[str, AnalysisRow], input_errors: dict[str, Diagnostic], controls: tuple[Fixture, ...],
 ) -> RuleCheck:
     rule = package.rule
     support = frozenset(requirement.receipt.positive_ids)
@@ -159,10 +161,15 @@ def _check_rule(
                 raise EvaluationError(Diagnostic(
                     code="unsupported_allow_shape", message="An allow fixture shape was not observed in train support",
                 ))
-        receipt = evaluate_package(client, package, train)
+        replay_package = package
+        if controls and rule.labels.action == "deny":
+            replay_package = package.model_copy(update={"tests": package.tests + controls})
+        receipt = evaluate_package(client, replay_package, train)
         hit_ids = tuple(row.id for row in receipt.rows if rule.id in row.rule_ids)
         wrong_ids = tuple(row.id for row in receipt.rows if row.rule_ids and (not row.passed or row.id not in support))
         error_ids = _replay_errors(receipt, input_errors) + tuple(row.id for row in receipt.fixtures if row.error)
+        if any(not row.passed for row in receipt.fixtures[len(package.tests):]):
+            raise EvaluationError(Diagnostic(code="non_deny_control", message="Deny rule failed a registered control"))
         if not receipt.fixtures_passed:
             raise EvaluationError(Diagnostic(code="fixture_mismatch", message="A native classification fixture failed"))
         if wrong_ids or error_ids or not hit_ids:
@@ -172,7 +179,7 @@ def _check_rule(
         require_filename_invariance(client, package, receipt, analyses)
     except EvaluationError as error:
         if error.diagnostic.code not in {
-            "requirement_contract", "unsupported_allow_shape", "fixture_mismatch", "train_regression", "filename_overfit",
+            "requirement_contract", "unsupported_allow_shape", "fixture_mismatch", "train_regression", "filename_overfit", "non_deny_control",
         }:
             raise
         return RuleCheck(
@@ -194,6 +201,7 @@ def _check_combined(
 
 def verify_rules(
     client: BashguardClient, train: Corpus, constructions: tuple[Construction, ...], dedup: ConstructionDedup,
+    *, non_deny_controls: tuple[str, ...] = (),
 ) -> Finalization:
     if dedup.construction_digests != construction_digests(constructions):
         raise IntegrityError("Deduplication does not match the selected constructions; rerun rules-finalize")
@@ -203,16 +211,22 @@ def verify_rules(
         for req in build.capture.requirements:
             packages = tuple(c.package for c in decisions[req.id].candidates) if req.receipt.status == "verified" else ()
             drafts.append((req, packages))
-    return finalize_requirement_packages(client, train, tuple(drafts), manifest=dedup)
+    return finalize_requirement_packages(client, train, tuple(drafts), manifest=dedup, non_deny_controls=non_deny_controls)
 
 
 def finalize_requirement_packages(
     client: BashguardClient, train: Corpus, drafts: tuple[tuple[Requirement, tuple[Package, ...]], ...],
-    *, manifest: ConstructionDedup | None = None,
+    *, manifest: ConstructionDedup | None = None, non_deny_controls: tuple[str, ...] = (),
 ) -> Finalization:
     """Replay typed, train-grounded drafts locally or from a partitioned construction."""
     if train.split != "train":
         raise IntegrityError("Requirement finalization requires pinned train")
+    controls = tuple(Fixture(command=command, expected=_OTHER) for command in non_deny_controls)
+    if controls:
+        inputs = tuple(EvaluationInput(id=f"non-deny:{i}", command=f.command) for i, f in enumerate(controls))
+        for row in client.analyze(inputs):
+            if row.error or row.analysis is None:
+                raise IntegrityError(f"Invalid registered non-deny control: {row.id}")
     analyses = analyze_train(client, train)
     input_errors = {row_id: row.error for row_id, row in analyses.items() if row.error is not None}
     ledger: list[RequirementCheck] = []
@@ -234,7 +248,7 @@ def finalize_requirement_packages(
             if package.rule.id in seen_rule_ids:
                 raise IntegrityError(f"Duplicate constructed rule ID: {package.rule.id}")
             seen_rule_ids.add(package.rule.id)
-        checks = tuple(_check_rule(package, requirement, train, client, analyses, input_errors) for package in packages)
+        checks = tuple(_check_rule(package, requirement, train, client, analyses, input_errors, controls) for package in packages)
         passed = tuple((p, check) for p, check in zip(packages, checks, strict=True) if check.diagnostic is None)
         covered = {row_id for _, check in passed for row_id in check.hit_ids}
         missing = tuple(row_id for row_id in requirement.receipt.positive_ids if row_id not in covered)

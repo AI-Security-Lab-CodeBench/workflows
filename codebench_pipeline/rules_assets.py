@@ -313,7 +313,8 @@ def rules_finalize(
         require_frozen_train_source(
             context.instance, build.capture.seeds, settings.train_sources, settings.policy.categories,
         )
-    finalized = verify_rules(BashguardClient(settings.runtime.base_url, settings.runtime.version), train, builds, dedup)
+    finalized = verify_rules(BashguardClient(settings.runtime.base_url, settings.runtime.version), train, builds, dedup,
+                             non_deny_controls=settings.non_deny_controls)
     digest = record_rules_evidence(context, finalized.evidence)
     if not finalized.can_freeze:
         raise Failure(
