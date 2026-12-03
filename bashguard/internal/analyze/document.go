@@ -37,6 +37,7 @@ type Word struct {
 	Static          bool                `json:"static"`
 	SeparatedFields map[string][]string `json:"separated_fields,omitempty"`
 	Tagged          *TaggedWord         `json:"tagged,omitempty"`
+	PathLayout      string              `json:"path_layout,omitempty"`
 }
 
 type Edit struct {

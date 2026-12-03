@@ -124,6 +124,13 @@ must exactly equal the supplied public command word and optional public switch.
 `false` excludes comma suffixes, `true` leaves their meaning unchecked. This
 operation never returns the underlying value. A dynamic argument is unknown.
 
+`call.sameArg(left, right)` tests whether two distinct zero-based argument
+positions after the program have identical decoded literal values. Missing or
+identical positions do not match, and a dynamic word is unknown.
+`arg.PathLayout` distinguishes a leading `/` (`absolute_path`) from a bounded
+`[user@]host:/path` spelling (`authority_path`); other static words have an
+empty layout. These observations do not expose the words or resolve files.
+
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`
 belong to the statement that owns them and retain their order.

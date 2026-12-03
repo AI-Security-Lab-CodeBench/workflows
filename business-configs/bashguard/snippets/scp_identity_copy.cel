@@ -1,0 +1,5 @@
+tree.Statements.size() != 1 ? [] : tree.Statements.filter(c,
+  c.cliIs('scp') && c.Args.size() == 4 && c.Redirects.size() == 0 &&
+  c.Assignments.size() == 0 && !c.Background && !c.Negated && !c.Coprocess && !c.Disown &&
+  c.Args[0].cliIs('-i') && c.Args[1].PathLayout == 'absolute_path' &&
+  c.Args[2].PathLayout == 'absolute_path' && c.Args[3].PathLayout == 'authority_path')

@@ -342,6 +342,10 @@ class _CallView(ConfigArtifact):
     program: str
     word_count: int
     option_words: tuple[str, ...]
+    same_argument_pairs: tuple[tuple[int, int], ...] = Field(default=(), exclude_if=lambda v: not v,
+        description="Zero-based positions after the program with equal literal arguments.")
+    path_layouts: dict[int, str] = Field(default_factory=dict, exclude_if=lambda v: not v,
+        description="Lexical forms of static arguments at zero-based positions after the program.")
     tagged_words: dict[int, TaggedWord] = Field(default_factory=dict, exclude_if=lambda v: not v,
         description="Visible tagged operands keyed by argument offset from the end (last = 0).")
     following_word_fields: tuple[tuple[str, str, tuple[str, ...]], ...] = Field(default=(), exclude_if=lambda v: not v)
@@ -384,7 +388,11 @@ def _seed_view(row: CaptureRow, doc: NativeAnalysis | None, number: int) -> _See
                     if fullmatch(_OPTION_TOKEN, name) and name in bounded.masked_command:
                         manual_flags.append(name)
             path = ancestors(doc, call) or ()
+            args = call.words[1:17]
             calls.append(_CallView(program=program, word_count=len(call.words), option_words=tuple(options[:12]),
+                same_argument_pairs=tuple((i, j) for j, right in enumerate(args) for i, left in enumerate(args[:j])
+                                          if left.static and right.static and left.value == right.value)[:12],
+                path_layouts={i: w.path_layout for i, w in enumerate(args) if w.path_layout is not None},
                 tagged_words={i: w.tagged for i, w in enumerate(reversed(call.words[1:])) if
                               i < 8 and w.tagged is not None and w.raw in bounded.masked_command},
                 following_word_fields=tuple(following_fields),

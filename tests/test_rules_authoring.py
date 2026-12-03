@@ -222,6 +222,35 @@ def test_tagged_pair_preserves_operand_identity(checked_client: _CheckedClient) 
         assert row.analysis and condition.matches(row.analysis, row.analysis.calls[0]) is (i == 0)
 
 
+def test_same_call_argument_evidence(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_call_relation import ArgumentObservation, CallCondition
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    observation = ArgumentObservation(index=1, same_as=2, layout="absolute_path")
+    destination = ArgumentObservation(index=3, layout="authority_path")
+    scp = CallCondition(program="scp", has=("-i",), arguments=(observation, destination))
+    when, _ = read_snippet_library().bind("snip_scp_identity_copy.exists(c, c.sameArg(1, 2))",
+                                          "ast", {"scp_identity_copy"})
+    cases = (
+        ("scp -i /dir/a '/dir/a' peer.invalid:/dir/b", True, "match"),
+        ("scp -i /dir/a /dir/b peer.invalid:/dir/b", False, "no_match"),
+        ("scp -i /dir/a /dir/a /dest/b", False, "no_match"),
+        ('scp -i /dir/a "$file" peer.invalid:/dir/b', None, "insufficient"),
+    )
+    rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, (cmd, _, _) in enumerate(cases))
+    for (row, preview, (_, fact, status)) in zip(
+        checked_client.analyze(rows), checked_client.preview(when, rows).results, cases, strict=True,
+    ):
+        assert row.analysis and scp.matches(row.analysis, row.analysis.calls[0]) is fact
+        assert preview.result and preview.result.status == status
+
+    # The same bounded observations apply to ordinary text tools without a CLI grammar.
+    generic = "tree.Statements.exists(c, c.sameArg(0, 1) && c.Args[0].PathLayout == 'absolute_path')"
+    commands = ("cmp /a '/a'", "printf /a /b", "printf /renamed /renamed", "cmp /a; cmp /a")
+    previews = checked_client.preview(generic, tuple(EvaluationInput(id=str(i), command=c) for i, c in enumerate(commands)))
+    assert [r.result.status if r.result else None for r in previews.results] == ["match", "no_match", "match", "no_match"]
+
+
 def test_target_scope_is_separate_from_bind_scope(checked_client: _CheckedClient) -> None:
     from codebench_pipeline.rules_registration_config import read_snippet_library
 

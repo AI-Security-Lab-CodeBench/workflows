@@ -87,7 +87,7 @@ func (p *Preview) Evaluate(ctx context.Context, command string, facts Context) (
 		if !recordReads {
 			return
 		}
-		if name == "optionParts" || name == "cliIs" || name == "taggedIs" {
+		if name == "optionParts" || name == "cliIs" || name == "taggedIs" || name == "sameArg" {
 			fmt.Fprintf(projections, "%s:%v;", path, v)
 		}
 		if len(result.Reads) < 16 && path != "" {
