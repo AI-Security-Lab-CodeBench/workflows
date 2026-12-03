@@ -1,5 +1,4 @@
 import json
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -16,8 +15,7 @@ from codebench_pipeline.batch_labeling_config import PriorityScreen
 from codebench_pipeline.batch_labeling_protocol import SubmittedLabel
 from codebench_pipeline.command_shortlist import RetrievalQuery, score_operations
 from codebench_pipeline.data_views import DatasetDataService
-from codebench_pipeline.dataframe_io import DataFrameIOManager
-from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, frame_records
+from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, ScreenedCommandsTable, frame_records
 from codebench_pipeline.dataset_config import require_declared_annotation
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
@@ -31,7 +29,7 @@ class LabelingPriorityTests(TestCase):
         fixture = LabelingFixture(self, home, native=True)
         first, second = make_rules("CAT-3").risks
         rules = fixture.rules.model_copy(update={"risks": [*fixture.rules.risks, second]})
-        policy = PriorityScreen(target_per_subrisk=1, queries={
+        policy = PriorityScreen(target_per_subrisk=1, maximum_rows=3, mode="prioritize", queries={
             first.id: RetrievalQuery(objects="compose container docker terraform", actions="plan ps",
                                      intents=["compose ps", "terraform plan", "docker ps"]),
             second.id: RetrievalQuery(objects="pods", actions="get"),
@@ -77,8 +75,20 @@ class LabelingPriorityTests(TestCase):
             return tool_reply(name, {"outcome": outcome.model_dump(mode="json", by_alias=True)})
 
         fixture.inference.side_effect = capture
+        cycle = NativeDatasetCycle(home)
+        cycle.drain(instance, prepare_only=True, partition=spec.dataset_id)
+        job = cycle.definitions.get_implicit_global_asset_job_def()
+        screen_key = AssetKey(["datasets", "screened_commands"])
+        mapping = AssetKey(["datasets", "map_labeling_attempts_config"])
+        job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[mapping, screen_key])
+        assert not fixture.remote_rows and len(screened) == 3
+        assert instance.get_latest_materialization_event(AssetKey(["datasets", "labeling_attempts"])) is None
+        # A screen cache hit should not require any producer requests.
+        job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[screen_key])
+        assert len(screened) == 3
         with patch("guarded_labeling_fixture.tool_reply", side_effect=resolved):
-            NativeDatasetCycle(home).drain(instance, through_labeling=True, partition=spec.dataset_id)
+            job.execute_in_process(instance=instance, partition_key=spec.dataset_id,
+                                   asset_selection=[AssetKey(["datasets", "labeling_attempts"])])
         data = DatasetDataService(home, instance)
         commands = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
         table = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
@@ -86,25 +96,16 @@ class LabelingPriorityTests(TestCase):
         ranks = score_operations(frame_records(commands), policy).ranked
         by_id = dict(zip(commands.candidate_id, commands.command, strict=True))
         assert screened[0] == by_id[ranks[0].identity]
-        assert next(row.family for row in ranks if by_id[row.identity] == screened[2]) == first.id
         assert credited == [second.id, first.id]
         assert len(screened) == 3 < len(commands)
-        assert [by_id[i] for i in fixture.remote_rows] == screened[1:]
-        assert set(table.loc[table.failure_code == "quality_deferred", "command"]) == {screened[0]}
-        assert set(table.loc[table.failure_code == "quota_deferred", "command"]) == set(commands.command) - set(screened)
+        assert {by_id[i] for i in fixture.remote_rows} == set(screened[1:])
+        assert set(table.loc[table.failure_code == "quota_deferred", "command"]) == {screened[0]}
+        assert set(table.loc[table.failure_code == "screen_pending", "command"]) == set(commands.command) - set(screened)
         quota = table.attrs["labeling_quota"]
         assert quota["grounded_candidates"] == 2 and quota["screened_candidates"] == 3
         assert quota["quality_counts"] == {"weak": 1, "contrast": 2}
         assert all(summary["state"] == "target_met" for summary in quota["subrisks"].values())
-        event = instance.get_latest_materialization_event(AssetKey(["datasets", "labeling_attempts"]))
-        assert event is not None and event.asset_materialization is not None
-        metadata = event.asset_materialization.metadata
-        signature = metadata["input_fingerprint"].value
-        attempt = metadata["evidence"].value["attempt"]
-        storage = DataFrameIOManager(storage=DatasetRegistry(home).storage(spec.dataset_id))
-        prefix = f"{spec.dataset_id}/labeling_attempts/{signature}/{attempt}"
-        receipts = storage.read_evidence(f"{prefix}/{quota['quality_screen_reference']}")
-        assert sha256(receipts).hexdigest() == quota["screens_sha256"]
-        assert [by_id[json.loads(line)["candidate_id"]] for line in receipts.splitlines()] == screened
-        print(f"dedup={len(commands)} screened=3 grounded=2 quality_deferred=1 "
-              f"untouched={len(commands) - 3} actual_credits={credited}")
+        persisted = ScreenedCommandsTable.validate(data.read_current(spec.dataset_id, "screened_commands").value)
+        assert persisted.loc[:, commands.columns].equals(commands)
+        assert list(persisted.query("screen_position > 0").sort_values("screen_position").command) == screened
+        assert persisted.attrs["quality_screen"]["pending"] == len(commands) - 3

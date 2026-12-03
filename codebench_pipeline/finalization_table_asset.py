@@ -19,6 +19,7 @@ from codebench_pipeline.dataframe_schemas import (
     LabelingAttemptsTable,
     LabelingFailuresTable,
     ProposedAnnotationsTable,
+    ScreenedCommandsTable,
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
 from codebench_pipeline.dataset_branches import Branch
@@ -40,6 +41,7 @@ EVIDENCE_ATTRIBUTES: Final = {
 PROJECTION_SCHEMAS: Final = {
     "filtered_commands": FilteredCommandsTable,
     "deduplicated_commands": FilteredCommandsTable,
+    "screened_commands": ScreenedCommandsTable,
     "proposed_annotations": ProposedAnnotationsTable,
     "labeling_failures": LabelingFailuresTable,
     "merged_command_candidates": CommandCandidatesTable,
@@ -146,9 +148,10 @@ PROJECTION_INPUT: Final = PythonObjectDagsterType(python_type=ProjectionInput, n
 
 @dataclass(slots=True)
 class LabelingInput:
-    commands: DataFrame[FilteredCommandsTable]
+    commands: DataFrame[FilteredCommandsTable] | DataFrame[ScreenedCommandsTable]
     attempt: tuple[str, Path] | None = None
     scratch: Path | None = None
+    cached_screen: DataFrame[ScreenedCommandsTable] | None = None
 
 
 LABELING_INPUT: Final = PythonObjectDagsterType(python_type=LabelingInput, name="LabelingInput")
