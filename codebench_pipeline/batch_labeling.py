@@ -67,6 +67,7 @@ from codebench_pipeline.labeling_outcomes import (
     validate_attempts,
 )
 from codebench_pipeline.labeling_provider import StrictHTTP
+from codebench_pipeline.labeling_quality import QualityRating, rate_quality
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.live_grounding import LiveGrounding, LiveReceipt, PageFetchInput, QueryInput
 from codebench_pipeline.model_config import ModelConfig
@@ -142,6 +143,27 @@ class _RowModel:
 class _State(TypedDict):
     turn: int
     calls: list[ToolCall]
+
+
+def screen_quality_packet(
+    candidates: list[CandidateRecord], rules: LabelingRules, registered: ModelConfig,
+    config: BatchLabelingConfig, execution: BatchExecution, max_bytes: int, path: Path,
+) -> list[QualityRating]:
+    model = _RowModel(rules, config.producer(registered), config, execution, max_bytes,
+                      execution.nonsecret_binding(config, registered))
+    context = graph_log_context()
+
+    def screen(candidate: CandidateRecord) -> QualityRating:
+        return context.copy().run(
+            rate_quality, candidate, rules, model.model,
+            config.reasoning_effort if execution.solo is None else None,
+            max_bytes, model.complete, execution.contains_secret, path / _row_path(candidate.candidate_id),
+            require_model_match=config.inference_mode != "guarded" or model.binding is not None
+            or model.model.provider != "openai_compatible",
+        )
+
+    with ThreadPoolExecutor(max_workers=config.row_concurrency) as executor:
+        return list(executor.map(screen, candidates))
 
 
 def _encoded(value: JsonValue) -> bytes:

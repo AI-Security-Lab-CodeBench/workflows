@@ -126,6 +126,7 @@ def labeling_settings(config: AnnotationConfig) -> ScopedAnnotationConfig:
         max_request_bytes=config.max_request_bytes,
         workers=config.workers,
         batch=ScopedBatchConfig(
+            priority_screen=batch.priority_screen,
             instructions=batch.instructions,
             reasoning_effort=batch.reasoning_effort,
             row_concurrency=batch.row_concurrency,
