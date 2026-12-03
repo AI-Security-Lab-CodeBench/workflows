@@ -16,8 +16,8 @@ Other registrations do not contribute categories or add a dataset axis to the
 split graph. Risk labels are data, not partition keys.
 
 **Full datasets for downstream jobs:** use `train/merged_rows` for training
-and `test/merged_rows` for held-out evaluation. Each is a single typed table
-at the `codebench` key, with **no category dimension**. Consumers do not need
+and `test/merged_rows` for held-out evaluation. Each is one unpartitioned table.
+The merge settings, full dataset bundle, and cross-category rules outputs are also unpartitioned. Consumers do not need
 to enumerate categories. Each merge requires every configured category in its
 own split, rejects missing or stale inputs, and never depends on the other split.
 The Data tab shows the complete split row count and allows paging its rows.

@@ -14,7 +14,6 @@ from dagster import (
     InputContext,
     Output,
     PythonObjectDagsterType,
-    StaticPartitionsDefinition,
     TextMetadataValue,
     asset,
     input_manager,
@@ -52,7 +51,7 @@ class ParquetMemberReference(ConfigArtifact):
     """A successful merged-table receipt and its original immutable storage location."""
 
     split: Split
-    partition: Literal["codebench"] = CODEBENCH_DATASET_ID
+    partition: Literal["codebench"] | None = CODEBENCH_DATASET_ID
     run_id: str = Field(min_length=1)
     materialization_id: int = Field(gt=0)
     registration_digest: Digest
@@ -129,7 +128,7 @@ def full_dataset_member_input(context: InputContext) -> _MergedInput:
             split = "test"
         case _:
             raise IntegrityError("Expected a complete CodeBench split")
-    if context.asset_partition_key != CODEBENCH_DATASET_ID or context.upstream_output is None:
+    if context.has_asset_partitions or context.upstream_output is None:
         raise IntegrityError(f"Expected a Dagster input for the CodeBench {split} merge")
     record = input_materialization(context)
     if record is None or record.asset_materialization is None:
@@ -153,6 +152,7 @@ def full_dataset_member_input(context: InputContext) -> _MergedInput:
         storage = storage.model_copy(update={"local_root": str(Path(storage.local_root).absolute())})
     member = ParquetMemberReference(
         split=split,
+        partition=None,
         run_id=record.run_id,
         materialization_id=record.storage_id,
         registration_digest=manager.registered_revision,
@@ -166,7 +166,6 @@ def full_dataset_member_input(context: InputContext) -> _MergedInput:
 @asset(
     key=FULL_DATASET_KEY,
     group_name=f"{DATASET_LOAD_GROUP}/dataset_merge",
-    partitions_def=StaticPartitionsDefinition([CODEBENCH_DATASET_ID]),
     io_manager_key=_CONFIG_IO,
     dagster_type=FULL_DATASET_TYPE,
     required_resource_keys={_CONFIG_IO, TRAIN_TABLE_IO},
@@ -189,9 +188,9 @@ def full_dataset(
         raise IntegrityError("Full dataset publication requires the configured storage managers")
     bundle = FullDatasetBundle(train=train.member, test=test.member)
     revision = bundle.train.registration_digest
-    config_record = current_configuration_record(context.instance, GLOBAL_CONFIG, context.partition_key)
+    config_record = current_configuration_record(context.instance, GLOBAL_CONFIG, CODEBENCH_DATASET_ID)
     registered = config_io.registered(config_record.run_id, materialization=config_record)
-    if registered.dataset_id != context.partition_key or registered.registration_digest != revision:
+    if registered.dataset_id != CODEBENCH_DATASET_ID or registered.registration_digest != revision:
         raise IntegrityError("The full dataset inputs differ from the materialized registration")
     for selection, config in ((train, registered.train), (test, registered.test)):
         member = selection.member

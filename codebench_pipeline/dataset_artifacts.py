@@ -134,6 +134,10 @@ class DatasetArtifactCatalog:
             asset_key=AssetKey(target.asset_key), asset_partitions=[partition] if partition is not None else None
         )
         records = self.instance.fetch_materializations(records_filter, limit=1).records
+        if records and (
+            records[0].asset_materialization is None or records[0].asset_materialization.partition != partition
+        ):
+            records = ()
         if output.manager_key == RULES_CONFIG_IO:
             directory = target.asset_key == tuple(CONFIG_DIRECTORY.path)
             observations: Sequence[EventLogRecord] = (
@@ -187,7 +191,9 @@ class DatasetArtifactCatalog:
                 selected.extend(
                     record
                     for record in page.records
-                    if text_metadata(record, "codebench/content_digest") == requested
+                    if record.asset_materialization is not None
+                    and record.asset_materialization.partition == partition
+                    and text_metadata(record, "codebench/content_digest") == requested
                 )
                 if not page.has_more:
                     break

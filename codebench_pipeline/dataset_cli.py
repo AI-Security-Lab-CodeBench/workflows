@@ -266,7 +266,7 @@ def main() -> None:
         return
     if args.action in rules_jobs:
         job_name = rules_jobs[args.action]
-        partition = getattr(args, "category", CODEBENCH_DATASET_ID)
+        partition = getattr(args, "category", None)
         job = build_definitions(args.home).resolve_job_def(job_name)
         with dataset_instance(args.home) as instance:
             run_config = {"ops": {"codebench__rules_checkpoint_train": {"config": {"digest": args.digest}}}} if (
@@ -292,7 +292,7 @@ def main() -> None:
         return
     if args.action in split_jobs:
         category_job = args.action.endswith("-load")
-        partition = str(args.category) if category_job else CODEBENCH_DATASET_ID
+        partition = str(args.category) if category_job else None
         job_name = split_jobs[args.action]
         job = build_definitions(args.home).resolve_job_def(job_name)
         with dataset_instance(args.home) as instance:

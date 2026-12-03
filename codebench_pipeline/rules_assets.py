@@ -13,7 +13,6 @@ from dagster import (
     MetadataValue,
     Output,
     PythonObjectDagsterType,
-    SpecificPartitionsPartitionMapping,
     asset,
 )
 from pandera.typing import DataFrame
@@ -24,7 +23,6 @@ from codebench_pipeline.config_assets import (
     mapping_key,
     mapping_type,
 )
-from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.grounding_tools import GroundingCredentials
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.rules_agents import RuleAgent
@@ -75,7 +73,6 @@ from codebench_pipeline.rules_settings import (
     RULES_CONSTRUCTION_GROUP,
     RULES_EVALUATION_GROUP,
     RULES_FINALIZATION_GROUP,
-    RULES_PARTITIONS,
     RULES_PATTERNS_GROUP,
     AgentSettings,
     LearningPins,
@@ -116,10 +113,9 @@ def _agent(
     )
 
 
-def _full_train_input(*, category_partitioned: bool = False) -> AssetIn:
+def _full_train_input() -> AssetIn:
     return AssetIn(
         key=_TRAIN_KEY, dagster_type=mapping_type(Corpus), input_manager_key="rules_corpus_input",
-        partition_mapping=SpecificPartitionsPartitionMapping([CODEBENCH_DATASET_ID]) if category_partitioned else None,
     )
 
 
@@ -133,8 +129,8 @@ def _full_train_input(*, category_partitioned: bool = False) -> AssetIn:
     dagster_type=_PATTERNS_TYPE,
     ins={
         "settings": mapped_input("patterns_capture", RulesPatternSettings),
-        "sample": sample_input("train", for_capture=True),
-        "train": _full_train_input(category_partitioned=True),
+        "sample": sample_input("train"),
+        "train": _full_train_input(),
     },
 )
 def patterns_capture(
@@ -239,7 +235,6 @@ def _selected_constructions(
     key=_DEDUP_KEY,
     group_name=RULES_FINALIZATION_GROUP,
     tags={"stage": "rules_dedup"},
-    partitions_def=RULES_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
     dagster_type=_DEDUP_TYPE,
     ins={
@@ -268,7 +263,6 @@ def rules_dedup(
     key=_FINAL_KEY,
     group_name=RULES_FINALIZATION_GROUP,
     tags={"stage": "rules_finalize"},
-    partitions_def=RULES_PARTITIONS,
     io_manager_key=RULES_CONFIG_IO,
     required_resource_keys={RULES_CONFIG_IO},
     dagster_type=_FINAL_TYPE,
@@ -359,7 +353,6 @@ def rules_finalize(
     key=RULES_EVAL_KEY,
     group_name=RULES_EVALUATION_GROUP,
     tags={"stage": "rules_eval"},
-    partitions_def=RULES_PARTITIONS,
     io_manager_key=TRAIN_TABLE_IO,
     required_resource_keys={RULES_CONFIG_IO},
     dagster_type=RULES_METRICS_TYPE,
