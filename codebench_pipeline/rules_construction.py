@@ -13,7 +13,7 @@ from codebench_pipeline.rules_authoring import (
     PreviewInput,
     PreviewScope,
 )
-from codebench_pipeline.rules_capture_facts import allow_shape, require_bash_syntax
+from codebench_pipeline.rules_capture_facts import require_bash_syntax
 from codebench_pipeline.rules_contracts import (
     Diagnostic,
     EvaluationError,
@@ -23,8 +23,8 @@ from codebench_pipeline.rules_contracts import (
     Other,
     Package,
 )
-from codebench_pipeline.rules_corpus import CorpusSource
-from codebench_pipeline.rules_engine import BashguardClient
+from codebench_pipeline.rules_corpus import Corpus, CorpusSource
+from codebench_pipeline.rules_engine import BashguardClient, evaluate_package
 from codebench_pipeline.rules_patterns import PatternCapture, Requirement
 from codebench_pipeline.rules_similarity import AgentRun
 from codebench_pipeline.rules_snippets import SnippetLibrary, SnippetRead, SnippetSearch
@@ -43,7 +43,9 @@ CONSTRUCTION_PROMPT: Final = (
     "For example, if a requirement covers the same option with and without an operand and one safe predicate "
     "does not cover both, test one rule per argument shape, using the other form as a near miss. "
     "Do not split an already covered form or vary a predicate only to increase the count. "
-    "Witness feedback is from masked examples, not full-train proof. Finish once the distinct supported forms "
+    "Keep only ask or deny rules with nonzero support and 100% four-field exactness on all train matches. "
+    "One contradiction or unresolved row fails the draft. Refine the condition or abstain. "
+    "Finish once the distinct supported forms "
     "are covered, or explain what remains unsupported. Do not try to work around the runtime guards.\n"
     "Use the same tree for local and nested facts. Follow named edges when ownership matters. "
     "When search_snippets is available, search by literal utility and operation. Read relevant results. "
@@ -90,6 +92,7 @@ class ConstructionFinish(ConfigArtifact):
 
 class Candidate(ConfigArtifact):
     package: Package
+    train_receipt_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     preview: PredicatePreview
     matched_witness_ids: tuple[str, ...] = ()
     snippet_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -133,6 +136,7 @@ class _Workbench:
     requirement: Requirement
     sources: frozenset[str]
     client: BashguardClient
+    train: Corpus
     tested: list[Candidate] = field(default_factory=list)
     retained: dict[str, Candidate] = field(default_factory=dict)
     closed: ConstructionFinish | None = None
@@ -197,7 +201,6 @@ class _Workbench:
         labels = self.requirement.decision
         matches = len(draft.matches)
         rows = tuple(EvaluationInput(id=f"draft:{i}", command=command) for i, command in enumerate(commands))
-        shapes: tuple[tuple[str, ...], ...] = ()
         positives = self.client.analyze(rows[:matches])
         for analyzed in positives:
             if analyzed.error is not None:
@@ -206,14 +209,6 @@ class _Workbench:
                 raise EvaluationError(Diagnostic(
                     code="requirement_scope", message="Every positive fixture must satisfy the checked requirement.",
                 ))
-        if labels.action == "allow":
-            supported = {allow_shape(analysis) for analysis in positives}
-            if draft.scope != "simple" or None in supported:
-                raise EvaluationError(Diagnostic(
-                    code="unsupported_allow_shape",
-                    message="Every positive allow fixture must be a supported simple invocation. See the allow guide.",
-                ))
-            shapes = tuple(sorted(shape for shape in supported if shape is not None))
         preview = self._preview(draft.when, rows, draft.scope)
         expectations = ("match",) * matches + ("no_match",) * len(draft.near_misses)
         if any(
@@ -256,24 +251,40 @@ class _Workbench:
                     code="requirement_scope", message="The required pipeline guard must preserve the fixture outcomes.",
                 ))
         rule = NativeRule(
-            id=f"{self.requirement.id}-{len(self.tested) + 1:02d}", scope=draft.scope,
+            id=f"{self.requirement.id}-{len(self.tested) + 1:02d}", scope="simple" if self.requirement.query.simple else draft.scope,
             when=when, labels=labels, rationale=draft.rationale, sources=(draft.source,),
-            capture_guarded=True, capture_allow_shapes=shapes,
+            capture_guarded=True,
         )
         package = Package(
             rule=rule, tests=tuple(Fixture(command=text, expected=labels if i < matches else Other())
                                    for i, text in enumerate(commands + contrasts)),
         )
+        receipt = evaluate_package(self.client, package, self.train)
+        support = set(self.requirement.receipt.positive_ids)
+        hits = [row for row in receipt.rows if row.rule_ids]
+        wrong = sum(not row.passed for row in hits)
+        outside = sum(row.id not in support for row in hits)
+        unresolved = sum(row.unresolved for row in receipt.rows)
+        stats: dict[str, JsonValue] = {
+            "train_digest": receipt.corpus_digest, "scanned": len(receipt.rows), "matches": len(hits),
+            "exact": len(hits) - wrong, "contradictions": wrong, "outside_requirement": outside, "unresolved": unresolved,
+        }
+        if not hits or wrong or outside or unresolved or not receipt.fixtures_passed:
+            return Feedback(evidence=stats, diagnostic=Diagnostic(
+                code="train_regression", message="Draft failed full train or its fixtures; narrow it or abstain.",
+            ))
         witnesses = tuple(
             EvaluationInput(id=witness.id, command=witness.masked_command)
             for witness in self.requirement.witnesses if witness.masked_command
         )
-        witness_preview = self._preview(when, witnesses, draft.scope) if witnesses else None
+        witness_preview = self._preview(when, witnesses, rule.scope or "simple") if witnesses else None
         matched = tuple(
             row.id for row in witness_preview.results if row.result is not None and row.result.status == "match"
         ) if witness_preview is not None else ()
-        self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched, snippet_ids=snippet_ids))
+        self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched, snippet_ids=snippet_ids,
+                                     train_receipt_sha256=sha256(receipt.model_dump_json().encode()).hexdigest()))
         return Feedback(preview=preview, preview_draft=len(self.tested), evidence={
+            **stats,
             "matched_masked_witness_ids": list(matched),
             "unmatched_masked_witness_ids": [row.id for row in witnesses if row.id not in matched],
         })
@@ -305,14 +316,18 @@ class _Workbench:
 
 def construct_rules(
     capture: PatternCapture, capture_digest: Digest, client: BashguardClient, agent: RuleAgent,
-    inference_digest: Digest,
+    inference_digest: Digest, train: Corpus,
     library: SnippetLibrary | None = None,
 ) -> Construction:
+    if train.split != "train" or train.digest != capture.train_digest or len(train.rows) != capture.train_rows:
+        raise EvaluationError(Diagnostic(code="train_pin", message="Construction requires the full captured train snapshot"))
     decisions: list[ConstructionDecision] = []
     for requirement in capture.requirements:
-        if requirement.receipt.status != "verified":
+        if requirement.receipt.status != "verified" or requirement.decision.action == "allow":
             continue
-        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client, library=library)
+        witnesses = tuple(w for w in requirement.witnesses if w.gold == requirement.decision)
+        requirement = requirement.model_copy(update={"witnesses": witnesses})
+        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client, train, library=library)
         # Full receipt stays private. The agent sees just the requirement and a few masked witnesses.
         statement = requirement.model_copy(update={
             "receipt": requirement.receipt.model_copy(update={

@@ -36,10 +36,16 @@ def summary_html(test: ReportEvidence, train: ReportEvidence | None) -> str:
         detail += f" Joint exactness changed by {delta:+.2f} percentage points from fit to test."
     if test.matched > test.correct:
         detail += (
+            " Transfer audit required: review the implicated rule and agent evidence, then compare the train "
+            "and test labels and command families. "
             f" Of {test.matched - test.correct:,} wrong predictions, "
             f"{test.matched - test.field_correct['action']:,} missed the action; "
             f"{test.field_correct['action'] - test.correct:,} got the action right but missed another label."
         )
+    elif not test.matched:
+        detail += " No transfer evidence: there were no test predictions."
+    if test.errors:
+        detail += f" Audit the {test.errors:,} test evaluator errors separately."
     samples = (
         _table(
             ("Test row", "Expected", "Predicted", "Fields differing", "Matched rule IDs"),
@@ -53,9 +59,10 @@ def summary_html(test: ReportEvidence, train: ReportEvidence | None) -> str:
     )
     rules = (
         _table(
-            ("Rule ID", "Scope", "Action", "Matches", "Wrong", "False denies"),
+            ("Rule ID", "Scope", "Action", "Train matches", "Test matches", "Wrong", "False denies"),
             (
-                (r.rule, r.scope, r.decision, str(r.matched), str(r.wrong), str(r.false_denies))
+                (r.rule, r.scope, r.decision, str(train.rule_support.get(r.rule, "—")) if train else "—",
+                 str(r.matched), str(r.wrong), str(r.false_denies))
                 for r in test.rules
             ),
         )

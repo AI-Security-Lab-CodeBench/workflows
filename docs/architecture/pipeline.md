@@ -99,8 +99,8 @@ and evaluation subgroups.
 | Stage | Data available | Decision |
 | --- | --- | --- |
 | `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize private, stratified discovery seeds and a fixed holdout. |
-| `patterns_capture` | Similarity-selected masked category seeds, plus read-only search of the complete pinned train corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all train and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. New allow queries must be exact simple invocations. |
-| `rules_construction` | Persisted requirements, authorized sources, and a few masked witnesses | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, and retain exact checked drafts. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
+| `patterns_capture` | Similarity-selected masked category seeds, plus read-only search of the complete pinned train corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all train and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. The proposed action enum is `ask` or `deny`. A verified pattern needs nonzero support, zero contradictions and zero unknowns. Only explicit counterexample search can return a reviewed `allow` row. |
+| `rules_construction` | Full pinned train for host replay; verified requirements, authorized sources, and positive masked witnesses for the model | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, then replay each effective draft on full train before it can earn a retention ID. All matches must agree on category, risk, severity and action. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
 | `rules_dedup` | Selected construction partitions | Group exact effective packages, including their fixtures and provenance, ignoring only the generated rule ID. Keep every candidate linked to its original requirement. |
 | `rules_finalize` | Selected constructions, their capture lineage, deduplication manifest, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every effective package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Freeze one passing representative of each exact package. |
 | `rules_eval` | Frozen bundle, full train lineage metadata, and `rules_test_sample` | Score the fixed holdout only, using the entire train set to identify exact command overlap. Measure wrong predictions, abstentions, failures, coverage and exact-label accuracy. |
@@ -134,11 +134,11 @@ identity and the submitted bundle digest. The pipeline owns the data and scoring
 [the internal Bashguard service](../../bashguard/HTTP.md) only parses and
 classifies the commands sent to it. Errors, including CEL syntax diagnostics,
 are learning feedback, not negative matches. A fixture expecting `other` means
-the rule must decline to label that example. Full train replay counts parser
-rejects separately when the pinned analyzer and every evaluator replay agree
-that the row is invalid and unclassified. Unexplained errors, wrong predictions,
-conflicts, and loss of evidenced hits block bundle publication. Those parser
-rejects remain in the full row count and the private receipt. No authoring stage
+the rule must decline to label that example. Unresolved rows (including parse errors and insufficient evaluator evidence), wrong predictions,
+conflicts, and loss of evidenced hits block publication. If the analyzer cannot read a row,
+capture stops before calling the model. The row stays in the denominator. Any wrong prediction
+on frozen test triggers an audit of the agent evidence and train/test coherence; zero test
+predictions provide no transfer evidence. No authoring stage
 may consult the held-out report.
 
 Run these manual jobs with `python -m codebench_pipeline.dataset_cli` in the

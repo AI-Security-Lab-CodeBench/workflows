@@ -29,6 +29,7 @@ from codebench_pipeline.rules_corpus import Corpus, build_corpus
 from codebench_pipeline.rules_learning import CaptureResult, DedupResult
 from codebench_pipeline.rules_metrics import HeldOutMetrics, TrainFingerprint
 from codebench_pipeline.rules_patterns import PatternCapture
+from codebench_pipeline.rules_report_examples import ReportEvidence
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
     LearningPins,
@@ -60,6 +61,7 @@ class FinalizedRules(ConfigArtifact):
     bundle: LearnedBundle
     bundle_sha256: Digest
     training: TrainFingerprint
+    train_evidence: ReportEvidence | None = None
     train_scope: Literal["sample", "full"] = "sample"
     train_sources_digest: Digest | None = None
     pattern_guide_sha256: Digest | None = None

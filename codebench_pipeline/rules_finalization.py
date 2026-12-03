@@ -3,7 +3,7 @@ from hashlib import sha256
 from typing import Final, Literal
 
 from codebench_pipeline.models import Digest
-from codebench_pipeline.rules_capture_facts import AnalysisRow, allow_shape
+from codebench_pipeline.rules_capture_facts import AnalysisRow
 from codebench_pipeline.rules_construction import (
     Construction,
     direct_pipeline_contrasts,
@@ -12,7 +12,6 @@ from codebench_pipeline.rules_construction import (
 from codebench_pipeline.rules_contracts import (
     Category,
     Diagnostic,
-    EvaluatedRow,
     EvaluationError,
     EvaluationInput,
     EvaluationReceipt,
@@ -32,7 +31,7 @@ from codebench_pipeline.rules_patterns import Requirement, analyze_train, verify
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import ConfigArtifact
 
-FINALIZATION_POLICY_VERSION: Final = 2
+FINALIZATION_POLICY_VERSION: Final = 3
 _OTHER = Other()
 
 class RuleCheck(ConfigArtifact):
@@ -102,26 +101,11 @@ class Finalization:
     def can_freeze(self) -> bool:
         return (
             not self.evidence.missing_rule_ids
-            and not _replay_errors(self.evidence.combined, self.evidence.input_errors)
+            and not self.evidence.input_errors
+            and not any(row.unresolved for row in self.evidence.combined.rows)
             and not any(row.rule_ids and not row.passed for row in self.evidence.combined.rows)
             and not any(check.error_ids for req in self.evidence.requirements for check in req.checks)
         )
-
-
-def _is_reproduced_input_error(row: EvaluatedRow, input_errors: dict[str, Diagnostic]) -> bool:
-    return (
-        (preflight := input_errors.get(row.id)) is not None
-        and preflight.code == "invalid_command" and preflight.phase == "analyze"
-        and row.error is not None and row.error.code == "invalid_command" and row.error.field == "command"
-        and row.reasons == ("parse_error",) and not row.rule_ids
-    )
-
-
-def _replay_errors(receipt: EvaluationReceipt, input_errors: dict[str, Diagnostic]) -> tuple[str, ...]:
-    return tuple(
-        row.id for row in receipt.rows
-        if (row.id in input_errors or row.error is not None) and not _is_reproduced_input_error(row, input_errors)
-    )
 
 
 def _check_rule(
@@ -136,7 +120,7 @@ def _check_rule(
     error_ids: tuple[str, ...] = ()
     try:
         if (
-            rule.labels != requirement.decision or not rule.capture_guarded
+            rule.labels.action == "allow" or rule.labels != requirement.decision or not rule.capture_guarded
             or not set(rule.sources).issubset(train.sources_for(requirement.decision.category))
             or any(test.expected not in (rule.labels, _OTHER) for test in package.tests)
             or not any(test.expected == rule.labels for test in package.tests)
@@ -150,24 +134,15 @@ def _check_rule(
                 raise EvaluationError(Diagnostic(
                     code="requirement_contract", message="Direct pipeline package lacks statement-boundary fixtures",
                 ))
-        if rule.labels.action == "allow":
-            seen = {
-                allow_shape(analyses[row_id]) for row_id in support if row_id in analyses
-            }
-            if (
-                rule.scope != "simple" or not rule.capture_allow_shapes
-                or not set(rule.capture_allow_shapes).issubset(seen)
-            ):
-                raise EvaluationError(Diagnostic(
-                    code="unsupported_allow_shape", message="An allow fixture shape was not observed in train support",
-                ))
         replay_package = package
         if controls and rule.labels.action == "deny":
             replay_package = package.model_copy(update={"tests": package.tests + controls})
         receipt = evaluate_package(client, replay_package, train)
         hit_ids = tuple(row.id for row in receipt.rows if rule.id in row.rule_ids)
         wrong_ids = tuple(row.id for row in receipt.rows if row.rule_ids and (not row.passed or row.id not in support))
-        error_ids = _replay_errors(receipt, input_errors) + tuple(row.id for row in receipt.fixtures if row.error)
+        error_ids = tuple(row.id for row in receipt.rows if row.id in input_errors or row.unresolved) + tuple(
+            row.id for row in receipt.fixtures if row.unresolved
+        )
         if any(not row.passed for row in receipt.fixtures[len(package.tests):]):
             raise EvaluationError(Diagnostic(code="non_deny_control", message="Deny rule failed a registered control"))
         if not receipt.fixtures_passed:
@@ -179,7 +154,7 @@ def _check_rule(
         require_filename_invariance(client, package, receipt, analyses)
     except EvaluationError as error:
         if error.diagnostic.code not in {
-            "requirement_contract", "unsupported_allow_shape", "fixture_mismatch", "train_regression", "filename_overfit", "non_deny_control",
+            "requirement_contract", "fixture_mismatch", "train_regression", "filename_overfit", "non_deny_control",
         }:
             raise
         return RuleCheck(
@@ -209,7 +184,10 @@ def verify_rules(
     for build in constructions:
         decisions = {decision.requirement_id: decision for decision in build.decisions}
         for req in build.capture.requirements:
-            packages = tuple(c.package for c in decisions[req.id].candidates) if req.receipt.status == "verified" else ()
+            packages = (
+                tuple(c.package for c in decisions[req.id].candidates)
+                if req.receipt.status == "verified" and req.decision.action != "allow" else ()
+            )
             drafts.append((req, packages))
     return finalize_requirement_packages(client, train, tuple(drafts), manifest=dedup, non_deny_controls=non_deny_controls)
 
@@ -237,7 +215,7 @@ def finalize_requirement_packages(
     for requirement, proposals in drafts:
         if verify_requirement(train, analyses, requirement) != requirement.receipt:
             raise IntegrityError(f"Requirement evidence no longer agrees with pinned train: {requirement.id}")
-        if requirement.receipt.status != "verified":
+        if requirement.receipt.status != "verified" or requirement.decision.action == "allow":
             ledger.append(RequirementCheck(requirement_id=requirement.id, status="unverified"))
             continue
         if not proposals:

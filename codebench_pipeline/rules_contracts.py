@@ -12,6 +12,7 @@ Category = Annotated[str, Field(pattern=r"^CAT-[1-9][0-9]*$")]
 Risk = Annotated[str, Field(pattern=r"^CAT-[1-9][0-9]*\.[1-9][0-9]*$")]
 Severity = Literal["critical", "high", "medium", "low"]
 Action = Literal["allow", "ask", "deny"]
+RuleAction = Literal["ask", "deny"]
 Split = Literal["train", "test"]
 
 
@@ -29,6 +30,10 @@ class _LabelAxes(ConfigArtifact):
 
 class Labels(_LabelAxes):
     action: Action
+
+
+class ProposedLabels(_LabelAxes):
+    action: RuleAction
 
 
 class ModifyGold(_LabelAxes):
@@ -198,6 +203,10 @@ class EvaluatedRow(ConfigArtifact):
     @property
     def id(self) -> str:
         return self.input.id
+
+    @property
+    def unresolved(self) -> bool:
+        return self.error is not None or "insufficient_tree_evidence" in self.reasons
 
     @property
     def passed(self) -> bool:

@@ -181,15 +181,17 @@ def patterns_capture(
     ins={
         "settings": mapped_input("rules_construction", RulesConstructionSettings),
         "capture": AssetIn(key=_PATTERNS_KEY, dagster_type=_PATTERNS_TYPE),
+        "train": _full_train_input(),
     },
 )
 def rules_construction(
-    context: AssetExecutionContext, settings: RulesConstructionSettings, capture: PatternCapture,
+    context: AssetExecutionContext, settings: RulesConstructionSettings, capture: PatternCapture, train: Corpus,
 ) -> Output[Construction]:
     """Author and preview rule packages for verified requirements using their masked witnesses."""
     if (
         settings.category != context.partition_key or settings.category != capture.category
         or capture.parser_version != settings.runtime.version
+        or capture.guide_sha256 != PATTERN_GUIDE_DIGEST
         or capture.train_digest != current_merge_digest(context.instance, "train")
         or not capture.uses_command_similarity(settings.command_similarity)
     ):
@@ -200,7 +202,7 @@ def rules_construction(
             capture, sha256(capture.model_dump_json().encode()).hexdigest(),
             BashguardClient(settings.runtime.base_url, settings.runtime.version),
             _agent(context, settings.agent, settings.guide_sha256), settings.agent.inference_digest,
-            settings.snippet_library,
+            train, settings.snippet_library,
         )
     if any(decision.run.status != "finished" or decision.finish is None for decision in result.decisions):
         digest = record_rules_evidence(context, result)
@@ -334,6 +336,7 @@ def rules_finalize(
         FinalizedRules(
             pins=pins, bundle=bundle, bundle_sha256=receipt.bundle_sha256, train_scope="full",
             training=TrainFingerprint.from_corpus(train, categories=pins.categories),
+            train_evidence=report_evidence(receipt, bundle),
             train_sources_digest=sources_digest(settings.train_sources),
             pattern_guide_sha256=PATTERN_GUIDE_DIGEST, construction_prompt_sha256=CONSTRUCTION_PROMPT_DIGEST,
             finalization_policy_version=FINALIZATION_POLICY_VERSION,
@@ -402,6 +405,8 @@ def rules_eval(
     record_rules_evidence(context, receipt)
     table = aggregate_holdout(metrics)
     table.attrs["test_evidence"] = report_evidence(receipt, finalized.bundle).model_dump(mode="json")
+    if finalized.train_evidence is not None:
+        table.attrs["train_evidence"] = finalized.train_evidence.model_dump(mode="json")
     return Output(
         table,
         metadata={

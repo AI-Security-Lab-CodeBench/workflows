@@ -1,5 +1,7 @@
 from collections import Counter
 
+from pydantic import Field
+
 from codebench_pipeline.rules_contracts import EvaluationReceipt, Labels, LearnedBundle, Other
 from codebench_pipeline.typed_config import ConfigArtifact
 
@@ -33,6 +35,7 @@ class ReportEvidence(ConfigArtifact):
     false_denies: int
     examples: tuple[RowExample, ...]
     rules: tuple[RuleExample, ...]
+    rule_support: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 def report_evidence(receipt: EvaluationReceipt, bundle: LearnedBundle) -> ReportEvidence:
@@ -81,6 +84,7 @@ def report_evidence(receipt: EvaluationReceipt, bundle: LearnedBundle) -> Report
         abstained=len(receipt.rows) - matched - errors,
         errors=errors,
         false_denies=false_denies,
+        rule_support={rule.id: hits[rule.id] for rule in bundle.rules},
         examples=tuple(
             examples[k] for k in sorted(examples, key=lambda k: (k != "false deny", k != "exact", k))[:8]
         ),
