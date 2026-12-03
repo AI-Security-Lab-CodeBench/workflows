@@ -179,12 +179,15 @@ def main() -> None:
         "rules-finalize": "learn_rules",
         "rules-learn": "learn_rules",
         "rules-eval": "evaluate_rules",
+        "rules-replay-checkpoint": "replay_rules_checkpoint",
     }
     for name in rules_jobs:
         command = subcommands.add_parser(name, help="Run a manual Bashguard rules job.")
         command.add_argument("--home", type=Path, default=DEFAULT_HOME)
         if name in {"patterns-capture", "rules-construct"}:
             command.add_argument("--category", required=True, help="Selected train category partition.")
+        if name == "rules-replay-checkpoint":
+            command.add_argument("--digest", required=True, help="Immutable benchmark checkpoint manifest SHA-256.")
     split_commands = {
         "configure-splits": splits,
         **{name: subcommands.add_parser(name) for name in split_jobs},
@@ -266,7 +269,10 @@ def main() -> None:
         partition = getattr(args, "category", CODEBENCH_DATASET_ID)
         job = build_definitions(args.home).resolve_job_def(job_name)
         with dataset_instance(args.home) as instance:
-            result = job.execute_in_process(instance=instance, partition_key=partition)
+            run_config = {"ops": {"codebench__rules_checkpoint_train": {"config": {"digest": args.digest}}}} if (
+                args.action == "rules-replay-checkpoint"
+            ) else None
+            result = job.execute_in_process(instance=instance, partition_key=partition, run_config=run_config)
         print(json.dumps({"job": job_name, "partition": partition, "run_id": result.run_id}))
         return
     if args.action == "configure-splits":

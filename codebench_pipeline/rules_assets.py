@@ -39,6 +39,11 @@ from codebench_pipeline.rules_artifacts import (
     record_rules_evidence,
 )
 from codebench_pipeline.rules_capture_grounding import CaptureGrounding
+from codebench_pipeline.rules_checkpoint import (
+    rules_checkpoint_eval,
+    rules_checkpoint_report,
+    rules_checkpoint_train,
+)
 from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Construction, construct_rules
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
@@ -52,6 +57,7 @@ from codebench_pipeline.rules_metrics import TrainFingerprint, score_holdout
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE_DIGEST, PatternCapture, capture_patterns
 from codebench_pipeline.rules_registration_config import SplitPin
 from codebench_pipeline.rules_report_asset import rules_eval_report
+from codebench_pipeline.rules_report_examples import report_evidence
 from codebench_pipeline.rules_sample_assets import (
     current_merge_digest,
     require_frozen_train_source,
@@ -401,8 +407,10 @@ def rules_eval(
         raise IntegrityError("Scored bundle differs from the frozen training bundle")
     metrics = score_holdout(receipt, finalized.training)
     record_rules_evidence(context, receipt)
+    table = aggregate_holdout(metrics)
+    table.attrs["test_evidence"] = report_evidence(receipt, finalized.bundle).model_dump(mode="json")
     return Output(
-        aggregate_holdout(metrics),
+        table,
         metadata={
             "Outcome distribution": MetadataValue.md(holdout_chart(metrics)),
             "Held-out support": metrics.overall.support,
@@ -422,6 +430,7 @@ def rules_eval(
 RULES_ASSETS: Final = (
     rules_train_sample, rules_test_sample, patterns_capture, rules_construction,
     rules_dedup, rules_finalize, rules_eval, rules_eval_report,
+    rules_checkpoint_train, rules_checkpoint_eval, rules_checkpoint_report,
 )
 RULES_JOB_SELECTIONS: Final = {
     "sample_rules_train": AssetSelection.assets(mapping_key(sample_scope("train")), rules_train_sample),
@@ -430,4 +439,7 @@ RULES_JOB_SELECTIONS: Final = {
     "construct_rules": AssetSelection.assets(mapping_key("rules_construction"), rules_construction),
     "learn_rules": AssetSelection.assets(mapping_key("rules_finalize"), rules_dedup, rules_finalize),
     "evaluate_rules": AssetSelection.assets(mapping_key("rules_eval"), rules_eval, rules_eval_report),
+    "replay_rules_checkpoint": AssetSelection.assets(
+        mapping_key("rules_eval"), rules_checkpoint_train, rules_checkpoint_eval, rules_checkpoint_report,
+    ),
 }

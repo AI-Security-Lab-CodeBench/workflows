@@ -1,0 +1,16 @@
+ARG APP_IMAGE
+FROM ${APP_IMAGE}
+USER root
+ARG RUNTIME_SHA256
+ARG ELF_INTERPRETER
+COPY --chmod=0555 bashguard-http /opt/codebench/bin/bashguard-checkpoint
+# A frozen dynamically linked Linux binary may use a different pathname for
+# the same ELF interpreter. Preserve its bytes and verify that it runs here.
+RUN set -eu; binary=/opt/codebench/bin/bashguard-checkpoint; \
+    echo "$RUNTIME_SHA256  $binary" | sha256sum --check -; \
+    if [ -n "$ELF_INTERPRETER" ] && [ ! -e "$ELF_INTERPRETER" ]; then \
+      mkdir -p "$(dirname "$ELF_INTERPRETER")"; \
+      ln -s /lib64/ld-linux-x86-64.so.2 "$ELF_INTERPRETER"; \
+    fi; \
+    test "$("$binary" -version)" = "sha256:$RUNTIME_SHA256"
+USER 1000:100

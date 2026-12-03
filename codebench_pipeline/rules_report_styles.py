@@ -169,4 +169,8 @@ dd { margin: 0; }
   .bar { border: var(--stroke) solid CanvasText; }
   .bar rect { fill: Highlight; }
 }
+.report-table { overflow-x: auto; margin-block: 1rem; }
+.report-table table { width: 100%; border-collapse: collapse; }
+.report-table td, .report-table th { padding: .5rem; border-bottom: 1px solid var(--line); text-align: left; }
+#optimization code, .report-table td { overflow-wrap: anywhere; }
 """

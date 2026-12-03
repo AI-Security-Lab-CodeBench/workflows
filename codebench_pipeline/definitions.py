@@ -65,6 +65,7 @@ from codebench_pipeline.rules_artifacts import (
     rules_pattern_inputs,
 )
 from codebench_pipeline.rules_assets import RULES_ASSETS, RULES_JOB_SELECTIONS
+from codebench_pipeline.rules_checkpoint_runtime import checkpoint_runtime
 from codebench_pipeline.rules_settings import rules_mappings
 from codebench_pipeline.stage_descriptions import describe_stage
 from codebench_pipeline.stage_implementation import ImplementationSource
@@ -328,6 +329,7 @@ def build_definitions(home: Path) -> Definitions:
             "full_dataset_member_input": full_dataset_member_input,
             "rules_construction_inputs": rules_construction_inputs,
             "rules_corpus_input": rules_corpus_input,
+            "checkpoint_runtime": checkpoint_runtime,
             "rules_pattern_inputs": rules_pattern_inputs,
             "rules_model_environment": ResourceDefinition(resource_fn=lambda: os.environ.__getitem__, config_schema={}),
             "dataset_io_manager": dataset_storage_io(home),

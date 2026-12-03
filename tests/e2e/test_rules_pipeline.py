@@ -772,6 +772,25 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         _assert_data_tabs(instance, tmp_path, definitions, categories, empty=empty)
         assert_report_document(tmp_path, instance, manager)
         if not empty:
+            store = manager.object_store()
+            selection = b'{"method":"synthetic fixture"}'
+            selection_digest = sha256(selection).hexdigest()
+            store.write(f"rules-checkpoints/{selection_digest}.json", selection)
+            checkpoint = json.dumps({
+                "bundle": finalized.bundle.model_dump(mode="json"), "bundle_sha256": finalized.bundle_sha256,
+                "runtime": _RUNTIME, "train_digest": train.digest, "selection_sha256": selection_digest,
+                "test_digest": manager.reference_at(["test", "merged_rows"], "codebench").digest,
+            }).encode()
+            digest = sha256(checkpoint).hexdigest()
+            store.write(f"rules-checkpoints/{digest}.json", checkpoint)
+            assert definitions.resolve_job_def("replay_rules_checkpoint").execute_in_process(
+                instance=instance, partition_key="codebench",
+                run_config={"ops": {"codebench__rules_checkpoint_train": {"config": {"digest": digest}}}},
+            ).success
+            manifest = manager.read_version(manager.reference_at(["codebench", "rules_checkpoint_report"], "codebench"))
+            html = store.read(f"reports/rules-eval/{manifest.iloc[0]['sha256']}.html").decode()
+            assert "Train (fit)" in html and "2/2 (100.00%)" in html and "2/3 (66.67%)" in html
+            assert "Row samples" in html and "Rule samples" in html and _ECHO_NO_OPERAND not in html
             frozen_run = record(_FINALIZED).run_id
             for failure in ("singleton", "fixture"):
                 services.failures.add(failure)
