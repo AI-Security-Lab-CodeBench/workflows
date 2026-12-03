@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-11-23-revision-7",
+    "version": "cat3-v0-2026-12-03-revision-8",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
