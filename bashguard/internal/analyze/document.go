@@ -38,6 +38,7 @@ type Word struct {
 	SeparatedFields map[string][]string `json:"separated_fields,omitempty"`
 	Tagged          *TaggedWord         `json:"tagged,omitempty"`
 	PathLayout      string              `json:"path_layout,omitempty"`
+	PublicPathTail  string              `json:"public_path_tail,omitempty"`
 }
 
 type Edit struct {

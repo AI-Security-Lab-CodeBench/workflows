@@ -22,6 +22,10 @@ of equal decoded literals and lexical path layouts by position. Positions
 start at zero after the program. These observations neither resolve paths nor
 read files. A dynamic word cannot establish equality. The constructor can
 compare two positions with `sameArg` and bind their roles using a CLI snippet.
+An absolute static path can also project its last one or two public components,
+such as `Makefile` or `.ssh/known_hosts`. The whitelist is independent of the
+utility. Earlier directory names and arbitrary filenames are not in this
+projection. A conventional filename does not prove a file's contents.
 It can show a nearby different-decision witness for a program the agent selects.
 Receipt pages
 repeat only short masked commands; longer commands are referenced by row ID.

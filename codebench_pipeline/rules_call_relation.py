@@ -93,11 +93,14 @@ class ArgumentObservation(ConfigArtifact):
     same_as: int | None = Field(default=None, ge=0, le=15, description="Another position with equal decoded literal text in this invocation.")
     layout: Literal["absolute_path", "authority_path"] | None = Field(default=None,
         description="Literal starts with /, or has [user@]host:/path shape respectively; lexical evidence only.")
+    public_path_tail: str | None = Field(default=None, pattern=r"^[.\w-]{1,32}(?:/[.\w-]{1,32})?$",
+        exclude_if=lambda v: v is None,
+        description="Exact observed public tail of an absolute path; no directory prefixes or file contents.")
 
     @model_validator(mode="after")
     def meaningful(self) -> Self:
-        if self.same_as == self.index or self.same_as is None and self.layout is None:
-            raise ValueError("Provide a distinct argument to compare or a layout")
+        if self.same_as == self.index or self.same_as is None and self.layout is None and self.public_path_tail is None:
+            raise ValueError("Provide a distinct argument to compare, a layout or a public path tail")
         return self
 
     def matches(self, call: NativeCall) -> bool | None:
@@ -108,6 +111,8 @@ class ArgumentObservation(ConfigArtifact):
         if not word.static:
             return None
         if self.layout is not None and word.path_layout != self.layout:
+            return False
+        if self.public_path_tail is not None and word.public_path_tail != self.public_path_tail:
             return False
         if self.same_as is None:
             return True

@@ -130,6 +130,9 @@ identical positions do not match, and a dynamic word is unknown.
 `arg.PathLayout` distinguishes a leading `/` (`absolute_path`) from a bounded
 `[user@]host:/path` spelling (`authority_path`); other static words have an
 empty layout. These observations do not expose the words or resolve files.
+`arg.PublicPathTail` returns only the recognized leaf of a static absolute
+path, including its immediate parent when both spellings are public. An
+unrecognized leaf yields an empty string. Dynamic words are unknown.
 
 Follow named edges when ownership matters. `LastStage` selects the last
 immediate stage; `BodyCalls` selects immediate calls in `Body`. `Redirects`

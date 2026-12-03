@@ -75,8 +75,10 @@ func Analyze(source string) (Document, error) {
 				var fields map[string][]string
 				var tagged *TaggedWord
 				var layout string
+				var tail string
 				if static && len(record.Words) > 0 {
 					layout = pathLayout(value)
+					tail = publicPathTail(value)
 					tagged = taggedWord(value)
 					prev := record.Words[len(record.Words)-1]
 					if prev.Static && IsCLISelector(prev.Value) {
@@ -84,7 +86,7 @@ func Analyze(source string) (Document, error) {
 					}
 				}
 				record.Words = append(record.Words, Word{
-					Start: from, End: to, Raw: raw, Value: value, Static: static, SeparatedFields: fields, Tagged: tagged, PathLayout: layout,
+					Start: from, End: to, Raw: raw, Value: value, Static: static, SeparatedFields: fields, Tagged: tagged, PathLayout: layout, PublicPathTail: tail,
 				})
 			}
 			doc.Calls = append(doc.Calls, record)

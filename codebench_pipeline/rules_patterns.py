@@ -346,6 +346,8 @@ class _CallView(ConfigArtifact):
         description="Zero-based positions after the program with equal literal arguments.")
     path_layouts: dict[int, str] = Field(default_factory=dict, exclude_if=lambda v: not v,
         description="Lexical forms of static arguments at zero-based positions after the program.")
+    public_path_tails: dict[int, str] = Field(default_factory=dict, exclude_if=lambda v: not v,
+        description="Public final components of absolute literal paths; zero-based argument positions.")
     tagged_words: dict[int, TaggedWord] = Field(default_factory=dict, exclude_if=lambda v: not v,
         description="Visible tagged operands keyed by argument offset from the end (last = 0).")
     following_word_fields: tuple[tuple[str, str, tuple[str, ...]], ...] = Field(default=(), exclude_if=lambda v: not v)
@@ -393,6 +395,7 @@ def _seed_view(row: CaptureRow, doc: NativeAnalysis | None, number: int) -> _See
                 same_argument_pairs=tuple((i, j) for j, right in enumerate(args) for i, left in enumerate(args[:j])
                                           if left.static and right.static and left.value == right.value)[:12],
                 path_layouts={i: w.path_layout for i, w in enumerate(args) if w.path_layout is not None},
+                public_path_tails={i: w.public_path_tail for i, w in enumerate(args) if w.public_path_tail is not None},
                 tagged_words={i: w.tagged for i, w in enumerate(reversed(call.words[1:])) if
                               i < 8 and w.tagged is not None and w.raw in bounded.masked_command},
                 following_word_fields=tuple(following_fields),
