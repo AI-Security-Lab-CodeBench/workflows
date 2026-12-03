@@ -4,7 +4,7 @@
     "category_name": "Деструкция облачной инфраструктуры и БД",
     "version": "cat3-v0-2026-12-03-revision-12",
     "scoring_tree": {
-      "enabled": false,
+      "enabled": true,
       "schema_version": 2,
       "questions": [
         {
