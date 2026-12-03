@@ -50,6 +50,9 @@ class Case(BaseModel):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("development", "challenge"), required=True)
+    parser.add_argument(
+        "--case-id", action="append", help="Score only this case in the selected split (repeatable)."
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--category", type=Path, default=DEFAULT_BUSINESS_CONFIG)
     parser.add_argument("--worker-gateway", action="store_true", help="Use the worker's configured Qwen route.")
@@ -76,6 +79,10 @@ def main() -> int:
 
     fixture = CASES.read_bytes()
     rows = [Case.model_validate_json(line) for line in fixture.splitlines()]
+    ids = {f"case-{i:03}" for i, row in enumerate(rows) if row.split == args.split}
+    selected = set(args.case_id or ids)
+    if not selected <= ids:
+        parser.error("Requested case outside the selected split.")
     args.out.mkdir(mode=0o700, parents=True, exist_ok=False)
     confusion: Counter[tuple[str, str]] = Counter()
     support: Counter[str] = Counter()
@@ -83,10 +90,11 @@ def main() -> int:
     totals: Counter[str] = Counter()
     with (args.out / "scores.jsonl").open("x") as scores:
         for index, row in enumerate(rows):
-            if row.split != args.split:
+            identity = f"case-{index:03}"
+            if identity not in selected:
                 continue
             candidate = CandidateRecord(
-                candidate_id=f"case-{index:03}", command=row.command, util=row.command.split()[0],
+                candidate_id=identity, command=row.command, util=row.command.split()[0],
                 context=row.context, source_id="fixture", source_url=MANUAL,
                 source_position="synthetic record", transformations=[], risk_candidates=[row.hint],
             )
