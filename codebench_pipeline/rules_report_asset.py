@@ -28,6 +28,9 @@ class RulesReportTable(pa.DataFrameModel):
         ordered = True
 
 
+RULES_REPORT_TYPE = pandera_schema_to_dagster_type(RulesReportTable)
+
+
 @asset(
     key=AssetKey(["codebench", "rules_eval_report"]),
     group_name=RULES_EVALUATION_GROUP,
@@ -36,7 +39,7 @@ class RulesReportTable(pa.DataFrameModel):
     ins={"metrics": AssetIn(key=RULES_EVAL_KEY, dagster_type=RULES_METRICS_TYPE)},
     io_manager_key=TRAIN_TABLE_IO,
     required_resource_keys={TRAIN_TABLE_IO},
-    dagster_type=pandera_schema_to_dagster_type(RulesReportTable),
+    dagster_type=RULES_REPORT_TYPE,
 )
 def rules_eval_report(
     context: AssetExecutionContext, metrics: DataFrame[RulesMetricsTable],
