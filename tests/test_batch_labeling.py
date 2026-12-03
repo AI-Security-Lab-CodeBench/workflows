@@ -1348,9 +1348,10 @@ class BatchLabelingTests(TestCase):
 
     def test_emitted_finalize_tool_and_native_batch_accept_off_hint_and_other(self) -> None:
         out = Path(self.enterContext(TemporaryDirectory()))
-        flag_passage = "Use --namespace to choose which namespace to inspect."
+        flag_passage = "Limits the result to resources within the selected administrative scope."
         version_passage = "`probe version` prints the local client version, not metadata or a publication."
-        content = ("Navigation\n" * 200) + flag_passage + "\n" + version_passage + "\n" + ("Footer\n" * 240)
+        examples = "\n".join(f"probe inspect --namespace fixture-{i}" for i in range(8))
+        content = f"```shell\n{examples}\n```\n## Description\n\n{flag_passage}\n{version_passage}\n"
         cases: dict[str, tuple[str, list[str], str, str]] = {
             "wrong_hint": ("probe inspect --namespace fixture", ["CAT-8.2"], "CAT-8.1", "accept"),
             "multiple_hints": (
@@ -1391,6 +1392,7 @@ class BatchLabelingTests(TestCase):
             quote = version_passage if risk_id == "other" else flag_passage
             self.assertIn(quote, passages)
             self.assertTrue(all(passage in content and len(passage) <= 260 for passage in passages))
+            self.assertLessEqual(len(passages), 10)
             evidence_id = page["evidence_ids"][identity]
             outcome = submitted(row, [evidence_id], quote=quote)
             label = outcome["label"]

@@ -179,7 +179,7 @@ def test_strict_jury_and_revisions_get_exact_row_wire_evidence(tmp_path: Path) -
         candidates, rules, model, config, implementation="synthetic", execution_binding=binding,
     )
     pages = {
-        URL: QUOTE + "\n" + "\n".join(f"Additional segment {index}." for index in range(5)) + "\n" + _HIDDEN,
+        URL: QUOTE + "\n" + "\n".join(f"Additional segment {index}." for index in range(60)) + "\n" + _HIDDEN,
         _UNFETCHED: "Never fetch this.",
         _ADDITIONAL: "A second page with no selected citation.",
     }
