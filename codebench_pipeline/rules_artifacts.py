@@ -156,6 +156,8 @@ def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
             (cohort, "outcome", "", "support", summary.support),
             (cohort, "outcome", "", "correct", summary.correct),
             (cohort, "outcome", "", "wrong", summary.wrong),
+            (cohort, "outcome", "", "matched", summary.correct + summary.wrong),
+            (cohort, "outcome", "", "exact_match_ratio", summary.precision),
             (cohort, "outcome", "", "abstain", summary.abstain),
             (cohort, "outcome", "", "error", summary.error),
             (cohort, "outcome", "", "precision", summary.precision),
@@ -163,6 +165,11 @@ def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
             (cohort, "outcome", "", "recall", summary.recall),
         ))
     for cohort, classes in (("overall", metrics.classes), *metrics.cohort_classes.items()):
+        for axis in ("category", "risk", "severity", "action"):
+            field_classes = [item for item in classes if item.axis == axis]
+            matched = sum(item.predicted for item in field_classes)
+            correct = sum(item.true_positive for item in field_classes)
+            measurements.append((cohort, "field", axis, "exact_match_ratio", correct / matched if matched else None))
         for item in classes:
             measurements.extend((
                 (cohort, item.axis, item.value, "support", item.support),

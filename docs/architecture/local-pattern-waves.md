@@ -86,7 +86,12 @@ a prediction of the selected class scores 1, and all other outcomes (including
 abstentions and input errors) score 0. For this two-level score the tie-adjusted
 ROC AUC equals `(recall + 1 − false positive rate) / 2`; it is undefined if
 either class is absent. Overall precision and recall still require an exact
-match on all four fields.
+match on all four fields. The default report metric, `exact_match_ratio`, uses
+matched rows only. Its complete-label numerator requires all four fields to
+agree; each field numerator credits agreement on that field alone. Coverage is
+the number of distinct rows with a rule prediction (correct or wrong) divided
+by all rows in the cohort, including abstentions and errors. A nonempty cohort
+with no predictions has zero coverage and an undefined exact match ratio.
 
 The optional `non_deny_controls` registration field is a list of inert
 synthetic Bash commands. During finalization the pinned parser checks these

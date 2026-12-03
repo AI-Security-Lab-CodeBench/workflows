@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from codebench_pipeline.rules_artifacts import aggregate_holdout
 from codebench_pipeline.rules_contracts import (
     EvaluatedRow,
     EvaluationInput,
@@ -79,6 +80,13 @@ def test_holdout_scores_modify_as_wrong_or_abstain_without_losing_axis_credit() 
         metrics.overall.error,
     ) == (3, 1, 1, 1, 0)
     assert metrics.trained == metrics.uncontaminated == metrics.overall
+    table = aggregate_holdout(metrics)
+    exact = table.loc[(table.cohort == "overall") & (table.metric == "exact_match_ratio")]
+    assert dict(zip(exact.label, exact.value, strict=True)) == {
+        "": 0.5, "category": 1.0, "risk": 1.0, "severity": 1.0, "action": 0.5,
+    }
+    assert table.loc[(table.cohort == "unseen") & (table.metric == "exact_match_ratio"), "value"].isna().all()
+    assert metrics.overall.coverage == 2 / 3
     assert {
         (item.axis, item.value): (item.support, item.predicted, item.true_positive, item.false_positive)
         for item in metrics.classes

@@ -9,10 +9,10 @@ const cohorts = ["overall", "uncontaminated", "trained", "unseen"];
 const axes = ["category", "risk", "severity", "action"];
 const outcomes = ["correct", "wrong", "abstain", "error"];
 const metrics = [
-  "recall", "precision", "hard_roc_auc", "coverage", "fpr", "support", "correct", "wrong",
+  "exact_match_ratio", "coverage", "matched", "recall", "precision", "hard_roc_auc", "fpr", "support", "correct", "wrong",
   "abstain", "error", "predicted", "negative_support", "true_positive", "false_positive",
 ];
-const ratios = new Set(["precision", "coverage", "recall", "fpr"]);
+const ratios = new Set(["exact_match_ratio", "precision", "coverage", "recall", "fpr"]);
 const names = new Map(Object.entries({
   overall: "Overall",
   uncontaminated: "Uncontaminated",
@@ -22,6 +22,9 @@ const names = new Map(Object.entries({
   risk: "Risk",
   severity: "Severity",
   action: "Action",
+  field: "Label field",
+  exact_match_ratio: "Exact match ratio",
+  matched: "Matched rows",
   fpr: "False positive rate",
   hard_roc_auc: "ROC AUC (hard decision)",
   support: "Support",
@@ -33,6 +36,8 @@ const names = new Map(Object.entries({
   unique_commands: "Distinct overlapping commands",
 }));
 const definitions = new Map(Object.entries({
+  exact_match_ratio: "Among rows with a rule prediction, the fraction correct on all four fields (complete labels) or on the selected field. No matches means undefined.",
+  matched: "Rows with a rule prediction, including incorrect predictions. Each row counts once.",
   recall: "Correct predictions divided by the number of expected examples.",
   precision: "Correct predictions divided by the number of predictions made.",
   coverage: "Examples that received a prediction divided by the number of expected examples.",
@@ -275,7 +280,7 @@ if (explorerRows.length) {
   const defined = new Set(explorerRows.filter((row) => row.value !== null).map((row) => row.metric));
   const defaults = ordered(metricOrder, ["recall", "precision", "coverage", "support"]);
   options(metric, metricOrder);
-  metric.value = defaults.find((value) => positive.has(value))
+  metric.value = metricOrder.includes("exact_match_ratio") ? "exact_match_ratio" : defaults.find((value) => positive.has(value))
     ?? metricOrder.find((value) => defined.has(value))
     ?? metricOrder[0];
   for (const select of [metric, cohort, category, breakdown]) select.addEventListener("change", render);
