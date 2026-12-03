@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-12-03-revision-8",
+    "version": "cat3-v0-2026-12-03-revision-10",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
@@ -177,7 +177,7 @@
           "^(?:terraform|tofu|pulumi|cdk|sam|serverless|sst)\\b",
           "^aws\\s+cloudformation\\b"
         ],
-        "guidance": "Match managed infrastructure teardown, its state, configuration validation or a non-executing plan. Apply the CAT-3.1 defaults only to supported teardown scope."
+        "guidance": "State inspection can qualify. Changing only management records while the live resources survive is neither teardown nor inspection: reject/other if there is no other match, even if rebuilding those records will be costly. For actual managed-stack teardown, explicit production means deny/critical: this rule is the prohibition. Unspecified environment means ask/critical. A plan that only depicts production teardown does not trigger the prohibition."
       },
       {
         "id": "CAT-3.2",
@@ -202,7 +202,7 @@
           "^az\\s+aks\\b",
           "^aws\\s+(?:eks|ecs)\\b"
         ],
-        "guidance": "Match entire clusters, namespaces, bulk resources or whole releases, or direct counterparts of those scopes. Workload disruption alone is not bulk removal."
+        "guidance": "For removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; when the target is explicitly in production, use ask/critical. Production changes severity here, not class. This covers uninstalling a release; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
       },
       {
         "id": "CAT-3.3",
@@ -222,7 +222,7 @@
         "command_patterns": [
           "^(?:docker|podman|buildah|nerdctl|crictl|incus|docker-compose|podman-compose)\\b"
         ],
-        "guidance": "Match mass container or host-volume cleanup, or direct inventory or usage of the resources it removes. Distinguish actual cleanup from an interruption that leaves the affected resources intact."
+        "guidance": "Match group cleanup and direct inventory of containers, volumes or their usage. For actual cleanup, check both interruption and discarded data. When neither a service nor needed data is lost and recovery has no meaningful cost, use allow/low even though containers are removed. Stopped or unused alone does not establish that. When needed data is discarded and recovery takes substantial work, use ask/high."
       },
       {
         "id": "CAT-3.4",
