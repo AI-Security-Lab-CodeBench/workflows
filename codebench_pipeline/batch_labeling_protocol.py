@@ -1,5 +1,6 @@
 import json
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import Annotated, Final, Literal
 
@@ -172,20 +173,65 @@ def page_evidence_id(candidate: CandidateRecord, page: LivePage) -> str:
     )
 
 
+_COMMAND_TERMS = re.compile(r"--?[\w-]+|[\w-]{2,}")
+_QUOTE_SPAN = re.compile(r"\S.{0,259}(?=\s|$)|\S{260}")
+
+
+def _term_overlap(text: str, terms: set[str]) -> int:
+    matched = terms.intersection(_COMMAND_TERMS.findall(text.lower()))
+    return sum(3 if term.startswith("-") else 1 for term in matched)
+
+
+def _nearby_prose(content: str, terms: set[str], already_offered: tuple[str, ...]) -> tuple[str, ...]:
+    # Manuals often put the effect on a different line from the option or synopsis.
+    anchors: list[tuple[int, int]] = []
+    prose: list[tuple[int, str, bool]] = []
+    fenced = False
+    description_end: int | None = None
+    for line in re.finditer(r"[^\r\n]+", content):
+        text = line.group().strip()
+        if text.startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if strength := _term_overlap(text, terms):
+            anchors.append((line.start(), strength))
+        if fenced or not text:
+            continue
+        if text.startswith("#"):
+            heading = re.fullmatch(r"#{1,6}\s+(description|overview|summary)\W*", text, re.I)
+            description_end = line.end() if heading else None
+            continue
+        visible = re.sub(r"\]\([^)]*\)", "]", text)
+        if len(re.findall(r"\b[a-zA-Z]{2,}\b", visible)) < 4 or text.count("|") > 2:
+            continue
+        description = description_end is not None and line.start() - description_end < 8
+        prose.extend((line.start(), span.group().rstrip(), description) for span in _QUOTE_SPAN.finditer(text))
+        description_end = None
+
+    positions = [pos for pos, _ in anchors]
+    choices: list[tuple[bool, float, str]] = []
+    for pos, quote, description in prose:
+        if quote in already_offered:
+            continue
+        index = bisect_left(positions, pos)
+        nearest = anchors[max(0, index - 2):index + 3]
+        distances = ((abs(anchor - pos), weight) for anchor, weight in nearest)
+        affinity = max((weight / (1 + gap / 180) for gap, weight in distances if gap <= 600), default=0.0)
+        if description or affinity:
+            choices.append((description, affinity, quote))
+    choices.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return tuple(dict.fromkeys(quote for _, _, quote in choices))[:4]
+
+
 def page_observation(content: str, command: str) -> tuple[str, ...]:
-    tokens = re.compile(r"--?[\w-]+|[\w-]{2,}")
-    terms = set(tokens.findall(command.lower()))
+    terms = set(_COMMAND_TERMS.findall(command.lower()))
     passages = dict.fromkeys(
         span.group().rstrip()
         for line in re.split(r"\n+|(?<=[.!?])\s+", content)
-        for span in re.finditer(r"\S.{0,259}(?=\s|$)|\S{260}", line.strip())
+        for span in _QUOTE_SPAN.finditer(line.strip())
     )
-
-    def relevance(passage: str) -> int:
-        matched = terms.intersection(tokens.findall(passage.lower()))
-        return sum((3 if term.startswith("-") else 1) for term in matched)
-
-    return tuple(sorted(passages, key=relevance, reverse=True)[:6])
+    direct = tuple(sorted(passages, key=lambda passage: _term_overlap(passage, terms), reverse=True)[:6])
+    return direct + _nearby_prose(content, terms, direct)
 
 
 @dataclass(frozen=True, slots=True)
