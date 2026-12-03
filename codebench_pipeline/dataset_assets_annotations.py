@@ -16,7 +16,6 @@ from pandera.typing import DataFrame
 from pydantic import JsonValue, TypeAdapter
 
 from codebench_pipeline.agent_trace import graph_log
-from codebench_pipeline.batch_labeling import screen_quality_packet
 from codebench_pipeline.command_screening import rerank_commands
 from codebench_pipeline.config_assets import mapped_input
 from codebench_pipeline.dataframe_io import DataFrameIOManager
@@ -29,7 +28,7 @@ from codebench_pipeline.dataframe_schemas import (
     model_records,
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
-from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
+from codebench_pipeline.dataset_records import LabelDecision
 from codebench_pipeline.finalization_table_asset import (
     FINALIZATION_TABLE_IO,
     LABELING_INPUT,
@@ -42,7 +41,6 @@ from codebench_pipeline.finalization_table_io import retain_failed_finalization
 from codebench_pipeline.grounding_tables import GuardedLabeling, verify_jury_support, verify_live_support
 from codebench_pipeline.labeling_checkpoint_io import LABELING_ATTEMPTS, labeling_generation_identity
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
-from codebench_pipeline.labeling_quality import QualityRating
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import (
@@ -78,31 +76,16 @@ def annotation_assets() -> list[AssetsDefinition]:
         },
     )
     def reranked_commands(
-        context: AssetExecutionContext, deduplicated_commands: LabelingInput, mapped_config: GuardedLabelingConfig,
-        dataset_io_manager: ResourceParam[DataFrameIOManager], labeling_runtime: ResourceParam[LabelingRuntime],
+        deduplicated_commands: LabelingInput, mapped_config: GuardedLabelingConfig,
     ) -> Output[DataFrame[RerankedCommandsTable]]:
         if deduplicated_commands.attempt is None:
-            raise IntegrityError("Screening input hooks did not prepare the attempt")
-        signature, root = deduplicated_commands.attempt
+            raise IntegrityError("Ranking input hooks did not prepare the attempt")
+        signature, _ = deduplicated_commands.attempt
         table = deduplicated_commands.cached_ranking
         if table is None:
-            settings = mapped_config.labeling_attempts
-            policy = settings.batch.priority_screen
-            screen = None
-            if policy is not None and policy.screening_enabled:
-                labeling = bind_labeling(mapped_config, labeling_runtime, dataset_io_manager)
-                scratch = Path(mkdtemp(prefix="dataset-screen-", dir=root))
-                deduplicated_commands.scratch = scratch
-
-                def rate_packet(packet: list[CandidateRecord]) -> list[QualityRating]:
-                    return screen_quality_packet(packet, mapped_config.rules, settings.model, labeling.batch,
-                                                 labeling.execution, settings.max_request_bytes, scratch)
-
-                screen = rate_packet
-            with graph_log(context.log.info, labeling_runtime.credential):
-                table = rerank_commands(FilteredCommandsTable.validate(deduplicated_commands.commands), mapped_config, screen)
+            table = rerank_commands(FilteredCommandsTable.validate(deduplicated_commands.commands), mapped_config)
         return Output(table, data_version=DataVersion(signature),
-                      metadata={"quality_screen": MetadataValue.json(table.attrs["quality_screen"])})
+                      metadata={"ranking": MetadataValue.json(table.attrs["ranking"])})
 
     @asset(
         key=LABELING_ATTEMPTS,

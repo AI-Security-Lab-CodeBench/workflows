@@ -1,19 +1,19 @@
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from itertools import chain, groupby
+from itertools import groupby
 from pathlib import Path
 from typing import Final, Literal
 
 from pydantic import JsonValue, TypeAdapter
 
-from codebench_pipeline.batch_labeling import BatchExecution, annotate_batches_bound
+from codebench_pipeline.batch_labeling import BatchExecution, annotate_batches_bound, screen_quality_packet
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.command_shortlist import RankedCommand
 from codebench_pipeline.dataset_finalization import normalized_command
 from codebench_pipeline.dataset_records import CandidateRecord, index_records, routing
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, failed_attempt, validate_attempts
-from codebench_pipeline.labeling_quality import SCREEN_CONTRACT, QualityRating
+from codebench_pipeline.labeling_quality import SCREEN_CONTRACT
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.repository_config import SourceWeight
@@ -70,7 +70,6 @@ class RankedLabeling:
     out: Path
     maximum_context_characters: int
     execution: BatchExecution = BatchExecution(None)
-    ratings: dict[str, QualityRating] | None = None
     ranks: list[RankedCommand] | None = None
 
     def _commit_packet_evidence(self, packet_path: Path) -> None:
@@ -167,8 +166,31 @@ class RankedLabeling:
 
         tiers: Iterable[Iterable[CandidateRecord]]
         outcomes = index_records(source_failures)
-        screened_out: set[str] = set()
-        pending_screen: set[str] = set()
+        screened = 0
+        lower_priority: set[str] = set()
+        backfilled = 0
+
+        def screened_tiers(packets: Iterator[list[CandidateRecord]]) -> Iterator[list[CandidateRecord]]:
+            nonlocal screened
+            later: list[CandidateRecord] = []
+            for packet in packets:
+                # Once quotas close, reconcile the untouched tail without another model call.
+                if all(len(ids) >= target for ids in credits.values()):
+                    yield packet
+                    continue
+                routable = [row for row in packet if routes[row.candidate_id]]
+                ratings = screen_quality_packet(
+                    routable, self.rules, self.model, self.config, self.execution,
+                    self.maximum_context_characters, self.out / "screen",
+                )
+                screened += len(ratings)
+                for row, rating in zip(routable, ratings, strict=True):
+                    if not rating.very_useful:
+                        later.append(row)
+                        lower_priority.add(row.candidate_id)
+                yield [row for row in packet if row.candidate_id not in lower_priority]
+            yield later
+
         if policy is None:
             tiers = (tier for _, tier in groupby(
                 sorted(candidates, key=lambda row: (-weights[row.candidate_id], row.candidate_id)),
@@ -176,39 +198,12 @@ class RankedLabeling:
             ))
         elif self.ranks is None or {r.identity for r in self.ranks} != {c.candidate_id for c in candidates}:
             raise IntegrityError("Materialize matching reranked_commands before labeling")
-        elif not policy.screening_enabled:
-            tiers = priority_packets(self.ranks, index_records(candidates), weights, credits, self.config.row_concurrency, target)
         else:
-            if self.ratings is None or not self.ratings.keys() <= indexed.keys():
-                raise IntegrityError("Materialize matching reranked_commands before labeling")
-            admitted: dict[str, CandidateRecord] = {}
-            later: dict[str, CandidateRecord] = {}
-            for candidate in candidates:
-                identity = candidate.candidate_id
-                rating = self.ratings.get(identity)
-                if rating is not None and rating.worth_grounding:
-                    admitted[identity] = candidate
-                    continue
-                if rating is not None and policy.mode == "prioritize":
-                    later[identity] = candidate
-                    continue
-                if rating is None:
-                    pending_screen.add(identity)
-                    code, reason = SCREEN_PENDING, "Not yet screened in the materialized wave."
-                else:
-                    screened_out.add(identity)
-                    code, reason = QUALITY_DEFERRED, rating.reason
-                outcomes[identity] = failed_attempt(
-                    candidate, code, reason, [], fingerprint({"scope": scope, "id": identity, "reason": reason}),
-                    QUOTA_RECEIPT,
-                )
-            ranks = self.ranks
-            tiers = chain(priority_packets(
-                [RankedCommand(r.identity, self.ratings[r.identity].family, r.score, r.shape)
-                 for r in ranks if r.identity in admitted],
-                admitted, weights, credits, self.config.row_concurrency, target,
-            ), priority_packets([r for r in ranks if r.identity in later], later, weights, credits,
-                                self.config.row_concurrency, target))
+            size = self.config.row_concurrency
+            if policy.screening_enabled:
+                size = min(size, policy.maximum_rows)
+            packets = priority_packets(self.ranks, index_records(candidates), weights, credits, size, target)
+            tiers = screened_tiers(packets) if policy.screening_enabled else packets
         scheduled = 0
         deferred_ids: set[str] = set()
         packet_count = 0
@@ -279,6 +274,7 @@ class RankedLabeling:
                     packet_count += 1
                     packet_path = Path("ranked-packets") / f"{packet_count:06}"
                     scheduled += len(packet)
+                    backfilled += sum(row.candidate_id in lower_priority for row in packet)
                     attempts = run_packet(packet, self.out / packet_path)
                     validate_attempts(packet, attempts, self.rules)
                     by_id = index_records(attempts)
@@ -288,7 +284,6 @@ class RankedLabeling:
             attempt.failure_code
             for attempt in outcomes.values()
             if attempt.status == "failure" and attempt.candidate_id not in deferred_ids
-            and attempt.candidate_id not in screened_out and attempt.candidate_id not in pending_screen
         )
         verified = sum(attempt.status == "success" for attempt in outcomes.values())
         blocked = failures.total()
@@ -306,9 +301,8 @@ class RankedLabeling:
                 "failure_counts": failure_counts,
                 "credited_candidates": list(credited.values()),
                 "remaining_to_target": remaining,
-                "shortage": None if (blocked or pending_screen) and remaining else remaining,
-                "state": "target_met" if not remaining else "scope_blocked" if blocked
-                         else "screen_pending" if pending_screen else "scope_exhausted",
+                "shortage": None if blocked and remaining else remaining,
+                "state": "target_met" if not remaining else "scope_blocked" if blocked else "scope_exhausted",
             }
             subrisks[risk] = summary
         receipt: dict[str, JsonValue] = {
@@ -318,11 +312,11 @@ class RankedLabeling:
             "unverified_route_count": sum(not allowed for allowed in routes.values()),
             "subrisks": subrisks,
         }
-        if self.ratings is not None:
+        if policy is not None and policy.screening_enabled:
             receipt.update(
-                screen_contract=SCREEN_CONTRACT, screened_candidates=len(self.ratings),
-                quality_counts=dict(Counter(rating.quality for rating in self.ratings.values())),
-                quality_deferred=len(screened_out), screen_pending=len(pending_screen),
+                screen_contract=SCREEN_CONTRACT, screened_candidates=screened,
+                very_useful=screened - len(lower_priority), lower_priority=len(lower_priority),
+                lower_priority_grounded=backfilled,
                 quota_deferred=len(deferred_ids), grounded_candidates=scheduled,
             )
         result = [outcomes[identity] for identity in indexed]

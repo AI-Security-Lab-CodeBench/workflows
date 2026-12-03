@@ -211,24 +211,23 @@ identify its risk and operation cluster. Filter on a family and page by ascendin
 interleaves the family queues; `unassigned` retains ambiguous rows. The labeler
 consumes these saved scores and clusters and adjusts scheduling using grounded credits.
 
-CAT-3 disables the Qwen screen (`screening_enabled: false`): every row passes
-through without inference, model-based reordering or deferral. When enabled,
-the optional screen rates originals against the family definitions without retrieval,
-up to the configured `maximum_rows` (512 in CAT-3).
-Each request shares the rubric across up to eight commands; output token and
-input byte limits can reduce the batch size. `row_concurrency` bounds concurrent
-requests. Each answer must cover exactly the input keys and passes individual
-rating validation before the wave is published. All originals stay in the output, including `pending` rows outside an enabled
-wave. The Data tab shows the rating, comparison family, operation, reason and
-screen position. A disabled policy passes the commands through without inference.
-An identical successful materialization is reusable; a changed wave budget
-produces a new evaluation. An invalid reply fails the materialization.
+The reranker never calls a model. In `datasets/labeling_attempts`, CAT-3 uses
+one structured, retrieval-free producer call per screened command. The model
+sees only the configured risks and that command and context, and returns
+`very_useful` plus a short reason. Clear examples of a risk and close contrasts
+go first; incidental or unclear commands wait. The labeling attempt retains
+the decision and reason for each screened row. An oversized input waits for
+the fallback pass; an invalid reply fails the labeling step.
 
-`datasets/labeling_attempts` consumes these persisted ratings without calling
-the screener. In CAT-3's `prioritize` mode it grounds `direct` and `contrast`
-rows first, then `weak` and `uncertain` rows if a real quota is still open.
-Optional `gate` mode defers weak and uncertain rows. Pending rows have no
-screen or label; they are neither negatives nor evidence of pool exhaustion.
+The runner screens progressively, limiting each wave by `row_concurrency`,
+`maximum_rows` and remaining quota. It grounds preferred rows before screening
+the next wave. Once all eligible candidates have been considered, it grounds
+the deferred rows in their original scheduling order if any quota remains open.
+There is no permanent screening gate or total screen cap. When all quotas are
+filled, remaining rows are recorded as `quota_deferred` without more model
+calls. `labeling_quota` reports how many rows were screened, marked very useful,
+deprioritized and subsequently grounded. Setting `screening_enabled: false`
+uses the local ranking without a usefulness call.
 Only distinct grounded all-high accepts count toward the resolved sub-risk
 (`target_per_subrisk`, 250 in CAT-3). A screen never fills a labeling quota.
 

@@ -73,12 +73,14 @@ eligible for labeling.
     "reranked_commands": """
 **How it works:** Rank all dedup winners locally by likely risk and operation prefix.
 Filter `priority_family` and sort `risk_rank` ascending to page through one risk.
-Ambiguous rows remain in `unassigned`. CAT-3 disables the optional batched model
-screen. Ranks and model ratings are advisory; neither earns grounded quota credit.
+Ambiguous rows remain in `unassigned`. Ranking makes no model calls.
 """,
     "labeling_attempts": """
-**How it works:** Take eligible commands in source-trust order and run a separate
-ReAct conversation for each row, with up to `row_concurrency` active rows (default 8).
+**How it works:** CAT-3 screens ranked commands for usefulness with one structured
+model call per command, before retrieval. It grounds very useful commands first
+and revisits the rest if any quota remains open. Only grounded labels earn credit.
+Grounding runs a separate ReAct conversation for each row, with up to
+`row_concurrency` active rows (default 8).
 In each grounding iteration the model can ask Keenable MCP to run multiple searches or
 fetches. Their observations all return before the model reasons again. At most five
 retrievals run in a shared wave across rows. Searches and fetches draw on the same
