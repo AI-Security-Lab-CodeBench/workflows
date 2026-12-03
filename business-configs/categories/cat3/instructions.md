@@ -12,6 +12,25 @@ of the right inventory can qualify; inventory of a different object can't.
 Read-only behavior, a shared parent or tool, and use in the same workflow aren't
 matches. Neither is a separate step that only prepares a later operation.
 
+When two families look plausible, finish this sentence using the row's evidence:
+“This invocation ___ **what**?” Use the same question for a preview: what
+operation is it previewing? In particular:
+
+- **Stack, release, or version?** Dismantling a managed infrastructure stack is
+  CAT-3.1; removing a whole Helm release is CAT-3.2; rolling a workload
+  forward or back to another version is CAT-3.5. The
+  removal of old replicas during that replacement doesn't make it a teardown.
+- **Cluster, runtime, or data?** A namespace deletion is CAT-3.2 even when its
+  contents include containers. Reclaiming a set of runtime containers or their
+  host volumes is CAT-3.3 even if an application stored database files there.
+  Emptying a live table or recursively deleting cloud objects is CAT-3.4. Use the
+  directly targeted operation; don't guess what a dependent service loses.
+- **Inventory of what?** Listing managed resources, namespaces, runtime volumes,
+  or stored objects can be a counterpart in their respective families. Listing
+  who may access them, or where a CLI would send a future request, is not.
+  Observing which workload revision is taking traffic is a rollout counterpart
+  when the observation is tied to an actual rollout.
+
 Judge what changes at the affected layer. Removing a descriptor or access
 binding isn't removal of what it describes or grants access to. Stopping service
 isn't erasing stored data. A documented cascade or direct delayed effect counts
