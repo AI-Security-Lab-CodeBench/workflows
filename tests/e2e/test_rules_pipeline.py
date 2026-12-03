@@ -49,6 +49,7 @@ from codebench_pipeline.rules_patterns import (
 from codebench_pipeline.rules_registration_config import (
     PatternBatching,
     RulesPolicy,
+    non_deny_controls_digest,
     SampleCount,
     read_snippet_library,
 )
@@ -778,6 +779,22 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                     run("learn_rules")
                 assert record(_FINALIZED).run_id == frozen_run
                 services.failures.clear()
+            # The new finalization policy reuses construction, but the prior
+            # freeze must not be evaluated under the new controls.
+            guarded = policy.model_copy(update={"non_deny_controls": ("echo -n harmless", "date")})
+            guarded_payload = guarded.model_dump_json().encode()
+            configure_rules(tmp_path, payload=guarded_payload, expected_sha256=sha256(guarded_payload).hexdigest(),
+                            runtime_version=None, guide_sha256=None)
+            with pytest.raises(IntegrityError, match="pinned learning lineage"):
+                run("evaluate_rules")
+            run("learn_rules")
+            screened = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
+            assert screened.pins.non_deny_controls_sha256 == non_deny_controls_digest(guarded.non_deny_controls)
+            assert screened.bundle_sha256 != finalized.bundle_sha256
+            assert one_operand.package.rule not in screened.bundle.rules
+            assert direct.package.rule in screened.bundle.rules and ask in screened.bundle.rules
+            assert not any(path == "/v1/chat/completions" for path, _ in services.calls)
+            frozen_run = record(_FINALIZED).run_id
             old_capture = config_io.materialized_scope(record(_PATTERNS, "CAT-6"), PatternCapture)
             first, *others = old_capture.requirements
             assert len(first.witnesses) == 2

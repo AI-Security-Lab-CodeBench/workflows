@@ -10,7 +10,7 @@ from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_contracts import Category
 from codebench_pipeline.rules_snippets import Snippet, SnippetInfo, SnippetLibrary
-from codebench_pipeline.storage import IntegrityError, open_directory, open_regular_file
+from codebench_pipeline.storage import IntegrityError, fingerprint, open_directory, open_regular_file
 from codebench_pipeline.typed_config import ConfigArtifact
 
 _DEFAULT_CONFIGURATION: Final = Path(__file__).resolve().parents[1] / "business-configs" / "bashguard"
@@ -70,12 +70,22 @@ class PatternBatching(ConfigArtifact):
 DEFAULT_PATTERN_BATCHING: Final = PatternBatching()
 
 
+type NonDenyControls = Annotated[tuple[Annotated[str, Field(min_length=1, max_length=4096)], ...], Field(max_length=256)]
+
+
+def non_deny_controls_digest(commands: tuple[str, ...]) -> Digest | None:
+    return fingerprint(list(commands)) if commands else None
+
+
 class RulesPolicy(ConfigArtifact):
     runtime: RulesRuntime
     prompt_guide: GuidePin
     snippet_library_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     categories: tuple[Category, ...] = Field(min_length=1)
     sample: SampleSelection = DEFAULT_SAMPLE
+    non_deny_controls: NonDenyControls = Field(default=(), exclude_if=lambda value: not value,
+        description="Synthetic commands on which a deny rule must not fire. Used only during finalization.")
+
     pattern_documentation: LiveGroundingConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     pattern_batching: PatternBatching = Field(default=DEFAULT_PATTERN_BATCHING,
                                                exclude_if=lambda value: value == DEFAULT_PATTERN_BATCHING)

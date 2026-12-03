@@ -1,4 +1,4 @@
-from typing import Final
+from typing import Final, Self
 
 from dagster import (
     AssetExecutionContext,
@@ -12,7 +12,7 @@ from dagster import (
     StaticPartitionsDefinition,
     asset,
 )
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
 from codebench_pipeline.config_assets import (
@@ -31,12 +31,14 @@ from codebench_pipeline.rules_patterns import PATTERN_GUIDE
 from codebench_pipeline.rules_registration_config import (
     DEFAULT_PATTERN_BATCHING,
     DEFAULT_SAMPLE,
+    NonDenyControls,
     PatternBatching,
     RegisteredRules,
     RulesPolicy,
     RulesRuntime,
     SampleSelection,
     SplitPin,
+    non_deny_controls_digest,
 )
 from codebench_pipeline.rules_snippets import SnippetLibrary
 from codebench_pipeline.storage import IntegrityError, fingerprint
@@ -59,6 +61,7 @@ class LearningPolicy(ConfigArtifact):
     runtime_version: str
     guide_sha256: Digest
     snippet_library_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    non_deny_controls_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     sample: SampleSelection = DEFAULT_SAMPLE
     command_similarity: CommandSimilarity = Field(
         default=DEFAULT_COMMAND_SIMILARITY, exclude_if=lambda value: value == DEFAULT_COMMAND_SIMILARITY
@@ -71,6 +74,7 @@ class LearningPolicy(ConfigArtifact):
             runtime_version=registration.runtime.version,
             guide_sha256=registration.prompt_guide.sha256,
             snippet_library_sha256=registration.snippet_library_sha256,
+            non_deny_controls_sha256=non_deny_controls_digest(registration.non_deny_controls),
             sample=registration.sample,
             command_similarity=registration.pattern_batching.command_similarity,
         )
@@ -85,6 +89,7 @@ class LearningPins(LearningPolicy):
             and self.guide_sha256 == policy.guide_sha256 and self.sample == policy.sample
             and self.command_similarity == policy.command_similarity
             and self.snippet_library_sha256 == policy.snippet_library_sha256
+            and self.non_deny_controls_sha256 == policy.non_deny_controls_sha256
         )
 
 
@@ -144,8 +149,15 @@ class RulesDedupSettings(RulesFinalizeSettings):
 
 
 class RulesFullFinalizeSettings(RulesFinalizeSettings):
+    non_deny_controls: NonDenyControls = Field(default=(), exclude_if=lambda value: not value)
     inference_digest: Digest
     pattern_inference_digest: Digest | None = None
+
+    @model_validator(mode="after")
+    def require_control_pin(self) -> Self:
+        if non_deny_controls_digest(self.non_deny_controls) != self.policy.non_deny_controls_sha256:
+            raise IntegrityError("Finalization controls disagree with their registered digest")
+        return self
 
 
 class RulesEvalSettings(ConfigArtifact):
@@ -297,6 +309,7 @@ def rules_mappings() -> list[AssetsDefinition]:
             policy=LearningPolicy.project(rules), train_sources=_split_sources(global_config.train, "train"),
             runtime=rules.runtime,
             inference_digest=_agent(global_config, approved).inference_digest,
+            non_deny_controls=rules.non_deny_controls,
             pattern_inference_digest=_pattern_agent(global_config, approved).inference_digest,
         ))
 
