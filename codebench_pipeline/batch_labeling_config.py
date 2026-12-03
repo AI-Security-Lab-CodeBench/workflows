@@ -8,7 +8,7 @@ from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.inference_capacity import CapacityConfig
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.storage import IntegrityError
-from codebench_pipeline.typed_config import TypedConfig
+from codebench_pipeline.typed_config import ConfigArtifact, TypedConfig
 
 BackendRevision = Annotated[str, Field(min_length=1)]
 InferenceMode = Literal["guarded", "plain"]
@@ -23,7 +23,14 @@ class JuryConfig(TypedConfig):
     max_reconciliation_rounds: ReconciliationRounds = 2
 
 
+class ClusterSample(ConfigArtifact):
+    limit: int = Field(ge=1)
+    per_cluster: int | None = Field(default=None, ge=1)
+    seed: int = 0
+
+
 class PriorityScreen(OperationRanking):
+    cluster_sample: ClusterSample | None = Field(default=None, exclude_if=lambda value: value is None)
     screening_enabled: bool = Field(default=True, exclude_if=lambda enabled: enabled)
     target_per_subrisk: int = Field(default=250, ge=1)
     maximum_rows: int = Field(default=128, ge=1)

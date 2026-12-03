@@ -145,6 +145,11 @@ class GuardedLabeling:
         generation: LabelingGeneration | None = None,
     ) -> DataFrame[LabelingAttemptsTable]:
         eligible = commands.loc[commands["filter_decision"] == "eligible"]
+        policy = self.batch.priority_screen
+        if policy is not None and policy.cluster_sample is not None:
+            if "sample_position" not in eligible:
+                raise IntegrityError("Materialize the configured cluster sample before labeling")
+            eligible = eligible.loc[eligible["sample_position"] > 0]
         candidates = model_records(eligible, CandidateRecord)
         if candidates and "source_weight" not in eligible:
             raise IntegrityError("Labeling requires source trust for eligible candidates")
