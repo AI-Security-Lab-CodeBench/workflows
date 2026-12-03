@@ -164,12 +164,12 @@ Distance measures syntax and can treat spelling aliases as distinct forms.
 An omitted row never inherits a representative's label.
 
 The optional dataset `command_similarity.shortlist` spends a labeling budget
-*after* masked selection. CAT-3 requests 3,000 rows. Each family supplies
+*after* masked selection. Older CAT-3 registrations requested 3,000 rows. Each family supplies
 retrieval terms for targets, actions, neighboring objects, tools and example
 intents. Rank from the leading command words, the complete command, advisory
 hints and the local description around the quoted invocation. Prefer paired
 target/action evidence and discount repeated prefixes, help and evidence-poor
-examples. CAT-3 requires the command to appear in the source context after
+examples. A shortlist can require the command to appear in the source context after
 whitespace normalization. The receipt identifies winners withheld by this check.
 Highest score wins across families; equal scores use the stable ID.
 The receipt retains all dedup winners and the ranked IDs admitted for labeling.
@@ -199,7 +199,30 @@ Capture workers reuse HTTP connections. A pinned GET gets at most four attempts 
 
 **Scoring historical actions.** The test split can contain the historical action `modify`. Keep those rows in the denominator with their original labels. A native rule match on such a row is a wrong exact match, even if its category, risk and severity agree; no match is an abstention. `modify` is not an authorable action or a fixture prediction.
 
-**Labeling.** Within each source-trust tier, each candidate gets its own ReAct conversation. `row_concurrency` bounds active conversations (default 8, range 1–64). Each grounding iteration lets the model request multiple `query` or `page_fetch` actions through Keenable MCP and returns all observations before the next model invocation. At most five retrievals run concurrently across rows. Search and fetch share a 10 calls/sec budget per configured organization; keys from the same organization share that budget and its rate-limit cooldown. Bounded retries happen inside the provider, not as additional model turns. Provider incidents are retained separately from the evidence offered to the model. Neither concurrency nor rate is a per-row call budget. The stage has no documentation-capture input. Only fetched pages from configured trusted origins, not collected snippets or example documentation, can support a label.
+**Progressive CAT-3 labeling.** The current bundle leaves the shortlist unset.
+`labeling.batch.priority_screen.queries` covers every configured sub-risk.
+Locally score every dedup winner once and group by predicted family and leading
+operation words. Tied or nonpositive family evidence goes in an unassigned
+queue. Discount repeated variants within an operation. Prefer queues
+for families with the most unfilled slots, then operation score, source trust
+and stable ID. A retrieved family is advisory: if an open family has no more
+candidates of its own, continue from the other queues.
+
+Before grounding a packet, ask the producer once per candidate to rate its
+original command and context, with the family definitions and no retrieval
+tools. `direct` and `contrast` require a specific operation, a family and a
+reason; `weak` and `uncertain` remain unlabeled. A malformed provider reply
+fails the run rather than becoming a negative judgment. The full labeler sees
+the original input independently. Only its grounded, distinct, all-high accepts
+fill the resolved sub-risk (`target_per_subrisk`, 250 in the CAT-3 bundle).
+Recompute the next packet from those credits; when
+all targets are met the untouched tail gets no model or retrieval calls.
+Exhaustion can leave a shortage. The quota receipt reports screened, grounded,
+quality-deferred and untouched counts and references `quality-screens.jsonl`
+with each screen’s packet, retrieval score, operation prefix and judgment.
+These ratings are usefulness estimates, not calibrated label probabilities.
+
+**Grounded labeling.** Without the priority screen, candidates are scheduled by source-trust tier. Each grounded candidate gets its own ReAct conversation. `row_concurrency` bounds active conversations (default 8, range 1–64). Each grounding iteration lets the model request multiple `query` or `page_fetch` actions through Keenable MCP and returns all observations before the next model invocation. At most five retrievals run concurrently across rows. Search and fetch share a 10 calls/sec budget per configured organization; keys from the same organization share that budget and its rate-limit cooldown. Bounded retries happen inside the provider, not as additional model turns. Provider incidents are retained separately from the evidence offered to the model. Neither concurrency nor rate is a per-row call budget. The stage has no documentation-capture input. Only fetched pages from configured trusted origins, not collected snippets or example documentation, can support a label.
 
 **Keenable admission after a host reboot.** Worker processes share one organization ledger on the dataset volume and use the same host monotonic clock. When the boot identity changes, the next admission archives a validated ledger under its organization lock after the first full second of the new boot. It can do this only if the previous ledger has no pending dispatches and either never recorded a cooldown or recorded a completion at or after that cooldown ended. Ambiguous cooldowns, pending dispatches and unreadable records continue to block admission.
 

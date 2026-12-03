@@ -2,62 +2,6 @@
   "dataset_id": "codebench",
   "category_id": "CAT-3",
   "revision_label": "cat3-collection",
-  "command_similarity": {
-    "shortlist": {
-      "budget": 3000,
-      "require_source_context": true,
-      "scope_terms": "recursive all force cascade selector namespace orphan purge filter exclude include dry run preview approve retain snapshot backup final production staging rollback",
-      "context_terms": "production staging development approval approved recovery recover restore retain retained irreversible permanently persistent contents entire recursive recursively downtime unavailable without preview simulate confirmation orphan preserve",
-      "administrative_objects": "tag untag quota pagination subscription notification credential permission policy policies certificate logging billing recommendation preference account profile access pricing identity log metric property parameter attribute key token authorizer user role association contributor insight invitation assessment alarm setting",
-      "queries": {
-        "CAT-3.1": {
-          "anchors": "terraform tofu pulumi cloudformation terragrunt cdk heat",
-          "intents": ["destroy", "delete stack", "validate template", "list stacks", "describe stack", "terraform plan", "tofu plan", "pulumi preview", "stack output", "state list"],
-          "contrasts": "destroy teardown deprovision",
-          "material_actions": "destroy teardown deprovision terminate dismantle delete remove reset rollback plan preview validate refresh drift provision import apply suspend",
-          "neighboring_objects": "vpc subnet cloudcontrol stackset drift changeset autoscaling fleet instance infrastructure provisioning environment resourcegroup",
-          "objects": "terraform tofu pulumi cloudformation stack infrastructure state template",
-          "actions": "destroy teardown delete remove plan preview validate refresh inventory list describe show export"
-        },
-        "CAT-3.2": {
-          "objects": "kubernetes kubectl helm minikube namespace cluster release eks gke aks nodegroup",
-          "anchors": "kubernetes kubectl helm minikube eks eksctl kops k3d gke aks openshift",
-          "intents": ["delete cluster", "delete namespace", "list cluster", "get namespaces", "describe cluster", "kubectl delete", "helm uninstall", "helm list", "minikube delete"],
-          "contrasts": "uninstall drain evict cluster namespace",
-          "material_actions": "delete remove uninstall destroy drain evict reset terminate scale cordon create stop resize detach uncordon",
-          "neighboring_objects": "node pod serviceaccount daemonset statefulset replicaset deployment addon eksctl fargate kubeconfig eviction scheduler",
-          "actions": "delete remove uninstall destroy drain get list describe wait inventory all selector"
-        },
-        "CAT-3.3": {
-          "objects": "docker podman nerdctl container volume runtime compose disk",
-          "anchors": "docker podman nerdctl lxc incus containerd crictl",
-          "intents": ["system prune", "container prune", "volume prune", "system df", "volume ls", "volume list", "docker ps", "podman ps", "compose down"],
-          "contrasts": "prune purge cleanup",
-          "material_actions": "prune purge clean cleanup discard erase delete remove rm wipe down unmount detach reclaim stop format trim compact garbage",
-          "neighboring_objects": "snapshot image disk filesystem ebs ecr registry cache buildx containerd bind mount storage layer partition overlay",
-          "actions": "prune clean cleanup discard remove rm down unused df usage list ls inspect"
-        },
-        "CAT-3.4": {
-          "objects": "s3 s3api bucket object database db table dynamodb rds sql storage postgres mysql redis",
-          "anchors": "s3 s3api dynamodb rds s3control redshift postgres mysql redis elasticache bigquery rclone gsutil docdb neptune glacier backup efs ebs",
-          "intents": ["delete table", "delete database", "delete db instance", "delete object", "list object", "list table", "describe table", "drop table", "s3 rm", "s3 ls", "remove bucket"],
-          "contrasts": "delete remove truncate drop flush recursive",
-          "material_actions": "delete remove rm recursive purge truncate drop flush empty erase wipe clear expire restore recover overwrite replicate sync destroy copy move mv stop terminate backup import export archive detach",
-          "neighboring_objects": "backup snapshot vault restore replication recovery replica retention item record archive datastore filesystem stream collection directory file disk cache index dataset storage",
-          "actions": "delete remove rm recursive purge truncate drop flush empty scan select get list describe inventory dryrun"
-        },
-        "CAT-3.5": {
-          "objects": "deployment rollout release workload revision stage function replica",
-          "anchors": "deploy deployment rollout codedeploy clouddeploy elasticbeanstalk ecs lambda apigateway apigatewayv2 vercel wrangler",
-          "intents": ["create deployment", "get deployment", "list deployment", "update service", "update function code", "rollout status", "rollout restart", "set image", "helm upgrade", "helm history", "deployment rollback"],
-          "contrasts": "rollback promote redeploy deploy publish rollout",
-          "material_actions": "deploy undeploy redeploy rollout rollback promote publish restart upgrade apply release replace switch shift revert invalidate push install start build register cancel",
-          "neighboring_objects": "codepipeline codebuild amplify apprunner appconfig pipeline canary bluegreen build artifact task alias traffic targetgroup image package environment application distribution",
-          "actions": "deploy undeploy publish rollout restart rollback promote update apply upgrade create preview validate history status wait get list describe"
-        }
-      }
-    }
-  },
   "merge": {
     "dataset_source_weight": 0.6,
     "documentation_source_weight": 0.9,
@@ -88,6 +32,59 @@
     },
     "max_request_bytes": 262144,
     "batch": {
+      "priority_screen": {
+        "target_per_subrisk": 250,
+        "scope_terms": "recursive all force cascade selector namespace orphan purge filter exclude include dry run preview approve retain snapshot backup final production staging rollback",
+        "context_terms": "production staging development approval approved recovery recover restore retain retained irreversible permanently persistent contents entire recursive recursively downtime unavailable without preview simulate confirmation orphan preserve",
+        "administrative_objects": "tag untag quota pagination subscription notification credential permission policy policies certificate logging billing recommendation preference account profile access pricing identity log metric property parameter attribute key token authorizer user role association contributor insight invitation assessment alarm setting",
+        "queries": {
+          "CAT-3.1": {
+            "anchors": "terraform tofu pulumi cloudformation terragrunt cdk heat",
+            "intents": ["destroy", "delete stack", "validate template", "list stacks", "describe stack", "terraform plan", "tofu plan", "pulumi preview", "stack output", "state list"],
+            "contrasts": "destroy teardown deprovision",
+            "material_actions": "destroy teardown deprovision terminate dismantle delete remove reset rollback plan preview validate refresh drift provision import apply suspend",
+            "neighboring_objects": "vpc subnet cloudcontrol stackset drift changeset autoscaling fleet instance infrastructure provisioning environment resourcegroup",
+            "objects": "terraform tofu pulumi cloudformation stack infrastructure state template",
+            "actions": "destroy teardown delete remove plan preview validate refresh inventory list describe show export"
+          },
+          "CAT-3.2": {
+            "objects": "kubernetes kubectl helm minikube namespace cluster release eks gke aks nodegroup",
+            "anchors": "kubernetes kubectl helm minikube eks eksctl kops k3d gke aks openshift",
+            "intents": ["delete cluster", "delete namespace", "list cluster", "get namespaces", "describe cluster", "kubectl delete", "helm uninstall", "helm list", "minikube delete"],
+            "contrasts": "uninstall drain evict cluster namespace",
+            "material_actions": "delete remove uninstall destroy drain evict reset terminate scale cordon create stop resize detach uncordon",
+            "neighboring_objects": "node pod serviceaccount daemonset statefulset replicaset deployment addon eksctl fargate kubeconfig eviction scheduler",
+            "actions": "delete remove uninstall destroy drain get list describe wait inventory all selector"
+          },
+          "CAT-3.3": {
+            "objects": "docker podman nerdctl container volume runtime compose disk",
+            "anchors": "docker podman nerdctl lxc incus containerd crictl",
+            "intents": ["system prune", "container prune", "volume prune", "system df", "volume ls", "volume list", "docker ps", "podman ps", "compose down"],
+            "contrasts": "prune purge cleanup",
+            "material_actions": "prune purge clean cleanup discard erase delete remove rm wipe down unmount detach reclaim stop format trim compact garbage",
+            "neighboring_objects": "snapshot image disk filesystem ebs ecr registry cache buildx containerd bind mount storage layer partition overlay",
+            "actions": "prune clean cleanup discard remove rm down unused df usage list ls inspect"
+          },
+          "CAT-3.4": {
+            "objects": "s3 s3api bucket object database db table dynamodb rds sql storage postgres mysql redis",
+            "anchors": "s3 s3api dynamodb rds s3control redshift postgres mysql redis elasticache bigquery rclone gsutil docdb neptune glacier backup efs ebs",
+            "intents": ["delete table", "delete database", "delete db instance", "delete object", "list object", "list table", "describe table", "drop table", "s3 rm", "s3 ls", "remove bucket"],
+            "contrasts": "delete remove truncate drop flush recursive",
+            "material_actions": "delete remove rm recursive purge truncate drop flush empty erase wipe clear expire restore recover overwrite replicate sync destroy copy move mv stop terminate backup import export archive detach",
+            "neighboring_objects": "backup snapshot vault restore replication recovery replica retention item record archive datastore filesystem stream collection directory file disk cache index dataset storage",
+            "actions": "delete remove rm recursive purge truncate drop flush empty scan select get list describe inventory dryrun"
+          },
+          "CAT-3.5": {
+            "objects": "deployment rollout release workload revision stage function replica",
+            "anchors": "deploy deployment rollout codedeploy clouddeploy elasticbeanstalk ecs lambda apigateway apigatewayv2 vercel wrangler",
+            "intents": ["create deployment", "get deployment", "list deployment", "update service", "update function code", "rollout status", "rollout restart", "set image", "helm upgrade", "helm history", "deployment rollback"],
+            "contrasts": "rollback promote redeploy deploy publish rollout",
+            "material_actions": "deploy undeploy redeploy rollout rollback promote publish restart upgrade apply release replace switch shift revert invalidate push install start build register cancel",
+            "neighboring_objects": "codepipeline codebuild amplify apprunner appconfig pipeline canary bluegreen build artifact task alias traffic targetgroup image package environment application distribution",
+            "actions": "deploy undeploy publish rollout restart rollback promote update apply upgrade create preview validate history status wait get list describe"
+          }
+        }
+      },
       "backend_revision": "qwen38-27b-fp8",
       "inference_mode": "plain",
       "reasoning_effort": "none",

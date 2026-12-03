@@ -5,7 +5,7 @@ import pandas as pd
 from pandera.typing import DataFrame
 from pydantic import JsonValue, TypeAdapter
 
-from codebench_pipeline.batch_labeling_ranked import QUOTA_DEFERRED, QUOTA_RECEIPT
+from codebench_pipeline.batch_labeling_ranked import QUALITY_DEFERRED, QUOTA_DEFERRED, QUOTA_RECEIPT
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, model_records
 from codebench_pipeline.dataset_command_selection import selection_reconciles
 from codebench_pipeline.dataset_finalization import normalized_command
@@ -190,14 +190,19 @@ def reconciled_counts(
             & (failures["attempt_evidence_reference"] == QUOTA_RECEIPT)
         ).sum()
     )
+    screened_out = int((
+        (failures["failure_code"] == QUALITY_DEFERRED)
+        & (failures["attempt_evidence_reference"] == QUOTA_RECEIPT)
+    ).sum())
     return {
         "candidates": len(merged),
         "eligible_to_label": len(attempts),
         "removed_before_labeling": len(filter_ids) - len(selected_ids),
         "filter_decisions": {str(k): int(v) for k, v in filtered["filter_decision"].value_counts().items()},
         "supported": len(proposed),
-        "unsupported": len(failures) - deferred,
+        "unsupported": len(failures) - deferred - screened_out,
         "quota_deferred": deferred,
+        **({"quality_deferred": screened_out} if screened_out else {}),
         "exact_duplicates": len(duplicates),
         "category_excluded": len(category_exclusions),
         "category_eligible": len(eligible),

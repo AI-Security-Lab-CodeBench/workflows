@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator
 from pydantic_core import PydanticCustomError
 
+from codebench_pipeline.command_shortlist import OperationRanking
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.inference_capacity import CapacityConfig
 from codebench_pipeline.model_config import ModelConfig
@@ -22,7 +23,12 @@ class JuryConfig(TypedConfig):
     max_reconciliation_rounds: ReconciliationRounds = 2
 
 
+class PriorityScreen(OperationRanking):
+    target_per_subrisk: int = Field(default=250, ge=1)
+
+
 class BatchPromptConfig(TypedConfig):
+    priority_screen: PriorityScreen | None = Field(default=None, exclude_if=lambda value: value is None)
     instructions: str = Field(default="", max_length=16000)
     reasoning_effort: ReasoningEffort | None = None
     row_concurrency: RowConcurrency = 8
@@ -67,6 +73,7 @@ class DeclaredBatchLabelingConfig(BatchPromptConfig):
 
     def registered(self) -> BatchLabelingConfig:
         return BatchLabelingConfig(
+            priority_screen=self.priority_screen,
             instructions=self.instructions,
             reasoning_effort=self.reasoning_effort,
             row_concurrency=self.row_concurrency,

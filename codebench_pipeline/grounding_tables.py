@@ -13,7 +13,12 @@ from codebench_pipeline.batch_labeling import (
 )
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.batch_labeling_protocol import LiveSupport
-from codebench_pipeline.batch_labeling_ranked import QUOTA_DEFERRED, QUOTA_RECEIPT, RankedLabeling
+from codebench_pipeline.batch_labeling_ranked import (
+    QUALITY_DEFERRED,
+    QUOTA_DEFERRED,
+    QUOTA_RECEIPT,
+    RankedLabeling,
+)
 from codebench_pipeline.dataframe_schemas import (
     FilteredCommandsTable,
     LabelingAttemptsTable,
@@ -193,6 +198,10 @@ class GuardedLabeling:
             attempt.failure_code == QUOTA_DEFERRED and attempt.attempt_evidence_reference == QUOTA_RECEIPT
             for attempt in outcomes
         )
+        screened_out = sum(
+            attempt.failure_code == QUALITY_DEFERRED and attempt.attempt_evidence_reference == QUOTA_RECEIPT
+            for attempt in outcomes
+        )
         frame.attrs = {
             **commands.attrs,
             "labeling_quota": quota,
@@ -204,8 +213,9 @@ class GuardedLabeling:
             "labeling_coverage": {
                 "eligible": len(candidates),
                 "success": sum(attempt.status == "success" for attempt in outcomes),
-                "failure": sum(attempt.status == "failure" for attempt in outcomes) - deferred,
+                "failure": sum(attempt.status == "failure" for attempt in outcomes) - deferred - screened_out,
                 "deferred": deferred,
+                **({"quality_deferred": screened_out} if self.batch.priority_screen is not None else {}),
             },
         }
         if self.batch.jury is not None:
