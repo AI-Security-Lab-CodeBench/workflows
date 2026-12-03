@@ -1,7 +1,6 @@
 """Replay a frozen benchmark on both complete split assets, without publishing an enforcement policy."""
 
 from dagster import AssetExecutionContext, AssetIn, AssetKey, Config, MetadataValue, Output, asset
-from dagster_pandera import pandera_schema_to_dagster_type
 from pandera.typing import DataFrame
 from pydantic import Field
 
@@ -20,7 +19,7 @@ from codebench_pipeline.rules_contracts import Bundle
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import evaluate_corpus
 from codebench_pipeline.rules_metrics import TrainFingerprint, score_holdout
-from codebench_pipeline.rules_report_asset import RulesReportTable, publish_report
+from codebench_pipeline.rules_report_asset import RULES_REPORT_TYPE, RulesReportTable, publish_report
 from codebench_pipeline.rules_report_examples import ReportEvidence, report_evidence
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
@@ -169,7 +168,7 @@ def rules_checkpoint_eval(
     required_resource_keys={TRAIN_TABLE_IO},
     io_manager_key=TRAIN_TABLE_IO,
     ins={"metrics": AssetIn(key=_METRICS, dagster_type=RULES_METRICS_TYPE)},
-    dagster_type=pandera_schema_to_dagster_type(RulesReportTable),
+    dagster_type=RULES_REPORT_TYPE,
 )
 def rules_checkpoint_report(
     context: AssetExecutionContext,
