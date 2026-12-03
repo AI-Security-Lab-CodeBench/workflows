@@ -8,11 +8,12 @@ from codebench_pipeline.rules_capture_facts import (
     NativeCall,
     NativeWord,
 )
-from codebench_pipeline.rules_contracts import EvaluationError, Labels
+from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
 from codebench_pipeline.rules_patterns import (
     GrepTrainInput,
     RequirementSpec,
+    SeedProposals,
     _displayable,
     _PatternBatch,
     _Search,
@@ -50,7 +51,7 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     search = _Search(train, "CAT-3", analyses)
     browse = {"relation": {"invocation": {"program": "reader"}}}
     page = search.grep(json.dumps({"query": browse})).evidence
-    assert page and page["total"] == 5
+    assert page and page["total"] == 4
     with pytest.raises(EvaluationError, match="unbounded_program"):
         search.evaluate(json.dumps({"query": browse, "decision": ask.model_dump()}))
     seed = _SeedWitness(**search.witness(rows[0]).model_dump(), number=1)
@@ -64,8 +65,15 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     assert wrong_length["status"] == "witness_not_matched"
     assert wrong_length["word_counts_of_calls_starting_with_your_prefix"] == [3]
     assert contradictory["status"] == "conflicting_labels" and contradictory["scanned"] == len(rows)
-    assert contradictory["counterexamples"][0]["id"] == rows[2].id
+    assert rows[2].id not in json.dumps(result) and contradictory["counterexample_count"] == 1
     assert not anchored.can_submit()
+    unresolved = analyses.copy()
+    unresolved[rows[-1].id] = AnalysisRow(id=rows[-1].id, error=Diagnostic(code="invalid_command", message="fixture"))
+    _, receipt, _ = _Search(train, "CAT-3", unresolved).evaluate(json.dumps({
+        "query": {"prefix": ["reader", "-qv"]}, "decision": ask.model_dump(),
+    }))
+    assert len(receipt.positive_ids) == 2 and not receipt.counterexample_ids
+    assert receipt.rows_scanned == len(rows) and receipt.status == "unresolved_evidence"
     assert anchored.can_probe()
     repeat = anchored.probe_seeds(json.dumps({"hypotheses": [
         {"seed": 1, "action": "ask", "query": {"prefix": ["reader", "-n"], "exact": True}},
@@ -76,6 +84,11 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     rejected = {"query": {"prefix": ["reader", "-n"]}, "decision": ask.model_dump()}
     conflict = session.verify(json.dumps(rejected)).evidence
     assert conflict and conflict["status"] == "conflicting_labels"
+    assert rows[2].id not in json.dumps(conflict)
+    examples = search.counterexamples(json.dumps(rejected)).evidence
+    assert examples and examples["rows"][0]["id"] == rows[2].id
+    with pytest.raises(EvaluationError, match="unknown_train_row"):
+        search.lookup(json.dumps({"row_ids": [rows[2].id]}))
     with pytest.raises(EvaluationError, match="repeat_query"):
         session.verify(json.dumps(rejected, sort_keys=True))
     assert _displayable("reader -qv") and not _displayable("reader api_key=" + "X" * 24)
@@ -85,8 +98,7 @@ def test_agent_queries_earn_verified_submission_references() -> None:
         assert not session.can_submit()
         feedback = session.verify(json.dumps(proposal))
         assert feedback.evidence and feedback.evidence["counterexample_count"] == 0
-        (near_miss,) = [w for w in feedback.evidence["witnesses"] if w["kind"] == "near_miss"]
-        assert near_miss["gold"]["action"] == "allow" and near_miss["id"] not in {rows[i].id for i in expected}
+        assert all(w["gold"]["action"] != "allow" for w in feedback.evidence["witnesses"])
         submission = {"requirement_id": feedback.evidence["requirement_id"], "unchecked_assumption": ""}
         with pytest.raises(EvaluationError, match="verb phrase"):
             session.submit(json.dumps({**submission, "verb_phrase": "Deny a request for the display mode"}))
@@ -128,9 +140,18 @@ def test_agent_queries_earn_verified_submission_references() -> None:
 
 
 def test_new_agent_tools_cannot_name_a_legacy_form() -> None:
-    for spec in (RequirementSpec, GrepTrainInput):
+    for spec in (RequirementSpec, SeedProposals, GrepTrainInput):
         schema = json.dumps(spec.model_json_schema())
-        assert '"form"' not in schema and "http_body_to_shell" not in schema
+        assert '"allow"' not in schema and '"form"' not in schema and "http_body_to_shell" not in schema
     for query in ({"form": "local_rsync_dry_run"}, {"pipeline": "http_body_to_shell"}):
         with pytest.raises(ValueError):
             GrepTrainInput.model_validate_json(json.dumps({"query": query}))
+
+
+def test_model_cannot_submit_allow() -> None:
+    labels = {"category": "CAT-3", "risk": "CAT-3.1", "severity": "low", "action": "allow"}
+    query = {"prefix": ["reader", "-n"]}
+    with pytest.raises(ValueError):
+        RequirementSpec.model_validate({"decision": labels, "query": query})
+    with pytest.raises(ValueError):
+        SeedProposals.model_validate({"hypotheses": [{"seed": 1, "action": "allow", "query": query}]})

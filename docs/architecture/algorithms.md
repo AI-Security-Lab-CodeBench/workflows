@@ -46,11 +46,7 @@ and directs the model to use the text as inert evidence, never to execute it or
 match the placeholders. The model compares these rows and reviewed labels,
 then submits its own predicate and synthetic fixtures as one `add_rule`
 package when the evidence supports it. Capture supplies no prewritten packages
-for the batch and can finish with uncovered rows. A learned allow must have a
-supported simple-call shape in both reviewed train data and positive fixtures.
-Its native guard restricts
-matching to those shapes, including executable, recognized selectors and
-operand roles. An opaque embedded program cannot be allowed. Capture and
+for the batch and can finish with uncovered rows. The capture tools can propose only `ask` or `deny`. The host checks all train labels, including `allow`, and requires positive support, no wrong predictions on any field and no unresolved rows. Only an explicit counterexample search can expose an `allow` row during capture. Construction receives only positive witnesses. Capture and
 dedup additions both set `capture_guarded`, which activates the checked CEL
 gate even for purely structural rules. The pinned native runtime owns the
 public CLI and structural token vocabulary; no vocabulary is serialized per
