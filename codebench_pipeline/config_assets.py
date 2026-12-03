@@ -161,7 +161,7 @@ def mapped_input(
     )
 
 
-def current_configuration_record(instance: DagsterInstance, key: AssetKey, partition: str) -> EventLogRecord:
+def current_configuration_record(instance: DagsterInstance, key: AssetKey, partition: str | None) -> EventLogRecord:
     from codebench_pipeline.finalization_cache_reuse import materialization_attempt_succeeded
 
     record = current_materialization(instance, key, partition)
@@ -188,10 +188,8 @@ class ConfigRunIOManager(ConfigurableIOManager):
     home: str
 
     def run_output_path(self, run_id: str, key: AssetKey, partition: str | None) -> Path:
-        if tuple(key.path) not in PARTITIONED_RUN_CONFIGS:
+        if partition is None or tuple(key.path) not in PARTITIONED_RUN_CONFIGS:
             return Path(self.home, "configuration-runs", run_id, *key.path)
-        if partition is None:
-            raise IntegrityError("Partitioned configuration requires an asset partition")
         return Path(
             self.home, "configuration-runs", run_id, "partitions", sha256(partition.encode()), *key.path
         )

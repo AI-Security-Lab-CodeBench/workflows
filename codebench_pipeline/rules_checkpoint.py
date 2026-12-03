@@ -24,7 +24,6 @@ from codebench_pipeline.rules_report_examples import ReportEvidence, report_evid
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
     RULES_EVALUATION_GROUP,
-    RULES_PARTITIONS,
     RulesEvalSettings,
 )
 from codebench_pipeline.storage import IntegrityError
@@ -57,7 +56,6 @@ class CheckpointReplay(ConfigArtifact):
 @asset(
     key=_CHECKPOINT,
     group_name=RULES_EVALUATION_GROUP,
-    partitions_def=RULES_PARTITIONS,
     required_resource_keys={TRAIN_TABLE_IO, RULES_CONFIG_IO, "checkpoint_runtime"},
     io_manager_key=RULES_CONFIG_IO,
     dagster_type=mapping_type(CheckpointReplay),
@@ -114,7 +112,6 @@ def rules_checkpoint_train(
 @asset(
     key=_METRICS,
     group_name=RULES_EVALUATION_GROUP,
-    partitions_def=RULES_PARTITIONS,
     required_resource_keys={RULES_CONFIG_IO, "checkpoint_runtime"},
     io_manager_key=TRAIN_TABLE_IO,
     dagster_type=RULES_METRICS_TYPE,
@@ -164,7 +161,6 @@ def rules_checkpoint_eval(
 @asset(
     key=AssetKey(["codebench", "rules_checkpoint_report"]),
     group_name=RULES_EVALUATION_GROUP,
-    partitions_def=RULES_PARTITIONS,
     required_resource_keys={TRAIN_TABLE_IO},
     io_manager_key=TRAIN_TABLE_IO,
     ins={"metrics": AssetIn(key=_METRICS, dagster_type=RULES_METRICS_TYPE)},

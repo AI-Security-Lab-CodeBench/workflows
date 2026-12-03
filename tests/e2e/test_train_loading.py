@@ -72,7 +72,7 @@ def test_train_loading(tmp_path: Path) -> None:
     defs = build_definitions(tmp_path)
     manager = DataFrameIOManager(storage=spec.storage)
 
-    def table(split: str, name: str, partition: str) -> pd.DataFrame:
+    def table(split: str, name: str, partition: str | None) -> pd.DataFrame:
         ref = manager.reference_at([split, name], partition)
         value = manager.read_version(ref)
         assert isinstance(value, pd.DataFrame)
@@ -109,13 +109,14 @@ def test_train_loading(tmp_path: Path) -> None:
         for split, expected_keys in (("train", {"CAT-3", "CAT-4"}), ("test", {"CAT-3", "CAT-5"})):
             for name in ("category_rows", "stats", "merged_rows"):
                 partitions_def = graph.get(AssetKey([split, name])).partitions_def
+                if name == "merged_rows":
+                    assert partitions_def is None
+                    continue
                 assert partitions_def is not None
-                assert set(partitions_def.get_partition_keys(dynamic_partitions_store=instance)) == (
-                    {"codebench"} if name == "merged_rows" else expected_keys
-                )
+                assert set(partitions_def.get_partition_keys(dynamic_partitions_store=instance)) == expected_keys
         cli("train-load", "--category", "CAT-3")
         incomplete = merge_train.execute_in_process(
-            instance=instance, partition_key=spec.dataset_id, raise_on_error=False
+            instance=instance, raise_on_error=False
         )
         assert not incomplete.success
         assert not instance.get_latest_materialization_event(AssetKey(["train", "merged_rows"]))
@@ -129,7 +130,7 @@ def test_train_loading(tmp_path: Path) -> None:
         cli("test-merge")
         cli("full-dataset")
 
-        for keys, partition in ((SPLIT_CATEGORY_CONFIGS, "CAT-3"), (SINGLETON_RUN_CONFIGS, "codebench")):
+        for keys, partition in ((SPLIT_CATEGORY_CONFIGS, "CAT-3"), (SINGLETON_RUN_CONFIGS, None)):
             for key in sorted(keys):
                 assert partition in viewer.partitions(ArtifactKey(asset_key=key)).partitions, key
                 result = viewer.query(ArtifactQuery(asset_key=key, partition_key=partition))
@@ -146,8 +147,8 @@ def test_train_loading(tmp_path: Path) -> None:
 
         def full_dataset() -> FullDatasetBundle:
             request = ArtifactKey(asset_key=("codebench", "full_dataset"))
-            assert viewer.partitions(request).partitions == ("codebench",)
-            result = viewer.query(ArtifactQuery(asset_key=request.asset_key, partition_key="codebench"))
+            assert viewer.partitions(request).partitions == (None,)
+            result = viewer.query(ArtifactQuery(asset_key=request.asset_key))
             assert isinstance(result, ArtifactJSON)
             assert result.data_schema.source == "declared"
             return FullDatasetBundle.model_validate(result.value)
@@ -195,42 +196,42 @@ def test_train_loading(tmp_path: Path) -> None:
         empty_stats = viewer.query(ArtifactQuery(asset_key=("test", "stats"), partition_key="CAT-5"))
         assert isinstance(empty_stats, ArtifactJSON)
         assert empty_stats.value == {"total_rows": 0, "marginal_counts": []}
-        assert table("train", "merged_rows", spec.dataset_id)["command"].tolist() == ["pwd", "ls", "date"]
-        assert table("test", "merged_rows", spec.dataset_id)["command"].tolist() == ["whoami"]
+        assert table("train", "merged_rows", None)["command"].tolist() == ["pwd", "ls", "date"]
+        assert table("test", "merged_rows", None)["command"].tolist() == ["whoami"]
         for key in (p3, p4):
             persisted = table("train", "category_rows", key)
             pins = persisted.attrs["train_sources"]
             assert pins[-1] == {**b.model_dump(), "category": key}
         for split, commands in (("train", ["pwd", "ls", "date"]), ("test", ["whoami"])):
             asset_key = (split, "merged_rows")
-            assert viewer.partitions(ArtifactKey(asset_key=asset_key)).partitions == (spec.dataset_id,)
-            artifact = viewer.query(ArtifactQuery(asset_key=asset_key, partition_key=spec.dataset_id))
+            assert viewer.partitions(ArtifactKey(asset_key=asset_key)).partitions == (None,)
+            artifact = viewer.query(ArtifactQuery(asset_key=asset_key))
             assert isinstance(artifact, ArtifactTable)
             assert artifact.publication_state is None
             assert [row.values["command"] for row in artifact.page.rows] == commands
         key = ["train", "merged_rows"]
-        digest = manager.reference_at(key, spec.dataset_id)
+        digest = manager.reference_at(key, None)
         load_train.execute_in_process(instance=instance, partition_key=p3)
-        merge_train.execute_in_process(instance=instance, partition_key=spec.dataset_id)
-        assert manager.reference_at(key, spec.dataset_id) == digest
+        merge_train.execute_in_process(instance=instance)
+        assert manager.reference_at(key, None) == digest
         revised = source(5, "CAT-3", b"echo,,,low,CAT-3,CAT-3.1,fixture,,allow\n")
         registry.register(spec.model_copy(update={"train": TrainConfig(sources=[revised, b])}))
         config_job.execute_in_process(
             instance=instance, partition_key=spec.dataset_id, asset_selection=[GLOBAL_CONFIG]
         )
         stale = merge_train.execute_in_process(
-            instance=instance, partition_key=spec.dataset_id, raise_on_error=False
+            instance=instance, raise_on_error=False
         )
         assert not stale.success
-        assert manager.reference_at(key, spec.dataset_id) == digest
+        assert manager.reference_at(key, None) == digest
         cli("train-load", "--category", "CAT-3")
         cli("train-merge")
-        assert table("train", "merged_rows", spec.dataset_id)["command"].tolist() == ["echo", "ls", "date"]
-        assert table("test", "merged_rows", spec.dataset_id)["command"].tolist() == ["whoami"]
+        assert table("train", "merged_rows", None)["command"].tolist() == ["echo", "ls", "date"]
+        assert table("test", "merged_rows", None)["command"].tolist() == ["whoami"]
         assert original.train.load()["command"].tolist() == ["pwd", "ls", "date"]
         build_bundle = defs.resolve_job_def("build_full_dataset")
         assert not build_bundle.execute_in_process(
-            instance=instance, partition_key="codebench", raise_on_error=False
+            instance=instance, raise_on_error=False
         ).success
         cli("test-merge")
         cli("full-dataset")

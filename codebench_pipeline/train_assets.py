@@ -17,7 +17,6 @@ from dagster import (
     Output,
     PythonObjectDagsterType,
     SpecificPartitionsPartitionMapping,
-    StaticPartitionsDefinition,
     asset,
     input_manager,
 )
@@ -49,7 +48,6 @@ from codebench_pipeline.typed_config import ConfigArtifact
 
 Split = Literal["train", "test"]
 _SPLITS: Final[tuple[Split, ...]] = ("train", "test")
-_MERGE_PARTITIONS: Final = StaticPartitionsDefinition([CODEBENCH_DATASET_ID])
 TRAIN_TABLE_IO: Final = "train_table_io"
 DATASET_LOAD_GROUP: Final = "dataset_load"
 
@@ -178,7 +176,6 @@ def _split_assets(split: Split) -> _SplitAssets:
 
     @asset(
         key=mapping_key(f"{split}_merge"),
-        partitions_def=_MERGE_PARTITIONS,
         group_name=group,
         io_manager_key="config_run_io_manager",
         dagster_type=_MERGE_TYPE,
@@ -219,10 +216,9 @@ def _split_assets(split: Split) -> _SplitAssets:
 
     @asset(
         key=AssetKey([split, "merged_rows"]),
-        partitions_def=_MERGE_PARTITIONS,
         group_name=group,
         description=f"Full {split} dataset for {consumption}, containing rows from all configured "
-        "categories in the single CodeBench partition.",
+        "categories in this split.",
         io_manager_key=TRAIN_TABLE_IO,
         dagster_type=_ROWS_TYPE,
         ins={

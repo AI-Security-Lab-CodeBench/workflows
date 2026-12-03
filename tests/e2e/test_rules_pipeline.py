@@ -473,9 +473,9 @@ def _assert_data_tabs(
             key = [split, "merged_rows"]
             response = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key})
             assert response.status_code == 200
-            assert ArtifactPartitions.model_validate_json(response.content).partitions == ("codebench",)
+            assert ArtifactPartitions.model_validate_json(response.content).partitions == (None,)
             response = client.post("/artifacts/data", headers=headers, json={
-                "asset_key": key, "partition_key": "codebench",
+                "asset_key": key,
             })
             assert response.status_code == 200
             merged = ArtifactTable.model_validate_json(response.content)
@@ -483,8 +483,8 @@ def _assert_data_tabs(
             assert {row.values["command"] for row in merged.page.rows} == set(commands)
 
         for key, expected_partitions in (
-            (_PATTERNS, categories), (_CONSTRUCTION, categories), (_DEDUP, ("codebench",)),
-            (_FINALIZED, ("codebench",)),
+            (_PATTERNS, categories), (_CONSTRUCTION, categories), (_DEDUP, (None,)),
+            (_FINALIZED, (None,)),
         ):
             discovery = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key.path})
             assert discovery.status_code == 200
@@ -516,7 +516,7 @@ def _assert_data_tabs(
                         split, digest, index = row_id.split(":")
                         assert split == "train" and digest == capture.train_digest
                         evidence = client.post("/artifacts/data", headers=headers, json={
-                            "asset_key": ["train", "merged_rows"], "partition_key": "codebench",
+                            "asset_key": ["train", "merged_rows"],
                             "snapshot_id": digest, "query": {"offset": int(index), "limit": 1},
                         })
                         assert evidence.status_code == 200
@@ -628,10 +628,10 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         )
         definitions = build_definitions(tmp_path)
 
-        def run(job: str, partition: str = "codebench") -> None:
+        def run(job: str, partition: str | None = None) -> None:
             assert definitions.resolve_job_def(job).execute_in_process(instance=instance, partition_key=partition).success
 
-        def record(key: AssetKey, partition: str = "codebench"):
+        def record(key: AssetKey, partition: str | None = None):
             return current_configuration_record(instance, key, partition)
 
         config_io = ConfigRunIOManager(home=str(tmp_path))
@@ -641,7 +641,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                 run(f"load_{split}_category", category)
             run(f"merge_{split}_data")
             run(f"sample_rules_{split}")
-        train = manager.reference_at(["train", "merged_rows"], "codebench")
+        train = manager.reference_at(["train", "merged_rows"], None)
         seeds = config_io.materialized_scope(record(sample_key("train")), RulesSample)
         assert seeds.pin.row_count == 3 and seeds.source_digest == train.digest
         masked_witnesses = {}
@@ -779,15 +779,15 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             checkpoint = json.dumps({
                 "bundle": finalized.bundle.model_dump(mode="json"), "bundle_sha256": finalized.bundle_sha256,
                 "runtime": _RUNTIME, "train_digest": train.digest, "selection_sha256": selection_digest,
-                "test_digest": manager.reference_at(["test", "merged_rows"], "codebench").digest,
+                "test_digest": manager.reference_at(["test", "merged_rows"], None).digest,
             }).encode()
             digest = sha256(checkpoint).hexdigest()
             store.write(f"rules-checkpoints/{digest}.json", checkpoint)
             assert definitions.resolve_job_def("replay_rules_checkpoint").execute_in_process(
-                instance=instance, partition_key="codebench",
+                instance=instance,
                 run_config={"ops": {"codebench__rules_checkpoint_train": {"config": {"digest": digest}}}},
             ).success
-            manifest = manager.read_version(manager.reference_at(["codebench", "rules_checkpoint_report"], "codebench"))
+            manifest = manager.read_version(manager.reference_at(["codebench", "rules_checkpoint_report"], None))
             html = store.read(f"reports/rules-eval/{manifest.iloc[0]['sha256']}.html").decode()
             assert "Train (fit)" in html and "2/2 (100.00%)" in html and "2/3 (66.67%)" in html
             assert "Row samples" in html and "Rule samples" in html and _ECHO_NO_OPERAND not in html

@@ -9,7 +9,7 @@ from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_artifacts import RULES_EVAL_KEY, RULES_METRICS_TYPE, RulesMetricsTable
 from codebench_pipeline.rules_report import render_rules_report
 from codebench_pipeline.rules_report_document import report_key, report_url
-from codebench_pipeline.rules_settings import RULES_EVALUATION_GROUP, RULES_PARTITIONS
+from codebench_pipeline.rules_settings import RULES_EVALUATION_GROUP
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.train_assets import TRAIN_TABLE_IO
 
@@ -35,7 +35,6 @@ RULES_REPORT_TYPE = pandera_schema_to_dagster_type(RulesReportTable)
     key=AssetKey(["codebench", "rules_eval_report"]),
     group_name=RULES_EVALUATION_GROUP,
     tags={"stage": "rules_eval"},
-    partitions_def=RULES_PARTITIONS,
     ins={"metrics": AssetIn(key=RULES_EVAL_KEY, dagster_type=RULES_METRICS_TYPE)},
     io_manager_key=TRAIN_TABLE_IO,
     required_resource_keys={TRAIN_TABLE_IO},

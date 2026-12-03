@@ -211,7 +211,8 @@ def record_rules_evidence(context: AssetExecutionContext, evidence: BaseModel) -
     manager = context.resources.config_run_io_manager
     if not isinstance(manager, ConfigRunIOManager):
         raise IntegrityError("Rules evidence requires private run storage")
-    path = manager.run_output_path(context.run.run_id, context.asset_key, context.partition_key)
+    partition = context.partition_key if context.has_partition_key else None
+    path = manager.run_output_path(context.run.run_id, context.asset_key, partition)
     payload = evidence.model_dump_json().encode()
     manager.write_private(path.with_name(f"{path.name}.attempt-{context.retry_number}.evidence.json"), payload, exclusive=True)
     digest = sha256(payload)

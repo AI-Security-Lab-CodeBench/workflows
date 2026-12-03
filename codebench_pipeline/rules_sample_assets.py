@@ -9,14 +9,12 @@ from dagster import (
     IntMetadataValue,
     MetadataValue,
     Output,
-    SpecificPartitionsPartitionMapping,
     TextMetadataValue,
     asset,
 )
 
 from codebench_pipeline.config_assets import current_configuration_record, mapped_input, mapping_type
 from codebench_pipeline.dataframe_io import materialized_reference
-from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.input_provenance import current_materialization
 from codebench_pipeline.rules_contracts import Category, Split
 from codebench_pipeline.rules_corpus import Corpus
@@ -24,7 +22,6 @@ from codebench_pipeline.rules_registration_config import SampleSelection, SplitP
 from codebench_pipeline.rules_sampling import SAMPLING_VERSION, RulesSample, sample_corpus
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
-    RULES_PARTITIONS,
     RULES_SAMPLING_GROUP,
     RulesSampleSettings,
 )
@@ -47,10 +44,9 @@ def sample_key(split: Split) -> AssetKey:
     return AssetKey(["codebench", sample_scope(split)])
 
 
-def sample_input(split: Split, *, for_capture: bool = False) -> AssetIn:
+def sample_input(split: Split) -> AssetIn:
     return AssetIn(
         key=sample_key(split), dagster_type=mapping_type(RulesSample),
-        partition_mapping=SpecificPartitionsPartitionMapping([CODEBENCH_DATASET_ID]) if for_capture else None,
     )
 
 
@@ -63,7 +59,7 @@ def _categories_digest(categories: tuple[Category, ...]) -> str:
 
 
 def current_merge_digest(instance: DagsterInstance, split: Split) -> str:
-    record = current_materialization(instance, AssetKey([split, "merged_rows"]), CODEBENCH_DATASET_ID)
+    record = current_materialization(instance, AssetKey([split, "merged_rows"]), None)
     if record is None:
         raise IntegrityError(f"No current {split} merge; materialize it before sampling")
     return materialized_reference(instance, record).digest
@@ -87,7 +83,7 @@ def require_frozen_train_source(
     instance: DagsterInstance, pin: SplitPin, sources: MergeSettings, categories: tuple[Category, ...],
 ) -> str:
     """Check holdout lineage using only train materialization metadata, never train rows."""
-    record = current_configuration_record(instance, sample_key("train"), CODEBENCH_DATASET_ID)
+    record = current_configuration_record(instance, sample_key("train"), None)
     materialization = record.asset_materialization
     if materialization is None:
         raise IntegrityError("Train sample has no materialization evidence")
@@ -112,7 +108,6 @@ def _sample_asset(split: Split) -> AssetsDefinition:
         key=sample_key(split),
         group_name=RULES_SAMPLING_GROUP,
         tags={"stage": scope},
-        partitions_def=RULES_PARTITIONS,
         io_manager_key=RULES_CONFIG_IO,
         dagster_type=mapping_type(RulesSample),
         ins={

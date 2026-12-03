@@ -47,4 +47,7 @@ def current_materialization(
         AssetRecordsFilter(asset_key=key, asset_partitions=[partition] if partition is not None else None),
         limit=1,
     ).records
-    return records[0] if records else None
+    if records and (materialization := records[0].asset_materialization) is not None:
+        if materialization.partition == partition:
+            return records[0]
+    return None

@@ -41,8 +41,8 @@ def synthetic_report(payload: bytes, port: int) -> Generator[tuple[Starlette, st
 
 
 def assert_report_document(home: Path, instance: DagsterInstance, manager: DataFrameIOManager) -> None:
-    manifest = manager.read_version(manager.reference_at(["codebench", "rules_eval_report"], "codebench"))
-    metrics = manager.read_version(manager.reference_at(["codebench", "rules_eval"], "codebench"))
+    manifest = manager.read_version(manager.reference_at(["codebench", "rules_eval_report"], None))
+    metrics = manager.read_version(manager.reference_at(["codebench", "rules_eval"], None))
     assert isinstance(manifest, pd.DataFrame) and isinstance(metrics, pd.DataFrame)
     support = metrics[(metrics.axis == "category") & (metrics.metric == "support")]
     assert dict(zip(support[support.cohort == "unseen"].label, support[support.cohort == "unseen"].value)) == {
