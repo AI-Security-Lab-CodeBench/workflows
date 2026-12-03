@@ -107,7 +107,7 @@ def _verify_admitted_finalization[Schema: pa.DataFrameModel](
     receipts = TypeAdapter(dict[str, str]).validate_json(storage.read_evidence(f"{prefix}/receipts.json"))
     if receipts != index.get("receipts"):
         raise IntegrityError("Finalization attempt receipts differ from admitted evidence")
-    if cache.stage == "screened_commands" and evidence_attribute is None:
+    if cache.stage == "reranked_commands" and evidence_attribute is None:
         # Guarded screen calls can also produce transport admission receipts.
         for name, uri in receipts.items():
             key = f"{prefix}/{name}"

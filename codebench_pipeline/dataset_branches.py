@@ -52,6 +52,7 @@ DECLARED_SOURCE_STAGES: Final = frozenset(
 
 
 HISTORICAL_PROCESSING_STAGES = (
+    "screened_commands",
     "source_catalog",
     "source_documents",
     "document_adapters",
@@ -75,7 +76,7 @@ FINALIZATION_GROUPS: Final = {
     "merged_command_candidates": f"{CRAWL_GROUP}/filtering",
     "filtered_commands": f"{CRAWL_GROUP}/filtering",
     "deduplicated_commands": f"{CRAWL_GROUP}/filtering",
-    "screened_commands": f"{CRAWL_GROUP}/labeling",
+    "reranked_commands": f"{CRAWL_GROUP}/labeling",
     "labeling_attempts": f"{CRAWL_GROUP}/labeling",
     "proposed_annotations": f"{CRAWL_GROUP}/labeling",
     "labeling_failures": AUDIT_GROUP,

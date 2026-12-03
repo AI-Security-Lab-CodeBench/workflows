@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http.client import HTTPException
+from itertools import batched
 from pathlib import Path
 from typing import Final, Literal, TypedDict
 from urllib.error import HTTPError
@@ -67,7 +68,7 @@ from codebench_pipeline.labeling_outcomes import (
     validate_attempts,
 )
 from codebench_pipeline.labeling_provider import StrictHTTP
-from codebench_pipeline.labeling_quality import QualityRating, rate_quality
+from codebench_pipeline.labeling_quality import SCREEN_BATCH_SIZE, QualityRating, rate_quality_batch
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.live_grounding import LiveGrounding, LiveReceipt, PageFetchInput, QueryInput
 from codebench_pipeline.model_config import ModelConfig
@@ -153,17 +154,18 @@ def screen_quality_packet(
                       execution.nonsecret_binding(config, registered))
     context = graph_log_context()
 
-    def screen(candidate: CandidateRecord) -> QualityRating:
+    def screen(group: tuple[CandidateRecord, ...]) -> list[QualityRating]:
         return context.copy().run(
-            rate_quality, candidate, rules, model.model,
+            rate_quality_batch, group, rules, model.model,
             config.reasoning_effort if execution.solo is None else None,
-            max_bytes, model.complete, execution.contains_secret, path / _row_path(candidate.candidate_id),
+            max_bytes, model.complete, execution.contains_secret, path / _row_path(group[0].candidate_id),
             require_model_match=config.inference_mode != "guarded" or model.binding is not None
             or model.model.provider != "openai_compatible",
         )
 
     with ThreadPoolExecutor(max_workers=config.row_concurrency) as executor:
-        return list(executor.map(screen, candidates))
+        size = min(SCREEN_BATCH_SIZE, max(1, model.model.max_output_tokens // 384))
+        return [rating for group in executor.map(screen, batched(candidates, size)) for rating in group]
 
 
 def _encoded(value: JsonValue) -> bytes:

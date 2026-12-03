@@ -24,7 +24,7 @@ STAGE_ROOTS: Final = {
     "keenable/command_candidates": ("declared_source_assets", "keenable_command_candidates"),
     "filtered_commands": ("dataset_assets_sources", "filtered_commands"),
     "deduplicated_commands": ("dataset_assets_sources", "deduplicated_commands"),
-    "screened_commands": ("dataset_assets_annotations", "screened_commands"),
+    "reranked_commands": ("dataset_assets_annotations", "reranked_commands"),
     "labeling_attempts": ("dataset_assets_annotations", "labeling_attempts"),
     "proposed_annotations": ("dataset_assets_annotations", "proposed_annotations"),
     "labeling_failures": ("dataset_assets_annotations", "labeling_failures"),

@@ -11,7 +11,7 @@ REUSABLE_PROCESSING_STAGES: Final = frozenset(
         "merged_command_candidates",
         "filtered_commands",
         "deduplicated_commands",
-        "screened_commands",
+        "reranked_commands",
         "labeling_attempts",
         "proposed_annotations",
         "labeling_failures",

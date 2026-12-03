@@ -87,7 +87,12 @@ class FilteredCommandsTable(CommandCandidatesTable):
     filter_reason: Series[str]
 
 
-class ScreenedCommandsTable(FilteredCommandsTable):
+class RerankedCommandsTable(FilteredCommandsTable):
+    priority_position: Series[int] = pa.Field(ge=1, unique=True)
+    priority_family: Series[str]
+    risk_rank: Series[int] = pa.Field(ge=0)
+    priority_score: Series[float]
+    operation_prefix: Series[str]
     screen_quality: Series[str] = pa.Field(isin=["direct", "contrast", "weak", "uncertain", "pending", "disabled"])
     screen_family: Series[str]
     screen_operation: Series[str]

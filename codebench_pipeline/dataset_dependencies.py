@@ -25,10 +25,10 @@ CACHE_INPUTS: dict[str, dict[str, str]] = {
     "deduplicated_commands": {
         "commands": "filtered_commands",
     },
-    "screened_commands": {
+    "reranked_commands": {
         "commands": "deduplicated_commands",
     },
-    "labeling_attempts": {"commands": "screened_commands"},
+    "labeling_attempts": {"commands": "reranked_commands"},
     "proposed_annotations": {"attempts": "labeling_attempts"},
     "labeling_failures": {"attempts": "labeling_attempts"},
     "deduplicated_annotations": {"annotations": "proposed_annotations"},

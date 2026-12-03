@@ -16,7 +16,8 @@ from pandera.typing import DataFrame
 from pydantic import JsonValue, TypeAdapter
 
 from codebench_pipeline.agent_trace import graph_log
-from codebench_pipeline.command_screening import screen_commands
+from codebench_pipeline.batch_labeling import screen_quality_packet
+from codebench_pipeline.command_screening import rerank_commands
 from codebench_pipeline.config_assets import mapped_input
 from codebench_pipeline.dataframe_io import DataFrameIOManager
 from codebench_pipeline.dataframe_schemas import (
@@ -24,11 +25,11 @@ from codebench_pipeline.dataframe_schemas import (
     LabelingAttemptsTable,
     LabelingFailuresTable,
     ProposedAnnotationsTable,
-    ScreenedCommandsTable,
+    RerankedCommandsTable,
     model_records,
 )
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
-from codebench_pipeline.dataset_records import LabelDecision
+from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.finalization_table_asset import (
     FINALIZATION_TABLE_IO,
     LABELING_INPUT,
@@ -41,6 +42,7 @@ from codebench_pipeline.finalization_table_io import retain_failed_finalization
 from codebench_pipeline.grounding_tables import GuardedLabeling, verify_jury_support, verify_live_support
 from codebench_pipeline.labeling_checkpoint_io import LABELING_ATTEMPTS, labeling_generation_identity
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
+from codebench_pipeline.labeling_quality import QualityRating
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import (
@@ -68,28 +70,37 @@ def annotation_assets() -> list[AssetsDefinition]:
     @asset(
         key_prefix=["datasets"], group_name="dataset_finalization", partitions_def=DATASET_PARTITIONS,
         io_manager_key=FINALIZATION_TABLE_IO, hooks={retain_failed_finalization},
-        dagster_type=TABLE_TYPES[ScreenedCommandsTable],
+        dagster_type=TABLE_TYPES[RerankedCommandsTable],
         ins={
             "deduplicated_commands": AssetIn(key=AssetKey(["datasets", "deduplicated_commands"]),
                                              dagster_type=LABELING_INPUT, input_manager_key=FINALIZATION_TABLE_IO),
             "mapped_config": mapped_input("labeling_attempts", GuardedLabelingConfig, input_manager_key=FINALIZATION_TABLE_IO),
         },
     )
-    def screened_commands(
+    def reranked_commands(
         context: AssetExecutionContext, deduplicated_commands: LabelingInput, mapped_config: GuardedLabelingConfig,
         dataset_io_manager: ResourceParam[DataFrameIOManager], labeling_runtime: ResourceParam[LabelingRuntime],
-    ) -> Output[DataFrame[ScreenedCommandsTable]]:
+    ) -> Output[DataFrame[RerankedCommandsTable]]:
         if deduplicated_commands.attempt is None:
             raise IntegrityError("Screening input hooks did not prepare the attempt")
         signature, root = deduplicated_commands.attempt
-        table = deduplicated_commands.cached_screen
+        table = deduplicated_commands.cached_ranking
         if table is None:
-            labeling = bind_labeling(context.partition_key, mapped_config, labeling_runtime, dataset_io_manager)
-            scratch = Path(mkdtemp(prefix="dataset-screen-", dir=root))
-            deduplicated_commands.scratch = scratch
+            settings = mapped_config.labeling_attempts
+            policy = settings.batch.priority_screen
+            screen = None
+            if policy is not None and policy.screening_enabled:
+                labeling = bind_labeling(context.partition_key, mapped_config, labeling_runtime, dataset_io_manager)
+                scratch = Path(mkdtemp(prefix="dataset-screen-", dir=root))
+                deduplicated_commands.scratch = scratch
+
+                def rate_packet(packet: list[CandidateRecord]) -> list[QualityRating]:
+                    return screen_quality_packet(packet, mapped_config.rules, settings.model, labeling.batch,
+                                                 labeling.execution, settings.max_request_bytes, scratch)
+
+                screen = rate_packet
             with graph_log(context.log.info, labeling_runtime.credential):
-                table = screen_commands(FilteredCommandsTable.validate(deduplicated_commands.commands),
-                                        mapped_config, labeling.batch, labeling.execution, scratch)
+                table = rerank_commands(FilteredCommandsTable.validate(deduplicated_commands.commands), mapped_config, screen)
         return Output(table, data_version=DataVersion(signature),
                       metadata={"quality_screen": MetadataValue.json(table.attrs["quality_screen"])})
 
@@ -101,8 +112,8 @@ def annotation_assets() -> list[AssetsDefinition]:
         hooks={retain_failed_finalization},
         dagster_type=TABLE_TYPES[LabelingAttemptsTable],
         ins={
-            "screened_commands": AssetIn(
-                key=AssetKey(["datasets", "screened_commands"]),
+            "reranked_commands": AssetIn(
+                key=AssetKey(["datasets", "reranked_commands"]),
                 dagster_type=LABELING_INPUT,
                 input_manager_key=FINALIZATION_TABLE_IO,
             ),
@@ -113,22 +124,22 @@ def annotation_assets() -> list[AssetsDefinition]:
     )
     def labeling_attempts(
         context: AssetExecutionContext,
-        screened_commands: LabelingInput,
+        reranked_commands: LabelingInput,
         mapped_config: GuardedLabelingConfig,
         dataset_io_manager: ResourceParam[DataFrameIOManager],
         labeling_runtime: ResourceParam[LabelingRuntime],
         labeling_checkpoints: ResourceParam[LabelingCheckpointCache],
     ) -> Output[DataFrame[LabelingAttemptsTable]]:
-        if screened_commands.attempt is None:
+        if reranked_commands.attempt is None:
             raise IntegrityError("Labeling input hooks did not prepare the attempt")
-        signature, scratch_root = screened_commands.attempt
+        signature, scratch_root = reranked_commands.attempt
         labeling = bind_labeling(context.partition_key, mapped_config, labeling_runtime, dataset_io_manager)
         batch = labeling.batch
         expected_model_path = batch.require_capacity().expected_model_path if batch.uses_guarded_transport else None
         identity = labeling_generation_identity(context.partition_key, signature, expected_model_path)
-        commands = screened_commands.commands
+        commands = reranked_commands.commands
         scratch = Path(mkdtemp(prefix="dataset-inference-", dir=scratch_root))
-        screened_commands.scratch = scratch
+        reranked_commands.scratch = scratch
         with graph_log(context.log.info, labeling_runtime.credential):
             table = LabelingAttemptsTable.validate(
                 labeling.attempts_for_generation(commands, scratch, labeling_checkpoints, identity)
@@ -197,7 +208,7 @@ def annotation_assets() -> list[AssetsDefinition]:
         return projection_output(labeling_attempts, LabelingFailuresTable, failures_from_attempts)
 
     return [
-        screened_commands,
+        reranked_commands,
         labeling_attempts,
         proposed_annotations,
         labeling_failures,
