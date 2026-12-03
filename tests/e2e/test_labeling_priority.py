@@ -5,13 +5,13 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from dagster import AssetKey
-from guarded_labeling_fixture import LabelingFixture
+from guarded_labeling_fixture import LIVE_QUOTES, LIVE_URL, LabelingFixture
 from pydantic import JsonValue
 from native_dataset_cycle import NativeDatasetCycle
-from test_batch_labeling import tool_reply
+from test_batch_labeling import live_mcp_fixture, tool_reply
 from test_dataset_rules import make_rules
 
-from codebench_pipeline.batch_labeling_config import PriorityScreen
+from codebench_pipeline.batch_labeling_config import ClusterSample, PriorityScreen
 from codebench_pipeline.batch_labeling_protocol import SubmittedLabel
 from codebench_pipeline.command_shortlist import RetrievalQuery, score_operations
 from codebench_pipeline.data_views import DatasetDataService
@@ -24,6 +24,56 @@ from codebench_pipeline.runtime_instance import dataset_instance
 
 
 class LabelingPriorityTests(TestCase):
+    def test_200_cluster_sample_reaches_screen_and_grounded_labels(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        probes = [f"probe-{i:03d} inspect --{view}" for i in range(110) for view in ("brief", "full", "wide")]
+        manual = "Each probe inspects fixture inventory; its view flag changes only the display."
+        docs = "# Fixture inventory\n\n" + "\n\n".join(f"- Inspect inventory:\n\n`{cmd}`" for cmd in probes)
+        fixture = LabelingFixture(self, home, native=True, documentation_corpus=docs.encode())
+        self.enterContext(live_mcp_fixture({LIVE_URL: "\n\n".join([manual, *LIVE_QUOTES.values()])}))
+        self.enterContext(patch.dict(LIVE_QUOTES, dict.fromkeys(probes, manual)))
+        original = fixture.rules.risks[0]
+        risk = original.model_copy(update={"command_patterns": [*original.command_patterns, r"^probe-\d+ inspect\b"]})
+        policy = PriorityScreen(
+            cluster_sample=ClusterSample(limit=200, per_cluster=2, seed=42),
+            queries={risk.id: RetrievalQuery(objects="inventory", actions="inspect")},
+        )
+        annotation = fixture.spec.annotation
+        batch = require_declared_annotation(annotation).model_copy(update={"priority_screen": policy, "row_concurrency": 12})
+        spec = fixture.spec.model_copy(update={
+            "annotation": annotation.model_copy(update={"batch": batch}),
+            "rules": fixture.rules.model_copy(update={"risks": [risk]}),
+        })
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        screened: list[str] = []
+
+        def capture(url: str, body: bytes, key: str | None, timeout: float, *args: object) -> HTTPResponse:
+            request = json.loads(body)
+            if "response_format" not in request:
+                return fixture.infer(url, body, key, timeout)
+            screened.append(json.loads(request["messages"][1]["content"])["command"])
+            return HTTPResponse(json.dumps({"id": "screen", "model": request["model"], "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": '{"very_useful":true,"reason":"Direct inventory."}'},
+            }]}).encode(), None)
+
+        fixture.inference.side_effect = capture
+        NativeDatasetCycle(home).drain(instance, partition=spec.rules.category_id)
+        data = DatasetDataService(home, instance)
+        ranked = RerankedCommandsTable.validate(data.read_current(spec.dataset_id, "reranked_commands").value)
+        sample = ranked.loc[ranked.sample_position > 0].sort_values("sample_position")
+        self.assertGreater(len(ranked), 200)
+        self.assertEqual(list(sample.sample_position), list(range(1, 201)))
+        self.assertEqual(sample.groupby(["priority_family", "operation_prefix"]).size().max(), 2)
+        self.assertCountEqual(sample.command, screened)
+        self.assertCountEqual(sample.candidate_id, fixture.remote_rows)
+        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        self.assertCountEqual(sample.candidate_id, attempts.loc[attempts.status == "success", "candidate_id"])
+        self.assertEqual(len(attempts), 200)
+        self.assertEqual(data.read_current(spec.dataset_id, "dataset_release").publication_state, "published")
+
     def test_local_risk_queues_pass_every_row_without_a_screen_call(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True)

@@ -73,7 +73,8 @@ eligible for labeling.
     "reranked_commands": """
 **How it works:** Rank all dedup winners locally by likely risk and operation prefix.
 Filter `priority_family` and sort `risk_rank` ascending to page through one risk.
-Ambiguous rows remain in `unassigned`. Ranking makes no model calls.
+Ambiguous rows remain in `unassigned`. An optional cluster sample marks the
+labeling cohort with `sample_position > 0`. Ranking and sampling make no model calls.
 """,
     "labeling_attempts": """
 **How it works:** CAT-3 screens ranked commands for usefulness with one structured

@@ -11,7 +11,12 @@ from codebench_pipeline.batch_labeling_ranked import (
     QUOTA_RECEIPT,
     SCREEN_PENDING,
 )
-from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, model_records
+from codebench_pipeline.dataframe_schemas import (
+    FilteredCommandsTable,
+    LabelingAttemptsTable,
+    RerankedCommandsTable,
+    model_records,
+)
 from codebench_pipeline.dataset_command_selection import selection_reconciles
 from codebench_pipeline.dataset_finalization import normalized_command
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
@@ -42,6 +47,7 @@ class ReleaseInputs:
             "merged_command_candidates",
             "filtered_commands",
             "deduplicated_commands",
+            "reranked_commands",
             "labeling_attempts",
             "proposed_annotations",
             "deduplicated_annotations",
@@ -173,6 +179,15 @@ def reconciled_counts(
         selected_ids = _identity_set(selected)
         if not selection_reconciles(filter_ids, selected):
             raise HumanReviewError("stale", "Command selection evidence does not reconcile with the filter")
+    not_sampled = 0
+    if "reranked_commands" in inputs.resolved.manifest.references:
+        ranked = RerankedCommandsTable.validate(inputs.frame("reranked_commands"))
+        if _identity_set(ranked) != selected_ids:
+            raise HumanReviewError("stale", "Ranked candidates differ from the selected originals")
+        if "sample_position" in ranked:
+            sampled = ranked.loc[ranked["sample_position"] > 0]
+            selected_ids = _identity_set(sampled)
+            not_sampled = len(ranked) - len(sampled)
     if (
         _identity_set(merged) != _identity_set(filtered)
         or selected_ids != attempts_ids
@@ -211,6 +226,7 @@ def reconciled_counts(
         "candidates": len(merged),
         "eligible_to_label": len(attempts),
         "removed_before_labeling": len(filter_ids) - len(selected_ids),
+        **({"outside_cluster_sample": not_sampled} if not_sampled else {}),
         "filter_decisions": {str(k): int(v) for k, v in filtered["filter_decision"].value_counts().items()},
         "supported": len(proposed),
         "unsupported": len(failures) - deferred - screened_out - pending,

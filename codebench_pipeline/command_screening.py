@@ -1,8 +1,9 @@
-from collections import Counter
+from collections import Counter, defaultdict, deque
 
 from pandera.typing import DataFrame
 from pydantic import JsonValue
 
+from codebench_pipeline.batch_labeling_config import ClusterSample
 from codebench_pipeline.batch_labeling_ranked import priority_packets
 from codebench_pipeline.command_shortlist import score_operations
 from codebench_pipeline.dataframe_schemas import (
@@ -14,7 +15,27 @@ from codebench_pipeline.dataframe_schemas import (
 )
 from codebench_pipeline.dataset_records import CandidateRecord, index_records
 from codebench_pipeline.stage_configuration import GuardedLabelingConfig
-from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.storage import IntegrityError, fingerprint
+
+
+def cluster_sample_positions(
+    records: list[dict[str, JsonValue]], settings: ClusterSample,
+) -> dict[str, int]:
+    clusters = defaultdict[tuple[str, str], list[str]](list)
+    for row in records:
+        if row["filter_decision"] == "eligible":
+            clusters[str(row["priority_family"]), str(row["operation_prefix"])].append(str(row["candidate_id"]))
+    queues = deque[deque[str]]()
+    for cluster in sorted(clusters, key=lambda key: fingerprint([settings.seed, *key])):
+        members = sorted(clusters[cluster], key=lambda identity: fingerprint([settings.seed, identity]))
+        queues.append(deque(members[:settings.per_cluster]))
+    positions: dict[str, int] = {}
+    while queues and len(positions) < settings.limit:
+        queue = queues.popleft()
+        positions[queue.popleft()] = len(positions) + 1
+        if queue:
+            queues.append(queue)
+    return positions
 
 
 def rerank_commands(
@@ -50,5 +71,11 @@ def rerank_commands(
         "ranked": len(records) if policy is not None else 0,
         "risk_queues": dict(risk_sizes), "operation_clusters": len(clusters),
     }
+    if policy is not None and policy.cluster_sample is not None:
+        settings = policy.cluster_sample
+        positions = cluster_sample_positions(records, settings)
+        table["sample_position"] = [positions.get(identity, 0) for identity in table["candidate_id"]]
+        table = RerankedCommandsTable.validate(table)
+        summary["cluster_sample"] = {**settings.model_dump(mode="json"), "selected": len(positions)}
     table.attrs = {**commands.attrs, "ranking": summary}
     return table

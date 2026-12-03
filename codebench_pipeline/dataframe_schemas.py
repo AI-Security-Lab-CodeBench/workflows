@@ -93,6 +93,7 @@ class RerankedCommandsTable(FilteredCommandsTable):
     risk_rank: Series[int] = pa.Field(ge=0)
     priority_score: Series[float]
     operation_prefix: Series[str]
+    sample_position: Optional[Series[int]] = pa.Field(ge=0, description="Seeded cluster sample position; zero is outside the sample.")
     # Older ranking artifacts also contain an upstream quality screen.
     screen_quality: Optional[Series[str]] = pa.Field(isin=["direct", "contrast", "weak", "uncertain", "pending", "disabled"])
     screen_family: Optional[Series[str]]

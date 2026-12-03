@@ -211,6 +211,32 @@ identify its risk and operation cluster. Filter on a family and page by ascendin
 interleaves the family queues; `unassigned` retains ambiguous rows. The labeler
 consumes these saved scores and clusters and adjusts scheduling using grounded credits.
 
+**Bounded labeling runs.** To try 200 commands, add this field to
+`labeling.batch.priority_screen` in the dataset registration:
+
+```json
+"cluster_sample": {"limit": 200, "seed": 42}
+```
+
+Optionally set `per_cluster` (for example `3`) to cap representatives from
+each `(priority_family, operation_prefix)` pair. The sampler takes one original
+from each nonempty cluster before returning for a second. The seed orders both
+clusters and members reproducibly from stable IDs, independent of input row
+order. It selects exactly `limit` when the eligible pool and cluster caps
+permit; otherwise it takes all available slots without replacement.
+
+Materialize through `datasets/reranked_commands` to preview the full ranking:
+positive `sample_position` values identify the cohort and zero marks the rest.
+Then materialize `datasets/labeling_attempts`. Only cohort members can reach the
+usefulness screen, grounding or label outputs. Existing quota stops still apply.
+Omit `cluster_sample` to label the full pool. For an offline 200-command run:
+
+```sh
+python3 scripts/stack.py --env-file "$deployment_env" e2e \
+  tests/e2e/test_labeling_priority.py::LabelingPriorityTests::test_200_cluster_sample_reaches_screen_and_grounded_labels \
+  --image "codebench/app:$sha"
+```
+
 The reranker never calls a model. In `datasets/labeling_attempts`, CAT-3 uses
 one structured, retrieval-free producer call per screened command. The model
 sees only the configured risks and that command and context, and returns
