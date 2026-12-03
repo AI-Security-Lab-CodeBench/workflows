@@ -60,7 +60,7 @@ _VALIDATOR: type[Validator] = Draft202012Validator
 
 class _Example(NamedTuple):
     key: tuple[str, str]
-    partition: str
+    partition: str | None
     output: BaseModel
 
 
@@ -80,7 +80,8 @@ class _LegacyEvalSettings(ConfigArtifact):
 def _private_asset(item: _Example) -> AssetsDefinition:
     @asset(
         key=AssetKey(item.key),
-        partitions_def=RULES_PARTITIONS if item.partition == "codebench" else CAPTURE_PARTITIONS,
+        partitions_def=(None if item.partition is None else
+                        RULES_PARTITIONS if item.partition == "codebench" else CAPTURE_PARTITIONS),
         io_manager_key="config_run_io_manager",
         dagster_type=mapping_type(type(item.output)),
     )
@@ -178,7 +179,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
             category="CAT-3", runtime=runtime, agent=agent, guide_sha256=pins.guide_sha256,
         )),
         *(
-            _Example(tuple(key.path), "codebench", RulesSampleSettings(selection=policy.sample, sources=manifests))
+            _Example(tuple(key.path), None, RulesSampleSettings(selection=policy.sample, sources=manifests))
             for key in (
                 sample_key("train"), sample_key("test"),
                 mapping_key(sample_scope("train")), mapping_key(sample_scope("test")),
@@ -196,19 +197,19 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         _Example(("datasets", "map_rules_dedup_config"), "codebench", RulesDedupSettings(
             policy=policy, runtime=runtime, agent=agent, train_sources=manifests,
         )),
-        _Example(("datasets", "map_rules_finalize_config"), "codebench", RulesFinalizeSettings(
+        _Example(("datasets", "map_rules_finalize_config"), None, RulesFinalizeSettings(
             policy=policy, runtime=runtime, train_sources=manifests,
         )),
-        _Example(("datasets", "map_rules_eval_config"), "codebench", RulesEvalSettings(
+        _Example(("datasets", "map_rules_eval_config"), None, RulesEvalSettings(
             policy=policy, runtime=runtime, train_sources=manifests, test_sources=manifests,
         )),
-        _Example(("codebench", "rules_dedup"), "codebench", RulesDedupArtifact(
+        _Example(("codebench", "rules_dedup"), None, RulesDedupArtifact(
             pins=pins, result=DedupResult(
                 corpus_digest=pins.train.digest, runtime_version=runtime.version, nominations=(),
                 decisions=(), remaining_nominations=(), packages=(package,),
             ),
         )),
-        _Example(("codebench", "rules_finalize"), "codebench", FinalizedRules(
+        _Example(("codebench", "rules_finalize"), None, FinalizedRules(
             pins=pins, bundle=Bundle(rules=(rule, commented, named)), bundle_sha256=_BUNDLE_SHA,
             training=TrainFingerprint(digest=pins.train.digest, categories=("CAT-3",), command_hashes=()),
         )),
@@ -225,29 +226,34 @@ def _materialize_parquet(home: Path, instance: DagsterInstance) -> str:
     (registration / f"{revision}.json").write_bytes(payload)
     (registration / "current").write_text(revision, encoding="ascii")
 
-    @asset(key=["codebench", "rules_eval"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
+    @asset(key=["codebench", "rules_eval"], io_manager_key="train_table_io")
     def metrics() -> pd.DataFrame:
         return pd.DataFrame({"metric": ["support"], "value": [5.0]})
 
-    @asset(key=["codebench", "rules_eval_report"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
+    @asset(key=["codebench", "rules_eval_report"], io_manager_key="train_table_io")
     def report() -> pd.DataFrame:
         return pd.DataFrame({"report_digest": [_BUNDLE_SHA]})
 
     rows = pd.DataFrame({"command": ["pwd", "pwd"], "source": ["z-source", "a-source"]})
 
-    @asset(key=["train", "merged_rows"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
+    @asset(key=["train", "merged_rows"], io_manager_key="train_table_io")
     def merged() -> pd.DataFrame:
         return rows
 
     resources = {"train_table_io": dataset_storage_io(home, review=False, dataset_id="codebench")}
+
+    @asset(key=["train", "merged_rows"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
+    def historical_merge() -> pd.DataFrame:
+        return rows
+
     assert materialize(
-        [metrics, report, merged], instance=instance, partition_key="codebench", resources=resources,
+        [historical_merge], instance=instance, partition_key="codebench", resources=resources,
     ).success
     archived = instance.get_latest_materialization_event(merged.key)
     assert archived is not None and archived.asset_materialization is not None
     digest = archived.asset_materialization.metadata["codebench/content_digest"].value
     rows = pd.DataFrame({"command": ["date"], "source": ["new-source"]})
-    assert materialize([merged], instance=instance, partition_key="codebench", resources=resources).success
+    assert materialize([metrics, report, merged], instance=instance, resources=resources).success
     return digest
 
 
@@ -257,7 +263,7 @@ def _partitions(client: TestClient, key: tuple[str, str]) -> tuple[str | None, .
     return ArtifactPartitions.model_validate_json(response.content).partitions
 
 
-def _query(client: TestClient, target: tuple[tuple[str, str], str]) -> ArtifactJSON | ArtifactTable:
+def _query(client: TestClient, target: tuple[tuple[str, str], str | None]) -> ArtifactJSON | ArtifactTable:
     key, partition = target
     assert partition in _partitions(client, key)
     response = client.post("/artifacts/data", headers=_HEADERS, json={
@@ -276,7 +282,7 @@ def _query(client: TestClient, target: tuple[tuple[str, str], str]) -> ArtifactJ
     return result
 
 
-def _object(client: TestClient, key: tuple[str, str], partition: str) -> dict[str, JsonValue]:
+def _object(client: TestClient, key: tuple[str, str], partition: str | None) -> dict[str, JsonValue]:
     data = _query(client, (key, partition))
     assert isinstance(data, ArtifactJSON) and isinstance(data.value, dict)
     return data.value
@@ -305,7 +311,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
         pattern_example = next(item for item in examples if item.key == ("codebench", "patterns_capture"))
         alias_key = ("examples", "aliased_pattern_capture")
         alias = _private_asset(pattern_example._replace(key=alias_key))
-        for partition in ("codebench", "CAT-3", "CAT-4"):
+        for partition in (None, "codebench", "CAT-3", "CAT-4"):
             assert materialize(
                 [_private_asset(item) for item in examples if item.partition == partition],
                 instance=instance, resources=resources, partition_key=partition,
@@ -319,8 +325,8 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             registered = _object(client, ("codebench", "rules_registration"), "codebench")
             assert registered["registration"]["categories"] == ["CAT-3", "CAT-4"]
             cells = (
-                (("codebench", "rules_eval"), "codebench", "value", 5.0),
-                (("codebench", "rules_eval_report"), "codebench", "report_digest", _BUNDLE_SHA),
+                (("codebench", "rules_eval"), None, "value", 5.0),
+                (("codebench", "rules_eval_report"), None, "report_digest", _BUNDLE_SHA),
             )
             internal = {
                 tuple(key.path) for key in (
@@ -352,11 +358,11 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             assert pattern["receipt"]["positive_ids"] == [f"train:{'b' * 64}:0"]
             assert '"format":"codebench-train-row"' in patterns.data_schema.model_dump_json()
             train = ("train", "merged_rows")
-            current = _query(client, (train, "codebench"))
+            current = _query(client, (train, None))
             assert isinstance(current, ArtifactTable) and current.snapshot_id != archived
             for offset, expected_source in enumerate(("z-source", "a-source")):
                 response = client.post("/artifacts/data", headers=_HEADERS, json={
-                    "asset_key": train, "partition_key": "codebench", "snapshot_id": archived,
+                    "asset_key": train, "snapshot_id": archived,
                     "query": {"offset": offset, "limit": 1},
                 })
                 assert response.status_code == 200
@@ -368,7 +374,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             assert _partitions(client, capture) == ("CAT-3", "CAT-4")
             captured = _object(client, capture, "CAT-3")["result"]["batches"][0]["rules"]
             assert len(captured) == 2 and all("when" not in item["package"]["rule"] for item in captured)
-            finalized = _object(client, ("codebench", "rules_finalize"), "codebench")["bundle"]["rules"]
+            finalized = _object(client, ("codebench", "rules_finalize"), None)["bundle"]["rules"]
             assert len(finalized) == 3 and all("when" not in rule for rule in finalized)
             assert _object(client, capture, "CAT-4")["result"]["batches"][0]["rules"] == []
             instance.delete_dynamic_partition("codebench_train_categories", "CAT-4")
@@ -386,8 +392,8 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
                 runtime=settings.runtime, test=settings.test,
             )
             assert materialize(
-                [_private_asset(_Example(holdout_config, "codebench", legacy_eval))],
-                instance=instance, resources=resources, partition_key="codebench",
+                [_private_asset(_Example(holdout_config, None, legacy_eval))],
+                instance=instance, resources=resources,
             ).success
-            historical = _object(client, holdout_config, "codebench")
+            historical = _object(client, holdout_config, None)
             assert historical["test"]["row_count"] == 5

@@ -35,7 +35,7 @@ def inventory_authorization(
     stage = descriptor.declared_stages[0]
     schema = SourceDocumentsTable if descriptor.index is None else SourceCatalogTable
     binding = inventory_materialization(manager, instance, registered, branch)
-    reference = manager.reference_at(asset_path(stage, branch), registered.dataset_id)
+    reference = manager.reference_at(asset_path(stage, branch), registered.rules.category_id)
     if binding.catalog_digest != reference.digest:
         raise HumanReviewError("stale", "Source inventory reference differs from its materialization")
     value = manager.read_version(reference)
@@ -48,23 +48,23 @@ def inventory_authorization(
 def inventory_materialization(
     manager: DataFrameIOManager, instance: DagsterInstance, registered: DeclaredGlobalConfig, branch: Branch
 ) -> SourceInventoryAuthorization:
-    dataset_id = registered.dataset_id
+    partition = registered.rules.category_id
     stage = BRANCH_BY_NAMESPACE[branch].declared_stages[0]
     config = registered.source_config(branch)
     require_source_rights(config)
     expected = manager.stage_signature(stage, collection_operation(branch, stage).project(config), {})
     key = AssetKey(asset_path(stage, branch))
-    record = current_materialization(instance, key, dataset_id)
+    record = current_materialization(instance, key, partition)
     if record is None or (materialization := record.asset_materialization) is None:
         raise HumanReviewError("pending", f"Materialize {stage} before processing its inventory")
     reference = materialized_reference(instance, record)
     if (
         materialization.metadata.get("input_fingerprint") != TextMetadataValue(expected)
-        or manager.reference_at(key.path, dataset_id) != reference
+        or manager.reference_at(key.path, partition) != reference
     ):
         raise HumanReviewError("stale", "Source inventory changed")
     return SourceInventoryAuthorization(
-        dataset_id=dataset_id,
+        dataset_id=registered.dataset_id,
         branch=branch,
         catalog_digest=reference.digest,
         inventory_signature=expected,

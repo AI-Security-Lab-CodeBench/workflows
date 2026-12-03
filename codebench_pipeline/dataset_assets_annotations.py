@@ -55,11 +55,11 @@ from codebench_pipeline.storage import IntegrityError
 
 
 def bind_labeling(
-    partition: str, config: GuardedLabelingConfig, runtime: LabelingRuntime, storage: DataFrameIOManager,
+    config: GuardedLabelingConfig, runtime: LabelingRuntime, storage: DataFrameIOManager,
 ) -> GuardedLabeling:
     settings = config.labeling_attempts
     if settings.batch.uses_guarded_transport:
-        paths = runtime.require_current(partition, storage)
+        paths = runtime.require_current(storage)
         batch = settings.batch.bind_capacity(paths.state_directory, paths.expected_model_path)
     else:
         batch = settings.batch.bind_capacity()
@@ -90,7 +90,7 @@ def annotation_assets() -> list[AssetsDefinition]:
             policy = settings.batch.priority_screen
             screen = None
             if policy is not None and policy.screening_enabled:
-                labeling = bind_labeling(context.partition_key, mapped_config, labeling_runtime, dataset_io_manager)
+                labeling = bind_labeling(mapped_config, labeling_runtime, dataset_io_manager)
                 scratch = Path(mkdtemp(prefix="dataset-screen-", dir=root))
                 deduplicated_commands.scratch = scratch
 
@@ -133,7 +133,7 @@ def annotation_assets() -> list[AssetsDefinition]:
         if reranked_commands.attempt is None:
             raise IntegrityError("Labeling input hooks did not prepare the attempt")
         signature, scratch_root = reranked_commands.attempt
-        labeling = bind_labeling(context.partition_key, mapped_config, labeling_runtime, dataset_io_manager)
+        labeling = bind_labeling(mapped_config, labeling_runtime, dataset_io_manager)
         batch = labeling.batch
         expected_model_path = batch.require_capacity().expected_model_path if batch.uses_guarded_transport else None
         identity = labeling_generation_identity(context.partition_key, signature, expected_model_path)

@@ -53,10 +53,9 @@ def review_input_manager(context: InputContext) -> DecisionInput | ReleaseInput:
         token = CompletionToken.model_validate_json(manager.review_token)
     except ValidationError as error:
         raise HumanReviewError("stale", "Invalid completion authorization") from error
-    dataset_id = context.asset_partition_key
     run_id = context.step_context.run_id
     manager.bind_configuration_producer(context)
-    registered = manager.run_configuration(run_id, dataset_id)
+    registered = manager.run_configuration(run_id, context.asset_partition_key)
     home = Path(manager.review_home)
     snapshots = ReviewSnapshots.for_manager(home, DatasetDataService(home, context.instance), manager)
     table = manager.load_input(context)

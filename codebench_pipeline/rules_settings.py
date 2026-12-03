@@ -2,13 +2,11 @@ from typing import Final, Self
 
 from dagster import (
     AssetExecutionContext,
-    AssetIn,
     AssetKey,
     AssetsDefinition,
     DataVersion,
     DynamicPartitionsDefinition,
     Output,
-    SpecificPartitionsPartitionMapping,
     StaticPartitionsDefinition,
     asset,
 )
@@ -16,9 +14,8 @@ from pydantic import Field, model_validator
 
 from codebench_pipeline.command_similarity import DEFAULT_COMMAND_SIMILARITY, CommandSimilarity
 from codebench_pipeline.config_assets import (
-    GLOBAL_CONFIG,
-    REGISTERED_CONFIG_TYPE,
     RegisteredConfig,
+    benchmark_registered_input,
     mapping_key,
     mapping_type,
 )
@@ -207,10 +204,7 @@ def _split_sources(config: TrainConfig | None, split: str) -> MergeSettings:
 
 
 def rules_mappings() -> list[AssetsDefinition]:
-    inputs = {"global_config": AssetIn(
-        key=GLOBAL_CONFIG, dagster_type=REGISTERED_CONFIG_TYPE,
-        partition_mapping=SpecificPartitionsPartitionMapping([CODEBENCH_DATASET_ID]),
-    )}
+    inputs = {"global_config": benchmark_registered_input()}
 
     @asset(
         key=mapping_key("rules_train_sample"),

@@ -60,8 +60,8 @@ def prepare_review_queue(
     home = Path(dataset_io_manager.review_home)
     context_run = context.step_context
     instance = context_run.instance
-    dataset_id = context.asset_partition_key
-    registered = dataset_io_manager.run_configuration(context.run_id, dataset_id)
+    partition = context.asset_partition_key
+    registered = dataset_io_manager.run_configuration(context.run_id, partition)
     policy = registered.review_queue_config()
     if context.output_metadata.get("review_policy_digest") != TextMetadataValue(
         sha256(policy.model_dump_json().encode())
@@ -71,7 +71,7 @@ def prepare_review_queue(
         build_input_context(
             instance=instance,
             asset_key=AssetKey(["datasets", "category_eligible_annotations"]),
-            partition_key=dataset_id,
+            partition_key=partition,
             asset_partitions_def=DATASET_PARTITIONS,
         )
     )
@@ -104,7 +104,7 @@ def prepare_review_queue(
 
     batch = ReviewWorkflow(
         dataset_io_manager.review_store, annotation_stage(), AnnotationReviewSource(snapshots, capture)
-    ).prepare(dataset_id, empty_queue_actor="automatic low-uncertainty policy")
+    ).prepare(registered.dataset_id, empty_queue_actor="automatic low-uncertainty policy")
     match cached.metadata:
         case {
             "cache_hit": BoolMetadataValue() as hit,
@@ -130,8 +130,8 @@ def write_review_queue(
     """Publish only if the prepared batch still owns the queue under the writer lock."""
     prepared = prepare_review_queue(context, manager, queue)
     reference = manager.persist_value(prepared)
-    with manager.review_store.transaction(timeout=10, dataset_id=context.asset_partition_key) as tx:
-        batch = tx.get_current_batch(context.asset_partition_key, "annotations", compact=True)
+    with manager.review_store.transaction(timeout=10, dataset_id=manager.registered_dataset_id) as tx:
+        batch = tx.get_current_batch(manager.registered_dataset_id, "annotations", compact=True)
         if prepared.attrs.get(REVIEW_PREPARATION) != {
             "batch_id": batch.batch_id,
             "snapshot_id": batch.snapshot.snapshot_id,

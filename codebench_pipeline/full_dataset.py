@@ -23,7 +23,7 @@ from pandera.typing import DataFrame
 from pydantic import Field, TypeAdapter, model_validator
 from pydantic_core import PydanticCustomError
 
-from codebench_pipeline.config_assets import GLOBAL_CONFIG, ConfigRunIOManager, current_configuration_record
+from codebench_pipeline.config_assets import ConfigRunIOManager
 from codebench_pipeline.dataframe_io import AssetReference, DataFrameIOManager, materialized_reference
 from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.dataset_registry import DatasetRegistry
@@ -188,8 +188,7 @@ def full_dataset(
         raise IntegrityError("Full dataset publication requires the configured storage managers")
     bundle = FullDatasetBundle(train=train.member, test=test.member)
     revision = bundle.train.registration_digest
-    config_record = current_configuration_record(context.instance, GLOBAL_CONFIG, CODEBENCH_DATASET_ID)
-    registered = config_io.registered(config_record.run_id, materialization=config_record)
+    registered = config_io.benchmark_config(context.instance)
     if registered.dataset_id != CODEBENCH_DATASET_ID or registered.registration_digest != revision:
         raise IntegrityError("The full dataset inputs differ from the materialized registration")
     for selection, config in ((train, registered.train), (test, registered.test)):

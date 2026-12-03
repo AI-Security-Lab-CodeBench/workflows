@@ -46,7 +46,7 @@ class ReviewQueries(ReviewRepository):
     ) -> tuple[ReviewPartition, ...]:
         rows = self.connection.execute(
             """SELECT dataset_id,artifact_id,scope_id,invalidated IS NOT NULL AS invalidated,
-                CASE WHEN artifact_id='' THEN dataset_id
+                CASE WHEN artifact_id='' THEN coalesce(data->'snapshot'->>'partition_key', dataset_id)
                     ELSE data->'snapshot'->>'partition_key' END AS partition_key
                 FROM review_batches WHERE review_stage=%s AND current AND prepared IS NOT NULL
                 AND (%s::text IS NULL OR artifact_id=%s) AND (%s::text IS NULL OR scope_id=%s)

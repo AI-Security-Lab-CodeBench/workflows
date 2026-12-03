@@ -51,7 +51,7 @@ from codebench_pipeline.storage import IntegrityError
 
 
 def source_run(context: AssetExecutionContext, storage: DataFrameIOManager) -> RepositoryRun:
-    return storage.repository_run(context.partition_key, context.run_id)
+    return storage.repository_run(storage.registered_dataset_id, context.run_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +105,7 @@ def declared_source_assets(branch: CollectionBranch) -> list[AssetsDefinition]:
                     if inference.inference_mode == "guarded":
                         if inference.capacity is None:
                             raise IntegrityError("Guarded discovery requires scoped capacity")
-                        paths = labeling_runtime.require_current(context.partition_key, dataset_io_manager)
+                        paths = labeling_runtime.require_current(dataset_io_manager)
                         capacity = inference.capacity.bind(paths.state_directory, paths.expected_model_path)
                     key_env = inference.model.api_key_env
                     discovery = DiscoveryModel(

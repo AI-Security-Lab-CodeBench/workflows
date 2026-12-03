@@ -140,7 +140,7 @@ class ArtifactCurrentness:
                     registered = config.registered(producer.run_id, materialization=producer)
                 except (IntegrityError, ValidationError):
                     return None
-                return registered.registration_digest if registered.dataset_id == partition else None
+                return registered.registration_digest if partition in (registered.rules.category_id, registered.dataset_id) else None
 
         if isinstance(materialization.metadata.get(TABLE_REGISTRATION_METADATA), TextMetadataValue):
             return materialization_registration(record)
@@ -196,9 +196,10 @@ class ArtifactCurrentness:
             return True
         partition = materialization.partition
         try:
-            if not self.registry.location(partition).has_declared_collection:
+            dataset_id = self.registry.producing_dataset(partition)
+            if not self.registry.location(dataset_id).has_declared_collection:
                 return True
-            spec = self.registry.get_snapshot(partition)
+            spec = self.registry.get_snapshot(dataset_id)
             registered = DeclaredGlobalConfig.from_spec(spec)
             return not self.record_current(record, registered, spec.storage, reference, value)
         except (FileNotFoundError, HumanReviewError, IntegrityError, ValidationError):
@@ -213,7 +214,7 @@ class ArtifactCurrentness:
         value: pd.DataFrame | CategoryRules | None = None,
     ) -> bool:
         materialization = record.asset_materialization
-        if materialization is None or materialization.partition != registered.dataset_id:
+        if materialization is None or materialization.partition != registered.rules.category_id:
             return False
         key = materialization.asset_key
         stage = "/".join(key.path[1:])
@@ -241,7 +242,7 @@ class ArtifactCurrentness:
                 registered, stage, source_branch
             ):
                 return False
-        if not self.native_lineage_current(key, registered.dataset_id, source_branch):
+        if not self.native_lineage_current(key, registered.rules.category_id, source_branch):
             return False
         if stage == "category_rules":
             if version.value != fingerprint(registered.rules.model_dump_json()):
@@ -259,7 +260,7 @@ class ArtifactCurrentness:
             ):
                 return False
         manager = DataFrameIOManager.from_environment(storage)
-        if manager.reference_at(key.path, registered.dataset_id) != reference:
+        if manager.reference_at(key.path, registered.rules.category_id) != reference:
             return False
         if source_branch is not None or stage in {"human_review_queue", "human_review_decisions"}:
             table = manager.read_version(reference) if value is None else value

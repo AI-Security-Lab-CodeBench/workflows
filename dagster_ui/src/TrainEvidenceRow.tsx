@@ -9,8 +9,7 @@ import {useResource} from './useResource';
 import styles from './ui.module.css';
 
 const trainAsset = ['train', 'merged_rows'] as const;
-const trainPartition = 'codebench';
-const trainResponse = artifactResponse(trainAsset, trainPartition);
+const trainResponse = artifactResponse(trainAsset, null);
 
 export function trainRowReference(value: JsonValue) {
   if (typeof value !== 'string') {return undefined;}
@@ -24,7 +23,7 @@ export function TrainEvidenceRow({reference, onClose}: {
   readonly reference: NonNullable<ReturnType<typeof trainRowReference>>; readonly onClose: () => void;
 }) {
   const body = useMemo(() => ({
-    asset_key: trainAsset, partition_key: trainPartition, snapshot_id: reference.snapshot,
+    asset_key: trainAsset, partition_key: null, snapshot_id: reference.snapshot,
     query: {...initialQuery, offset: reference.index, limit: 1},
   }), [reference.index, reference.snapshot]);
   const result = useResource('/artifacts/data', trainResponse, body, 0);

@@ -80,23 +80,71 @@ class DatasetRegistry:
     def __init__(self, home: Path) -> None:
         self.root = home.resolve() / "dataset-specifications"
 
+    @property
+    def category_bindings(self) -> Path:
+        return self.root.parent / "crawl-categories"
+
+    def active_datasets(self) -> list[str]:
+        return [self.dataset_for_partition(path.name) for path in sorted(self.category_bindings.glob("CAT-*"))]
+
+    def bind_category(self, spec: DatasetBuildSpec) -> None:
+        """Activate an already registered specification during a partition migration."""
+        self.category_bindings.mkdir(parents=True, exist_ok=True)
+        with exclusive(self.category_bindings / ".lock"):
+            if self.current_revision(spec.dataset_id) != fingerprint(spec.model_dump_json()):
+                raise IntegrityError("Cannot activate an outdated registration")
+            self._check_category_owner(spec)
+            self._publish_category(spec)
+
+    def _check_category_owner(self, spec: DatasetBuildSpec) -> None:
+        path = self.category_bindings / spec.rules.category_id
+        if path.exists() and self.dataset_for_partition(path.name) != spec.dataset_id:
+            raise IntegrityError(f"Crawl category {path.name} already has an active registration")
+
+    def _publish_category(self, spec: DatasetBuildSpec) -> None:
+        temporary = self.category_bindings / ".new"
+        temporary.write_text(spec.dataset_id, encoding="ascii")
+        os.replace(temporary, self.category_bindings / spec.rules.category_id)
+
+    def dataset_for_partition(self, partition: str) -> str:
+        key = TypeAdapter(Identifier).validate_python(partition)
+        return TypeAdapter(Identifier).validate_python((self.category_bindings / key).read_text(encoding="ascii"))
+
+    def get_for_category(self, partition: str) -> DatasetBuildSpec:
+        spec = self.get(self.dataset_for_partition(partition))
+        if spec.rules.category_id != partition:
+            raise IntegrityError("Crawl partition disagrees with its registered category")
+        return spec
+
+    def producing_dataset(self, partition: str) -> str:
+        """Historical events used their registration ID as the partition key."""
+        try:
+            return self.dataset_for_partition(partition)
+        except FileNotFoundError:
+            return partition
+
     def register(self, spec: DatasetBuildSpec) -> str:
         spec = DatasetBuildSpec.model_validate_json(spec.model_dump_json())
         if not spec.has_declared_collection:
             raise IntegrityError("Only declared collection specifications can be registered")
+        self.category_bindings.mkdir(parents=True, exist_ok=True)
         directory = self.root / spec.dataset_id
         version = fingerprint(spec.model_dump_json())
         directory.mkdir(parents=True, exist_ok=True)
         with (
+            exclusive(self.category_bindings / ".lock"),
             HumanReviewStore(self.root.parent).transaction(dataset_id=spec.dataset_id) as tx,
             exclusive(directory / ".lock"),
         ):
+            self._check_category_owner(spec)
             target = directory / f"{version}.json"
             if not target.exists():
                 target.write_text(spec.model_dump_json(indent=2), encoding="utf-8")
             temporary = directory / ".current"
             pointer = directory / "current"
             previous = self.current_revision(spec.dataset_id) if pointer.exists() else None
+            if previous is not None and self._stored_spec(spec.dataset_id, previous).rules.category_id != spec.rules.category_id:
+                raise IntegrityError("A registered dataset cannot switch crawl categories")
             if previous != version and (
                 previous is None
                 or self._stored_spec(spec.dataset_id, previous).model_dump_json(exclude={"revision"})
@@ -105,6 +153,7 @@ class DatasetRegistry:
                 tx.invalidate(spec.dataset_id, "Registered dataset configuration changed")
             temporary.write_text(version, encoding="ascii")
             os.replace(temporary, pointer)
+            self._publish_category(spec)
         return spec.dataset_id
 
     def current_revision(self, dataset_id: str) -> Digest:

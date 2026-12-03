@@ -80,13 +80,13 @@ def current_candidates(
     branch = descriptor.namespace
     config = registered.source_config(branch)
     require_source_rights(config)
-    dataset_id = registered.dataset_id
+    partition = registered.rules.category_id
     key = AssetKey(["datasets", *descriptor.terminal.split("/")])
-    record = current_materialization(instance, key, dataset_id)
+    record = current_materialization(instance, key, partition)
     if record is None:
         raise HumanReviewError("pending", f"Materialize {descriptor.terminal} before merging")
     reference = materialized_reference(instance, record)
-    if manager.reference_at(key.path, dataset_id) != reference:
+    if manager.reference_at(key.path, partition) != reference:
         raise HumanReviewError("stale", "Branch candidates differ from their recorded output")
     stored = manager.read_version(reference)
     if not isinstance(stored, pd.DataFrame):
@@ -99,11 +99,11 @@ def current_candidates(
         ):
             raise HumanReviewError("stale", "Branch candidates belong to an earlier inventory")
         capture_key = AssetKey(asset_path(descriptor.capture, branch))
-        capture_record = current_materialization(instance, capture_key, dataset_id)
+        capture_record = current_materialization(instance, capture_key, partition)
         if capture_record is None:
             raise HumanReviewError("pending", f"Materialize {descriptor.capture} before merging")
         capture_ref = materialized_reference(instance, capture_record)
-        if manager.reference_at(capture_key.path, dataset_id) != capture_ref:
+        if manager.reference_at(capture_key.path, partition) != capture_ref:
             raise HumanReviewError("stale", "Source capture differs from its recorded output")
         inputs["source_documents"] = AssetSnapshot(capture_ref, manager.read_version(capture_ref))
     expected = manager.stage_signature(
@@ -136,7 +136,7 @@ def available_candidates(
                 raise
             state = pending_branch_state(
                 instance,
-                registered.dataset_id,
+                registered.rules.category_id,
                 tuple(stage_name(stage, branch) for stage in descriptor.declared_stages),
             )
             binding[branch] = {"state": state}

@@ -42,11 +42,11 @@ class LabelingPriorityTests(TestCase):
         refresh_registered_configuration(spec.dataset_id, home)
         instance = self.enterContext(dataset_instance(home))
         cycle = NativeDatasetCycle(home)
-        cycle.drain(instance, prepare_only=True, partition=spec.dataset_id)
+        cycle.drain(instance, prepare_only=True, partition=spec.rules.category_id)
         job = cycle.definitions.get_implicit_global_asset_job_def()
         key = AssetKey(["datasets", "reranked_commands"])
         with patch("codebench_pipeline.dataset_assets_annotations.bind_labeling", side_effect=AssertionError):
-            job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[
+            job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[
                 AssetKey(["datasets", "map_labeling_attempts_config"]), key])
         service = DatasetDataService(home, instance)
         before = FilteredCommandsTable.validate(service.read_current(spec.dataset_id, "deduplicated_commands").value)
@@ -59,7 +59,7 @@ class LabelingPriorityTests(TestCase):
             before.set_index("candidate_id").sort_index())
         assert set(ranked.screen_quality) == {"disabled"} and not ranked.screen_position.any()
         assert not fixture.remote_rows
-        job.execute_in_process(instance=instance, partition_key=spec.dataset_id,
+        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id,
                                asset_selection=[AssetKey(["datasets", "labeling_attempts"])])
         assert set(fixture.remote_rows) == set(ranked.candidate_id)
 
@@ -117,18 +117,18 @@ class LabelingPriorityTests(TestCase):
 
         fixture.inference.side_effect = capture
         cycle = NativeDatasetCycle(home)
-        cycle.drain(instance, prepare_only=True, partition=spec.dataset_id)
+        cycle.drain(instance, prepare_only=True, partition=spec.rules.category_id)
         job = cycle.definitions.get_implicit_global_asset_job_def()
         screen_key = AssetKey(["datasets", "reranked_commands"])
         mapping = AssetKey(["datasets", "map_labeling_attempts_config"])
-        job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[mapping, screen_key])
+        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[mapping, screen_key])
         assert not fixture.remote_rows and len(screened) == 3
         assert instance.get_latest_materialization_event(AssetKey(["datasets", "labeling_attempts"])) is None
         # A screen cache hit should not require any producer requests.
-        job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[screen_key])
+        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[screen_key])
         assert len(screened) == 3
         with patch("guarded_labeling_fixture.tool_reply", side_effect=resolved):
-            job.execute_in_process(instance=instance, partition_key=spec.dataset_id,
+            job.execute_in_process(instance=instance, partition_key=spec.rules.category_id,
                                    asset_selection=[AssetKey(["datasets", "labeling_attempts"])])
         data = DatasetDataService(home, instance)
         commands = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
@@ -165,7 +165,7 @@ class LabelingPriorityTests(TestCase):
         refresh_registered_configuration(spec.dataset_id, home)
         instance = self.enterContext(dataset_instance(home))
         cycle = NativeDatasetCycle(home)
-        cycle.drain(instance, prepare_only=True, partition=spec.dataset_id)
+        cycle.drain(instance, prepare_only=True, partition=spec.rules.category_id)
         job = cycle.definitions.get_implicit_global_asset_job_def()
         screen_key = AssetKey(["datasets", "reranked_commands"])
         requests: list[int] = []
@@ -184,11 +184,11 @@ class LabelingPriorityTests(TestCase):
             }]}).encode(), None)
 
         fixture.inference.side_effect = capture
-        rejected = job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[
+        rejected = job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[
             AssetKey(["datasets", "map_labeling_attempts_config"]), screen_key], raise_on_error=False)
         assert not rejected.success
         assert instance.get_latest_materialization_event(screen_key) is None
-        job.execute_in_process(instance=instance, partition_key=spec.dataset_id, asset_selection=[screen_key])
+        job.execute_in_process(instance=instance, partition_key=spec.rules.category_id, asset_selection=[screen_key])
         result = DatasetDataService(home, instance).read_current(spec.dataset_id, "reranked_commands").value
         rows = RerankedCommandsTable.validate(result).query("screen_position > 0")
         assert requests == [3, 3] and len(rows) == 3 and rows.command.equals(rows.screen_operation)

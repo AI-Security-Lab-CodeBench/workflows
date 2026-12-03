@@ -96,12 +96,12 @@ def _release_request(
                 return CompletionEffect()
             raise
     identity = fingerprint(token.model_dump(mode="json"))
-    tags = {"dagster/partition": token.dataset_id, "human_review/completion": identity}
+    tags = {"dagster/partition": spec.rules.category_id, "human_review/completion": identity}
     runs = instance.get_runs(filters=RunsFilter(job_name="release_dataset", tags=tags), limit=1)
     if runs and not runs[0].is_finished:
         return CompletionEffect(run_id=runs[0].run_id)
     return RunRequest(
-        partition_key=token.dataset_id,
+        partition_key=spec.rules.category_id,
         run_key=identity,
         run_config=release_run_config(spec, token).to_config_dict(),
         tags=tags,
@@ -111,7 +111,7 @@ def _release_request(
 def dataset_release_requests(context: SensorEvaluationContext, home: Path) -> SensorResult:
     store = HumanReviewStore(home)
     requests: list[RunRequest] = []
-    for key in DatasetRegistry(home).keys():
+    for key in DatasetRegistry(home).active_datasets():
         try:
             with store.reader() as tx:
                 batch = tx.get_current_batch(key, "annotations")
@@ -189,7 +189,7 @@ class ReleaseRunner:
         try:
             result = job.execute_in_process(
                 instance=self.instance,
-                partition_key=token.dataset_id,
+                partition_key=spec.rules.category_id,
                 run_config=release_run_config(spec, token),
             )
         except DagsterUserCodeExecutionError as error:

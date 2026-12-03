@@ -178,7 +178,7 @@ class AdvisoryRiskReleaseTests(TestCase):
 
         fixture.inference.side_effect = infer
         with patch("guarded_labeling_fixture.tool_reply", side_effect=fixture_reply):
-            NativeDatasetCycle(home).drain(instance, partition=spec.dataset_id)
+            NativeDatasetCycle(home).drain(instance, partition=spec.rules.category_id)
         self.assertEqual(
             observed_hints,
             {
@@ -204,6 +204,9 @@ class AdvisoryRiskReleaseTests(TestCase):
             self.assertEqual(row.values["risk_candidates"], ["CAT-3.1"])
         self.assertEqual([r.values["failure_code"] for r in failures.page.rows], ["grounding_missing"])
         service = ReviewService(home, data, ReleaseRunner(home, instance))
+        assert [(entry.dataset_id, entry.partition_key) for entry in service.partitions()] == [
+            (spec.dataset_id, spec.rules.category_id)
+        ]
         view = service.view(query)
         (review,) = view.page.rows
         self.assertEqual(review.values["command"], "docker compose ps")

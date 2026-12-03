@@ -74,7 +74,7 @@ class CommandSelectionTests(TestCase):
             return fixture.infer(url, body, key, timeout)
 
         fixture.inference.side_effect = capture
-        cycle.drain(instance, through_labeling=True, partition=spec.dataset_id)
+        cycle.drain(instance, through_labeling=True, partition=spec.rules.category_id)
         service = DatasetDataService(home, instance)
 
         def read(stage: str) -> object:
@@ -108,7 +108,7 @@ class CommandSelectionTests(TestCase):
         DatasetRegistry(home).register(spec.model_copy(update={"command_similarity": updated}))
         refresh_registered_configuration(spec.dataset_id, home)
         calls.clear()
-        cycle.drain(instance, through_labeling=True, partition=spec.dataset_id)
+        cycle.drain(instance, through_labeling=True, partition=spec.rules.category_id)
         frozen_output = FilteredCommandsTable.validate(read("deduplicated_commands"))
         assert selection_reconciles(set(eligible["candidate_id"]), frozen_output)
         assert set(frozen.ranked_ids) == calls == set(frozen_output["candidate_id"])
@@ -213,7 +213,7 @@ class CommandSelectionTests(TestCase):
 
         fixture.inference.side_effect = capture
         cycle = NativeDatasetCycle(home)
-        stages = cycle.drain(instance, through_labeling=True, partition=spec.dataset_id)
+        stages = cycle.drain(instance, through_labeling=True, partition=spec.rules.category_id)
         assert "labeling_attempts" in stages and "proposed_annotations" not in stages
         data = DatasetDataService(home, instance)
 
@@ -304,8 +304,8 @@ class CommandSelectionTests(TestCase):
         batches = capture_batches(corpus, tuple(facts), "CAT-3")
         assert {row.id for batch in batches for row in batch.rows} == set(rules_group.selected_ids)
         key = ("datasets", "deduplicated_commands")
-        assert spec.dataset_id in data.artifacts.partitions(ArtifactKey(asset_key=key)).partitions
-        page = data.artifacts.query(ArtifactQuery(asset_key=key, partition_key=spec.dataset_id))
+        assert spec.rules.category_id in data.artifacts.partitions(ArtifactKey(asset_key=key)).partitions
+        page = data.artifacts.query(ArtifactQuery(asset_key=key, partition_key=spec.rules.category_id))
         assert isinstance(page, ArtifactTable)
         assert page.page.total_rows == len(selected)
         assert {row.values["command"] for row in page.page.rows} == set(selected["command"])
@@ -327,7 +327,7 @@ class CommandSelectionTests(TestCase):
             registry.register(spec.model_copy(update=update))
             refresh_registered_configuration(spec.dataset_id, home)
             failure = job.execute_in_process(
-                instance=instance, partition_key=spec.dataset_id, asset_selection=[labeling], raise_on_error=False,
+                instance=instance, partition_key=spec.rules.category_id, asset_selection=[labeling], raise_on_error=False,
             )
             assert not failure.success
             assert any(error in str(event.step_failure_data.error) for event in failure.get_step_failure_events())
@@ -335,26 +335,26 @@ class CommandSelectionTests(TestCase):
 
         registry.register(spec)
         refresh_registered_configuration(spec.dataset_id, home)
-        before = current_materialization(instance, selection, spec.dataset_id)
+        before = current_materialization(instance, selection, spec.rules.category_id)
         assert before is not None
         digest = "b" * 64
         with patch.object(BashGuardAnalyzer, "command_analysis_digest", return_value=digest):
             failure = job.execute_in_process(
-                instance=instance, partition_key=spec.dataset_id, asset_selection=[labeling], raise_on_error=False,
+                instance=instance, partition_key=spec.rules.category_id, asset_selection=[labeling], raise_on_error=False,
             )
             assert not failure.success
             assert any("command parser changed" in str(event.step_failure_data.error)
                        for event in failure.get_step_failure_events())
             assert fixture.inference.call_count == calls
             rerun = job.execute_in_process(
-                instance=instance, partition_key=spec.dataset_id, asset_selection=[selection],
+                instance=instance, partition_key=spec.rules.category_id, asset_selection=[selection],
             )
             assert rerun.success
             (materialization,) = rerun.asset_materializations_for_node(selection.to_python_identifier())
             assert materialization.metadata["cache_hit"].value is False
             rewritten = FilteredCommandsTable.validate(view("deduplicated_commands"))
             assert rewritten.attrs[COMMAND_SELECTION_EVIDENCE]["analyzer_sha256"] == digest
-        after = current_materialization(instance, selection, spec.dataset_id)
+        after = current_materialization(instance, selection, spec.rules.category_id)
         assert after is not None
         assert extract_data_version_from_entry(before.event_log_entry) != extract_data_version_from_entry(
             after.event_log_entry,

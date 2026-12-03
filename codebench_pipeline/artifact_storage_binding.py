@@ -60,7 +60,7 @@ def record_binding(
                 revision = revision or ArtifactCurrentness(home, instance).revision(record)
                 if revision is None:
                     raise IntegrityError("Missing storage binding")
-                storage = registry.storage(materialization.partition, revision=revision)
+                storage = registry.storage(registry.producing_dataset(materialization.partition), revision=revision)
             elif revision is None and {"backend", "prefix"} <= inline.model_fields_set:
                 storage = inline
                 if storage.backend == "local" and "local_root" not in inline.model_fields_set:
