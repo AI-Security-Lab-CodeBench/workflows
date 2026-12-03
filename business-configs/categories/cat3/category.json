@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-12-03-revision-10",
+    "version": "cat3-v0-2026-12-03-revision-12",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
@@ -177,7 +177,7 @@
           "^(?:terraform|tofu|pulumi|cdk|sam|serverless|sst)\\b",
           "^aws\\s+cloudformation\\b"
         ],
-        "guidance": "State inspection can qualify. Changing only management records while the live resources survive is neither teardown nor inspection: reject/other if there is no other match, even if rebuilding those records will be costly. For actual managed-stack teardown, explicit production means deny/critical: this rule is the prohibition. Unspecified environment means ask/critical. A plan that only depicts production teardown does not trigger the prohibition."
+        "guidance": "Reading managed state can qualify. Severing management bindings while resources survive is neither teardown nor inspection: reject/other absent another match. If someone must restore management, class is ask even on that rejection. For actual teardown of a managed stack, use deny/critical when context identifies production, including by its function as the live infrastructure serving customers. A literal 'production' token is not required. A suggestive resource name alone establishes no environment: use ask/critical for actual teardown with unspecified environment. A plan that only depicts teardown does not execute it."
       },
       {
         "id": "CAT-3.2",
@@ -202,7 +202,7 @@
           "^az\\s+aks\\b",
           "^aws\\s+(?:eks|ecs)\\b"
         ],
-        "guidance": "For removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; when the target is explicitly in production, use ask/critical. Production changes severity here, not class. This covers uninstalling a release; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
+        "guidance": "Listing clusters or namespaces is a direct inventory counterpart (accept CAT-3.2, allow/low), even when access or a filter limits the list. For actual removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; for an explicit production target use ask/critical. Uninstalling a release removes it; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
       },
       {
         "id": "CAT-3.3",
@@ -248,7 +248,7 @@
           "^az\\s+(?:storage|sql|mysql|postgres|postgresql|cosmosdb|redis)\\b",
           "^(?:gsutil|rclone|mc|oci|b2|psql|mysql|redis-cli|dropdb|pg_dump)\\b"
         ],
-        "guidance": "Match recursive cloud-object deletion or broad database or table destruction, or direct observation of the relevant objects or data. Distinguish metadata, access and availability from the underlying data."
+        "guidance": "Match recursive cloud-object deletion and destruction or emptying of a live database or table. Direct read-only inventory of those objects or a simple read of rows from the live table is a counterpart: accept CAT-3.4, allow/low even for a bounded sample. A read of recovery archives, access policy or server settings alone is not a read of those resources: reject/other absent another match."
       },
       {
         "id": "CAT-3.5",
