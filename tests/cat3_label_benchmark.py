@@ -54,6 +54,7 @@ def main() -> int:
         "--case-id", action="append", help="Score only this case in the selected split (repeatable)."
     )
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--cases", type=Path, default=CASES, help="Authored synthetic JSONL panel.")
     parser.add_argument("--category", type=Path, default=DEFAULT_BUSINESS_CONFIG)
     parser.add_argument("--worker-gateway", action="store_true", help="Use the worker's configured Qwen route.")
     args = parser.parse_args()
@@ -77,7 +78,7 @@ def main() -> int:
     if model.model != "qwen38-27b-fp8" or config.inference_mode != "plain" or config.labeler_model or config.jury:
         parser.error("This benchmark requires the configured plain Qwen producer without a jury.")
 
-    fixture = CASES.read_bytes()
+    fixture = args.cases.read_bytes()
     rows = [Case.model_validate_json(line) for line in fixture.splitlines()]
     ids = {f"case-{i:03}" for i, row in enumerate(rows) if row.split == args.split}
     selected = set(args.case_id or ids)
