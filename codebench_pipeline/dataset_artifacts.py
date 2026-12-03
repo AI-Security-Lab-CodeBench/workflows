@@ -225,6 +225,17 @@ class DatasetArtifactCatalog:
         is_latest = selected[0].storage_id == latest.storage_id
         state = None if is_latest else "stale"
         if target.asset_key[-1] == "dataset_release" and partition is not None:
+            from codebench_pipeline.dataframe_io import DataFrameIOManager
+            from codebench_pipeline.guarded_publication_certain import RECEIPT, inspect_certain_release
+            from codebench_pipeline.stage_implementation import capture_implementation
+
+            if (digest := text_metadata(selected[0], RECEIPT)) is not None:
+                dataset_id = self.registry.producing_dataset(partition)
+                release = inspect_certain_release(
+                    DataFrameIOManager.from_environment(storage), self.registry.current_revision(dataset_id),
+                    HumanReviewStore(self.home, implementation=capture_implementation()), dataset_id, selected[0], reference, digest,
+                )
+                return ArtifactBinding(storage, reference, release.publication_state if is_latest else "stale", output.model)
             dataset_id = self.registry.producing_dataset(partition)
             branch = asset_branch(target.asset_key)
             review_stages = {annotation_stage_id(branch), automatic_stage_id(branch)}

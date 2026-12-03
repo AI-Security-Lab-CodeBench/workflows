@@ -333,6 +333,7 @@ def stage_configs(settings: DatasetBuildSpec | DeclaredGlobalConfig) -> dict[str
         "labeling_attempts": registered.labeling_config(),
         "proposed_annotations": registered.proposal_config(),
         "labeling_failures": TypedConfig(),
+        "uncertain_candidates": TypedConfig(),
         "deduplicated_annotations": scopes.deduplicated_annotations.deduplication,
         "category_eligible_annotations": registered.eligibility_config(),
         "human_review_queue": registered.review_queue_config(),

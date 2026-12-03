@@ -52,6 +52,8 @@ DECLARED_SOURCE_STAGES: Final = frozenset(
 
 
 HISTORICAL_PROCESSING_STAGES = (
+    "human_review_queue",
+    "human_review_decisions",
     "screened_commands",
     "source_catalog",
     "source_documents",
@@ -82,6 +84,7 @@ FINALIZATION_GROUPS: Final = {
     "labeling_failures": AUDIT_GROUP,
     "deduplicated_annotations": f"{CRAWL_GROUP}/finalization",
     "category_eligible_annotations": f"{CRAWL_GROUP}/finalization",
+    # Historical storage receipts still identify these finalization stages.
     "human_review_queue": f"{CRAWL_GROUP}/finalization",
     "human_review_decisions": f"{CRAWL_GROUP}/finalization",
     "dataset_release": f"{CRAWL_GROUP}/finalization",

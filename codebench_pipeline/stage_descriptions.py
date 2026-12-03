@@ -137,7 +137,7 @@ Each excluded duplicate links to its survivor.
 
 **Input:** Supported proposals with their evidence, and `map_deduplicated_annotations_config`.
 
-**Goal:** Remove only proven exact normalized command duplicates before uncertainty-based human review.
+**Goal:** Remove only proven exact normalized command duplicates before release selection.
 
 **Why:** One category release must avoid exact duplicates without erasing meaningful command or label differences.
 
@@ -150,7 +150,7 @@ Fuzzy matching, resource renaming, safe-pair construction and model-conditioned 
 **How it works:** The deduplicated labels are filtered by the configured category:
 rejected labels, other-category assignments and low category confidence are excluded.
 Target-category rows with medium or high category confidence are retained, along with
-their other confidence values for the next review step. Excluded identities and reasons
+their other confidence values for release selection. Excluded identities and reasons
 are recorded separately, so an empty result is explainable rather than padded.
 
 **Input:** Exact-deduplicated annotations and the target category ID.
@@ -163,84 +163,13 @@ are recorded separately, so an empty result is explainable rather than padded.
 category confidence. Excluded identities and reasons are preserved in `category_exclusions`
 and the category-exclusions.json receipt; original rows remain in deduplicated_annotations.
 An empty result is valid. Invalid input schemas fail; no inference or human decision runs here.
-Other medium/low label confidences remain for human correction and review.
+Labels with any medium/low confidence are excluded at release.
 """,
     "dataset_release": """
-**How it works:** Eligible labels are combined with the completed review snapshot:
-low-uncertainty rows can enter automatically, while uncertain rows need real approval
-and any validated human corrections. Human exclusions are applied before category-wide
-caps, and authorization is checked again when the output is committed. The resulting
-canonical table and export preserve which rows were actually human reviewed.
-
-**Input:** Category-eligible annotations, mapped release policy, completed human decisions
-and a version-bound authorization. The publication checks failures in the reviewed labeling attempts.
-
-**Goal:** Produce the accepted canonical dataset table.
-
-**Why:** Consumers need inclusion decisions and explicit per-row human-review provenance.
-
-**Output:** `CommandsTable`: command, description, util, severity, category, risk, source, seed, class,
-human_reviewed. Medium or higher uncertainty requires explicit human approval; eligible rows whose
-four label confidences are high are automatic and have human_reviewed=false.
-Human exclusions precede category-wide per-risk caps on the unified release. Snapshot, record-set
-and frozen decision hashes are checked
-again when output is committed; manual materialization cannot bypass this boundary.
-Parquet and a ten-column CSV bundle are registered through an authoritative publication ledger.
-Older published outputs remain historical. An empty human queue completes automatically with no human decisions.
-Retracted or superseded approval marks old outputs stale; completing changed decisions rebuilds release.
-""",
-    "human_review_decisions": """
-**How it works:** The completed review's authorization is checked against the current
-prepared queue before saved decisions are turned into a typed table. The table preserves
-reviewer identity, revisions and corrections separately from the model's original labels,
-giving release an explicit decision input. An automatically completed empty queue produces
-an empty decision table, not fabricated human approvals.
-
-**Input:** The uncertain-row queue and its snapshot-bound completion authorization.
-
-**Goal:** Materialize the exact completed batch as a typed decision table.
-
-**Why:** Human decisions must be separate from machine labels and visibly upstream of publication.
-
-**Output:** `HumanReviewDecisionsTable` with record identity, decision, notes, reviewer, revisions
-and snapshot binding. Approved label corrections retain original model evidence and apply
-validated human values at release. Its Parquet metadata also binds empty tables to the completed batch.
-Open reviews live in the durable ledger and Review tab; this asset materializes only at publication.
-Unchanged row evidence and policy preserve saved decisions across changed table snapshots,
-with original reviewer and carry-forward audit provenance. Nonempty snapshots require explicit completion;
-changed or retracted row decisions are never resurrected from old approval.
-An empty queue is completed by the automatic policy, with zero human decisions.
-Reviewer names are self-reported. Approving a record does not authorize executing its command.
-""",
-    "human_review_queue": """
-**How it works:** Category-eligible labels are screened for machine eligibility and
-uncertainty: any medium or low label confidence, or a supported needs_review label,
-requires human attention. The resulting queue is prepared in the durable review store,
-reusing saved decisions by the original values of the configured review columns.
-Unresolved items leave a waiting batch instead of a sleeping worker; an empty queue
-can complete automatically without human decisions.
-
-**Input:** Category-eligible annotations and the mapped review policy. Capture and labeling
-receipts explain the eligible rows; they do not supply additional rows to the queue.
-
-**Goal:** Expose final rows with medium or higher uncertainty for human value corrections and inclusion decisions.
-
-**Why:** Any medium/low classifier confidence requires human review; all four high
-confidences permit automatic inclusion only when machine eligibility also passes.
-A supported needs_review label always requires explicit human resolution.
-
-**Output:** `ReviewQueueTable` with original candidate/label fields and `exclusion_reason`.
-Machine-eligible records have an empty reason; caps are applied only after human exclusions.
-This queue precedes human_review_decisions and release. Low-uncertainty rows remain visible in
-category_eligible_annotations and need no human decisions. Source exclusions stay in collection evidence,
-filtered candidates stay in filtered_commands, and inference failures stay in observations/receipts.
-Machine-rejected or unsupported rows remain ineligible. No row here implies human sign-off.
-After computing or loading the cached queue, this same asset prepares durable PostgreSQL review
-items and reusable terminal decisions. The namespaced `codebench_review_preparation` attributes
-bind batch_id and snapshot_id even when the queue is empty. Invalid inputs fail preparation;
-unresolved or blocked items leave a durable waiting batch without occupying a worker.
-Selected columns define reusable identity and editable values; duplicate occurrences retain provenance.
-Review page reads never prepare snapshots. Cache hits still revalidate and prepare current authority.
+**How it works:** Release documented, category-eligible accepted labels only when category, risk,
+severity and class confidence are all high. Apply the per-risk caps to these rows. Each row
+retains its machine provenance and has human_reviewed=false. Uncertain labels remain available
+in the independent audit table; no audit decision is required to build this release.
 """,
 }
 

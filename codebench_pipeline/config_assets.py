@@ -63,7 +63,6 @@ from codebench_pipeline.stage_configuration import (
     DeclaredGlobalConfig,
     FilterConfig,
     GuardedLabelingConfig,
-    ReviewQueueConfig,
     category_eligibility_settings,
     dataset_release_settings,
 )
@@ -554,11 +553,6 @@ def configuration_assets(home: Path, *, authoring_root: Path | None = None) -> l
             "category_eligible_annotations",
             CategoryEligibilityConfig,
             category_eligibility_settings,
-        ),
-        mixed_mapping(
-            "human_review_queue",
-            ReviewQueueConfig,
-            RegisteredConfig.project_review_queue,
         ),
         mixed_mapping(
             "dataset_release",

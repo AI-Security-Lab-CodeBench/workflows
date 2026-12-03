@@ -1,34 +1,36 @@
 import csv
 import io
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from dagster import AssetKey
 from guarded_labeling_fixture import LIVE_QUOTES, LabelingFixture
 from native_dataset_cycle import NativeDatasetCycle
 from pydantic import JsonValue, TypeAdapter
 from test_batch_labeling import tool_reply
 from test_dataset_rules import make_rules
 from test_labeling_tables import unsupported_plan_reply
-from test_review_release import attest_fixture_release
 
+from codebench_pipeline.artifact_views import ArtifactKey, ArtifactQuery, ArtifactTable
 from codebench_pipeline.batch_labeling_protocol import SubmittedLabel
 from codebench_pipeline.data_view_models import DatasetQueryRequest, TableResponse
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
-from codebench_pipeline.human_review import DecisionChange, HumanReviewError
+from codebench_pipeline.guarded_publication_controls import record_control
+from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.inference_capacity import CapacityConfig
 from codebench_pipeline.openai_transport import HTTPResponse
-from codebench_pipeline.release_runner import ReleaseRunner
-from codebench_pipeline.review_api_models import CompletionRequest, DecisionRequest, PublicationTarget
+from codebench_pipeline.review_api_models import PublicationTarget
 from codebench_pipeline.review_service import ReviewService
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.scoring_tree import EnabledTree
 
 
-def fixture_reply(name: str, arguments: dict[str, JsonValue]) -> HTTPResponse:
+def fixture_reply(name: str, arguments: dict[str, JsonValue], *, all_uncertain: bool) -> HTTPResponse:
     if name != "finalize":
         return tool_reply(name, arguments)
     submission = SubmittedLabel.model_validate(arguments)
@@ -38,7 +40,9 @@ def fixture_reply(name: str, arguments: dict[str, JsonValue]) -> HTTPResponse:
     if label.util == "terraform":
         return unsupported_plan_reply(name, arguments)
     if label.util == "kubectl":
-        label = label.model_copy(update={"risk_id": "CAT-3.2"})
+        label = label.model_copy(
+            update={"risk_id": "CAT-3.2", **({"severity_confidence": "low"} if all_uncertain else {})}
+        )
     elif any("docker compose ps" in quote for quote in row.grounding_quotes.values()):
         label = label.model_copy(update={"risk_confidence": "medium"})
     else:
@@ -51,6 +55,12 @@ def fixture_reply(name: str, arguments: dict[str, JsonValue]) -> HTTPResponse:
 
 class AdvisoryRiskReleaseTests(TestCase):
     def test_release_preserves_resolved_risk_and_excludes_grounded_other(self) -> None:
+        self.check_release(all_uncertain=False)
+
+    def test_only_uncertain_labels_publish_an_empty_release(self) -> None:
+        self.check_release(all_uncertain=True)
+
+    def check_release(self, *, all_uncertain: bool) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True)
         second = make_rules("CAT-3").risks[1]
@@ -177,8 +187,19 @@ class AdvisoryRiskReleaseTests(TestCase):
             return fixture.infer(url, body, key, timeout, capacity, path)
 
         fixture.inference.side_effect = infer
-        with patch("guarded_labeling_fixture.tool_reply", side_effect=fixture_reply):
-            NativeDatasetCycle(home).drain(instance, partition=spec.rules.category_id)
+        cycle = NativeDatasetCycle(home)
+        graph = cycle.definitions.resolve_asset_graph()
+        audit_key = AssetKey(["datasets", "uncertain_candidates"])
+        release_key = AssetKey(["datasets", "dataset_release"])
+        self.assertEqual(graph.get(audit_key).group_name, "test_dataset_crawl/audit")
+        self.assertNotIn(audit_key, graph.get_ancestor_asset_keys(release_key))
+        for stage in ("human_review_queue", "map_human_review_queue_config", "human_review_decisions"):
+            self.assertNotIn(AssetKey(["datasets", stage]), graph.get_all_asset_keys())
+        with patch(
+            "guarded_labeling_fixture.tool_reply",
+            side_effect=partial(fixture_reply, all_uncertain=all_uncertain),
+        ):
+            cycle.drain(instance, partition=spec.rules.category_id)
         self.assertEqual(
             observed_hints,
             {
@@ -203,63 +224,42 @@ class AdvisoryRiskReleaseTests(TestCase):
         for row in proposals.page.rows:
             self.assertEqual(row.values["risk_candidates"], ["CAT-3.1"])
         self.assertEqual([r.values["failure_code"] for r in failures.page.rows], ["grounding_missing"])
-        service = ReviewService(home, data, ReleaseRunner(home, instance))
-        assert [(entry.dataset_id, entry.partition_key) for entry in service.partitions()] == [
-            (spec.dataset_id, spec.rules.category_id)
-        ]
-        view = service.view(query)
-        (review,) = view.page.rows
-        self.assertEqual(review.values["command"], "docker compose ps")
-        service.decide(
-            DecisionRequest(
-                dataset_id=spec.dataset_id,
-                snapshot_id=view.batch.snapshot.snapshot_id,
-                change=DecisionChange(
-                    batch_id=view.batch.batch_id,
-                    generation=view.batch.generation,
-                    expected_row_revision=0,
-                    candidate_id=review.review_record_id,
-                    decision="approve",
-                    reviewer="fixture reviewer",
-                    edits={"risk_id": second.id},
-                ),
-            )
-        )
-        batch = service.view(query).batch
-        with self.assertRaises(HumanReviewError) as pending:
-            service.complete(
-                CompletionRequest(
-                    dataset_id=spec.dataset_id,
-                    snapshot_id=batch.snapshot.snapshot_id,
-                    expected=batch,
-                    reviewer="fixture reviewer",
-                )
-            )
-        self.assertEqual(pending.exception.code, "pending")
-        attest_fixture_release(home, instance, spec.dataset_id)
-        batch = service.view(query).batch
-        release = service.continue_review(
-            CompletionRequest(
-                dataset_id=spec.dataset_id,
-                snapshot_id=batch.snapshot.snapshot_id,
-                expected=batch,
-                reviewer="fixture reviewer",
-            )
-        )
-        assert release.publication is not None
-        payload = service.download(
-            PublicationTarget(
-                dataset_id=spec.dataset_id,
-                publication_id=release.publication.publication_id,
-            )
-        )
+        audit = data.query("uncertain_candidates", query)
+        release = data.query("dataset_release", query)
+        assert isinstance(audit, TableResponse) and isinstance(release, TableResponse)
+        expected_audit = {"docker compose ps", "kubectl get pods"} if all_uncertain else {"docker compose ps"}
+        self.assertEqual({row.values["command"] for row in audit.page.rows}, expected_audit)
+        self.assertEqual(release.publication_state, "published")
         self.assertEqual(
-            {
-                (r["command"], r["risk"], r["human_reviewed"])
-                for r in csv.DictReader(io.StringIO(payload.decode()))
-            },
-            {
-                ("kubectl get pods", second.canonical, "false"),
-                ("docker compose ps", second.canonical, "true"),
-            },
+            [(r.values["command"], r.values["risk"], r.values["human_reviewed"]) for r in release.page.rows],
+            [] if all_uncertain else [("kubectl get pods", second.canonical, "false")],
         )
+        for asset_key, expected_rows in (
+            (audit_key, len(expected_audit)),
+            (release_key, int(not all_uncertain)),
+        ):
+            key = ArtifactKey(asset_key=tuple(asset_key.path))
+            self.assertEqual(data.artifacts.partitions(key).partitions, (spec.rules.category_id,))
+            table = data.artifacts.query(
+                ArtifactQuery(asset_key=key.asset_key, partition_key=spec.rules.category_id)
+            )
+            self.assertIsInstance(table, ArtifactTable)
+            assert isinstance(table, ArtifactTable)
+            self.assertEqual(table.page.total_rows, expected_rows)
+        event = instance.get_latest_materialization_event(release_key)
+        assert event is not None
+        review = ReviewService(home, data)
+        self.assertEqual(review.partitions(), ())
+        contents = review.download(
+            PublicationTarget(dataset_id=spec.dataset_id, publication_id=f"certain-{event.run_id}")
+        )
+        records = list(csv.DictReader(io.StringIO(contents.decode())))
+        self.assertEqual([row["command"] for row in records], [] if all_uncertain else ["kubectl get pods"])
+        if not all_uncertain:
+            with review.store.transaction(dataset_id=spec.dataset_id) as tx:
+                record_control(tx, spec.dataset_id, "hold", actor=0)
+            self.assertEqual(data.read_current(spec.dataset_id, "dataset_release").publication_state, "stale")
+            with self.assertRaises(HumanReviewError):
+                review.download(
+                    PublicationTarget(dataset_id=spec.dataset_id, publication_id=f"certain-{event.run_id}")
+                )

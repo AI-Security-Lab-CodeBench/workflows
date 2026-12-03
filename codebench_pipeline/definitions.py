@@ -15,9 +15,6 @@ from dagster import (
     IOManagerDefinition,
     PartitionedConfig,
     ResourceDefinition,
-    SensorDefinition,
-    SensorEvaluationContext,
-    SensorResult,
 )
 from dagster._core.definitions.declarative_automation.operators import (
     AnyDepsCondition,
@@ -51,15 +48,19 @@ from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run_configuration import dataset_run_config, release_run_config
 from codebench_pipeline.dataset_storage_io import dataset_storage_io
+from codebench_pipeline.dataset_uncertainty_audit import uncertain_candidates
 from codebench_pipeline.declared_source_assets import KeenableDiscovery, declared_source_assets
 from codebench_pipeline.finalization_table_asset import FINALIZATION_TABLE_IO
 from codebench_pipeline.finalization_table_io import finalization_table_io
 from codebench_pipeline.full_dataset import build_full_dataset_job, full_dataset, full_dataset_member_input
+from codebench_pipeline.guarded_publication_certain import (
+    CERTAIN_RELEASE_IO,
+    certain_release_io,
+    dataset_release,
+)
 from codebench_pipeline.labeling_checkpoint_io import labeling_checkpoint_resource
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.repository_legacy import PreparedCaptureCache
-from codebench_pipeline.review_assets import human_assets
-from codebench_pipeline.review_inputs import REVIEW_INPUT_MANAGER, review_input_manager
 from codebench_pipeline.rules_artifacts import (
     rules_construction_inputs,
     rules_corpus_input,
@@ -170,10 +171,11 @@ def build_definitions(home: Path) -> Definitions:
             filtered_commands,
             deduplicated_commands,
             *annotation_assets(),
-            *human_assets(),
+            dataset_release,
             *finalization_assets(),
         ]
     ]
+    assets.append(uncertain_candidates)
     _require_scoped_configuration_edges(
         [*config_definitions, *TRAIN_MAPPINGS, *rules_mapping_assets],
         [*assets, *TRAIN_TABLES, bashguard_syntax_audit, *RULES_ASSETS],
@@ -201,17 +203,14 @@ def build_definitions(home: Path) -> Definitions:
     live_configuration = AssetSelection.assets(CONFIG_DIRECTORY)
     build_selection = (
         AssetSelection.assets(
-            ["datasets", "human_review_queue"], ["datasets", "labeling_failures"], category_rules
+            dataset_release, ["datasets", "labeling_failures"], uncertain_candidates, category_rules
         ).upstream()
         - live_configuration
     )
     automation_selection = build_selection - AssetSelection.assets(GLOBAL_CONFIG, category_rules)
 
     def automate(spec: AssetSpec) -> AssetSpec:
-        if (
-            spec.key in {CONFIG_DIRECTORY, GLOBAL_CONFIG, category_rules.key}
-            or spec.key.path[-1] in RELEASE_STAGES
-        ):
+        if spec.key in {CONFIG_DIRECTORY, GLOBAL_CONFIG, category_rules.key}:
             return spec
         return automate_dataset_asset(spec, config_assets)
 
@@ -240,7 +239,7 @@ def build_definitions(home: Path) -> Definitions:
     )
     release_job = UnresolvedAssetJobDefinition(
         name="release_dataset",
-        description="Release eligible low-uncertainty rows automatically; uncertain rows require completed human review.",
+        description="Release only grounded, certain, eligible machine labels.",
         selection=AssetSelection.assets(
             GLOBAL_CONFIG,
             mapping_key("dataset_release"),
@@ -262,11 +261,6 @@ def build_definitions(home: Path) -> Definitions:
         description="Capture the live authored configuration for a dataset partition without approving it.",
         selection=live_configuration,
     )
-
-    def release_requests(context: SensorEvaluationContext) -> SensorResult:
-        from codebench_pipeline.release_runner import dataset_release_requests
-
-        return dataset_release_requests(context, home)
 
     return Definitions(
         assets=[
@@ -300,13 +294,6 @@ def build_definitions(home: Path) -> Definitions:
                 target=automation_selection,
                 default_status=DefaultSensorStatus.STOPPED,
             ),
-            SensorDefinition(
-                name="dataset_release_requests",
-                job=release_job,
-                evaluation_fn=release_requests,
-                default_status=DefaultSensorStatus.RUNNING,
-                description="Continue release for a completed review snapshot that passes publication gates.",
-            ),
         ],
         resources={
             "benchmark_registration": benchmark_registration,
@@ -335,7 +322,7 @@ def build_definitions(home: Path) -> Definitions:
             "rules_pattern_inputs": rules_pattern_inputs,
             "rules_model_environment": ResourceDefinition(resource_fn=lambda: os.environ.__getitem__, config_schema={}),
             "dataset_io_manager": dataset_storage_io(home),
-            REVIEW_INPUT_MANAGER: review_input_manager,
+            CERTAIN_RELEASE_IO: certain_release_io,
         },
     )
 
