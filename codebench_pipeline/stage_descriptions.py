@@ -70,6 +70,12 @@ An optional labeling budget ranks the winners by family relevance, local context
 and diversity of command prefixes. The receipt records groups and the final ranked IDs. Only these rows are
 eligible for labeling.
 """,
+    "screened_commands": """
+**How it works:** Rate a bounded ranked wave of dedup winners for their usefulness as
+direct operations or contrasts, using only the supplied command and source context.
+The table preserves every original; pending rows have no model rating. No documentation
+is fetched. A screen is advisory and never establishes a CAT-3 label or quota credit.
+""",
     "labeling_attempts": """
 **How it works:** Take eligible commands in source-trust order and run a separate
 ReAct conversation for each row, with up to `row_concurrency` active rows (default 8).

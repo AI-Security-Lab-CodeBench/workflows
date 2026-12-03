@@ -25,6 +25,8 @@ class JuryConfig(TypedConfig):
 
 class PriorityScreen(OperationRanking):
     target_per_subrisk: int = Field(default=250, ge=1)
+    maximum_rows: int = Field(default=128, ge=1)
+    mode: Literal["prioritize", "gate"] = "gate"
 
 
 class BatchPromptConfig(TypedConfig):

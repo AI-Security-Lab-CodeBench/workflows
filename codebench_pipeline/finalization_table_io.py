@@ -43,6 +43,7 @@ from codebench_pipeline.dataframe_schemas import (
     FilteredCommandsTable,
     LabelingAttemptsTable,
     ProposedAnnotationsTable,
+    ScreenedCommandsTable,
     SourceCatalogTable,
     SourceDocumentsTable,
 )
@@ -213,6 +214,16 @@ class FinalizationTableIO(IOManager):
             if not isinstance(value, pd.DataFrame):
                 raise IntegrityError("Finalization annotations input must be a table")
             if step.stage == "labeling_attempts":
+                registered = self.tables.run_configuration(run.run_id, step.partition)
+                selected = self._require_processing_input(
+                    context, step, context.asset_key, snapshot, registered.labeling_config(),
+                    "commands", "deduplicated_commands",
+                )
+                if not isinstance(selected.value, pd.DataFrame):
+                    raise IntegrityError("Screen producer must reference the original command table")
+                self._require_current_command_selection(context, step, selected, selected.value)
+                result = step.loaded = LabelingInput(ScreenedCommandsTable.validate(value))
+            elif step.stage == "screened_commands":
                 self._require_current_command_selection(context, step, snapshot, value)
                 result = step.loaded = LabelingInput(FilteredCommandsTable.validate(value))
             elif step.stage == "deduplicated_commands":
@@ -290,7 +301,7 @@ class FinalizationTableIO(IOManager):
     ) -> None:
         registered = self.tables.run_configuration(context.step_context.run_id, context.asset_partition_key)
         filtered = self._require_processing_input(
-            context, step, context.asset_key, selected,
+            context, step, AssetKey(["datasets", "deduplicated_commands"]), selected,
             registered.scopes.deduplicated_commands, "commands", "filtered_commands",
         )
         self._require_current_filter(context, step, filtered)
@@ -467,6 +478,14 @@ class FinalizationTableIO(IOManager):
         step.registered = registered
         step.cache = cache
         if isinstance(loaded, LabelingInput):
+            if step.stage == "screened_commands":
+                step.reused = recover_admitted_finalization(
+                    context.instance, step.key, step.partition, self.tables, cache,
+                    upstreams=tuple(step.upstreams), registration_digest=registered.registration_digest,
+                    evidence_attribute=None, output_schema=ScreenedCommandsTable,
+                )
+                if step.reused is not None:
+                    loaded.cached_screen = ScreenedCommandsTable.validate(step.reused.table)
             step.attempt = uuid.uuid4().hex
             loaded.attempt = (cache.signature, self._scratch_root)
             return

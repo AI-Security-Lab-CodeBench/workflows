@@ -87,6 +87,14 @@ class FilteredCommandsTable(CommandCandidatesTable):
     filter_reason: Series[str]
 
 
+class ScreenedCommandsTable(FilteredCommandsTable):
+    screen_quality: Series[str] = pa.Field(isin=["direct", "contrast", "weak", "uncertain", "pending", "disabled"])
+    screen_family: Series[str]
+    screen_operation: Series[str]
+    screen_reason: Series[str]
+    screen_position: Series[int] = pa.Field(ge=0)
+
+
 class DocumentationTable(StrictTable):
     utility: Series[str]
     subcommands: Series[list[str]]

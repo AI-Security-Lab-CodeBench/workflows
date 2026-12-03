@@ -17,11 +17,13 @@ from codebench_pipeline.batch_labeling_ranked import (
     QUALITY_DEFERRED,
     QUOTA_DEFERRED,
     QUOTA_RECEIPT,
+    SCREEN_PENDING,
     RankedLabeling,
 )
 from codebench_pipeline.dataframe_schemas import (
     FilteredCommandsTable,
     LabelingAttemptsTable,
+    ScreenedCommandsTable,
     SourceDocumentsTable,
     model_records,
     validated_frame,
@@ -36,6 +38,7 @@ from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
 from codebench_pipeline.labeling_jury import verify_jury_consensus
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, validate_attempts
+from codebench_pipeline.labeling_quality import QualityRating
 from codebench_pipeline.labeling_stage_settings import LabelingSources
 from codebench_pipeline.repository_config import SourceWeight
 from codebench_pipeline.repository_receipts import RepositoryRun
@@ -139,7 +142,7 @@ class GuardedLabeling:
 
     def attempts(
         self,
-        commands: DataFrame[FilteredCommandsTable],
+        commands: DataFrame[FilteredCommandsTable] | DataFrame[ScreenedCommandsTable],
         evidence: Path,
         generation: LabelingGeneration | None = None,
     ) -> DataFrame[LabelingAttemptsTable]:
@@ -157,6 +160,15 @@ class GuardedLabeling:
         settings = self.mapped.labeling_attempts
         rules = self.mapped.rules
         role_binding = self.execution.nonsecret_binding(self.batch, settings.model)
+        ratings = None
+        if self.batch.priority_screen is not None:
+            screened = ScreenedCommandsTable.validate(commands)
+            ratings = {
+                str(row["candidate_id"]): QualityRating.model_validate({
+                    key: row[f"screen_{key}"] for key in ("quality", "operation", "family", "reason")
+                })
+                for _, row in screened.iterrows() if row["screen_quality"] not in {"pending", "disabled"}
+            }
         ranked = RankedLabeling(
             rules,
             settings.model,
@@ -164,6 +176,7 @@ class GuardedLabeling:
             evidence,
             settings.max_request_bytes,
             execution=self.execution,
+            ratings=ratings,
         )
 
         def run_packet(packet: list[CandidateRecord], path: Path) -> list[LabelingAttempt]:
@@ -202,6 +215,8 @@ class GuardedLabeling:
             attempt.failure_code == QUALITY_DEFERRED and attempt.attempt_evidence_reference == QUOTA_RECEIPT
             for attempt in outcomes
         )
+        pending = sum(attempt.failure_code == SCREEN_PENDING and attempt.attempt_evidence_reference == QUOTA_RECEIPT
+                      for attempt in outcomes)
         frame.attrs = {
             **commands.attrs,
             "labeling_quota": quota,
@@ -213,9 +228,9 @@ class GuardedLabeling:
             "labeling_coverage": {
                 "eligible": len(candidates),
                 "success": sum(attempt.status == "success" for attempt in outcomes),
-                "failure": sum(attempt.status == "failure" for attempt in outcomes) - deferred - screened_out,
+                "failure": sum(attempt.status == "failure" for attempt in outcomes) - deferred - screened_out - pending,
                 "deferred": deferred,
-                **({"quality_deferred": screened_out} if self.batch.priority_screen is not None else {}),
+                **({"quality_deferred": screened_out, "screen_pending": pending} if ratings is not None else {}),
             },
         }
         if self.batch.jury is not None:
@@ -230,7 +245,7 @@ class GuardedLabeling:
 
     def attempts_for_generation(
         self,
-        commands: DataFrame[FilteredCommandsTable],
+        commands: DataFrame[FilteredCommandsTable] | DataFrame[ScreenedCommandsTable],
         evidence: Path,
         checkpoints: LabelingCheckpointCache,
         identity: str,

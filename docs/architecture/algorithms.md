@@ -208,19 +208,22 @@ for families with the most unfilled slots, then operation score, source trust
 and stable ID. A retrieved family is advisory: if an open family has no more
 candidates of its own, continue from the other queues.
 
-Before grounding a packet, ask the producer once per candidate to rate its
-original command and context, with the family definitions and no retrieval
-tools. `direct` and `contrast` require a specific operation, a family and a
-reason; `weak` and `uncertain` remain unlabeled. A malformed provider reply
-fails the run rather than becoming a negative judgment. The full labeler sees
-the original input independently. Only its grounded, distinct, all-high accepts
-fill the resolved sub-risk (`target_per_subrisk`, 250 in the CAT-3 bundle).
-Recompute the next packet from those credits; when
-all targets are met the untouched tail gets no model or retrieval calls.
-Exhaustion can leave a shortage. The quota receipt reports screened, grounded,
-quality-deferred and untouched counts and references `quality-screens.jsonl`
-with each screen’s packet, retrieval score, operation prefix and judgment.
-These ratings are usefulness estimates, not calibrated label probabilities.
+`datasets/screened_commands` reads the persisted dedup winners and labeling
+settings. It rates the original command and context with the configured producer,
+family definitions and no retrieval tools. The CAT-3 pilot sets `maximum_rows`
+to 128. All originals stay in the output, including `pending` rows outside the
+wave. The Data tab shows the rating, comparison family, operation, reason and
+screen position. A disabled policy passes the commands through without inference.
+An identical successful materialization is reusable; a changed wave budget
+produces a new evaluation. An invalid reply fails the materialization.
+
+`datasets/labeling_attempts` consumes these persisted ratings without calling
+the screener. In CAT-3's `prioritize` mode it grounds `direct` and `contrast`
+rows first, then `weak` and `uncertain` rows if a real quota is still open.
+Optional `gate` mode defers weak and uncertain rows. Pending rows have no
+screen or label; they are neither negatives nor evidence of pool exhaustion.
+Only distinct grounded all-high accepts count toward the resolved sub-risk
+(`target_per_subrisk`, 250 in CAT-3). A screen never fills a labeling quota.
 
 **Grounded labeling.** Without the priority screen, candidates are scheduled by source-trust tier. Each grounded candidate gets its own ReAct conversation. `row_concurrency` bounds active conversations (default 8, range 1–64). Each grounding iteration lets the model request multiple `query` or `page_fetch` actions through Keenable MCP and returns all observations before the next model invocation. At most five retrievals run concurrently across rows. Search and fetch share a 10 calls/sec budget per configured organization; keys from the same organization share that budget and its rate-limit cooldown. Bounded retries happen inside the provider, not as additional model turns. Provider incidents are retained separately from the evidence offered to the model. Neither concurrency nor rate is a per-row call budget. The stage has no documentation-capture input. Only fetched pages from configured trusted origins, not collected snippets or example documentation, can support a label.
 

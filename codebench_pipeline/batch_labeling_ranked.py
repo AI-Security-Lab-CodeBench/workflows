@@ -1,27 +1,28 @@
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 from typing import Final, Literal
 
 from pydantic import JsonValue, TypeAdapter
 
-from codebench_pipeline.batch_labeling import BatchExecution, annotate_batches_bound, screen_quality_packet
+from codebench_pipeline.batch_labeling import BatchExecution, annotate_batches_bound
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.command_shortlist import RankedCommand, score_operations
 from codebench_pipeline.dataset_finalization import normalized_command
 from codebench_pipeline.dataset_records import CandidateRecord, index_records, routing
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, failed_attempt, validate_attempts
-from codebench_pipeline.labeling_quality import SCREEN_CONTRACT
+from codebench_pipeline.labeling_quality import SCREEN_CONTRACT, QualityRating
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.repository_config import SourceWeight
 from codebench_pipeline.review_policy import requires_human_review
-from codebench_pipeline.storage import IntegrityError, digest, fingerprint
+from codebench_pipeline.storage import IntegrityError, fingerprint
 
 SUBRISK_QUOTA: Final = 250
 QUOTA_DEFERRED: Final = "quota_deferred"
+SCREEN_PENDING: Final = "screen_pending"
 QUALITY_DEFERRED: Final = "quality_deferred"
 QUOTA_RECEIPT: Final = "labeling-quota.json"
 _WEIGHTS: Final = TypeAdapter(dict[str, SourceWeight])
@@ -69,6 +70,7 @@ class RankedLabeling:
     out: Path
     maximum_context_characters: int
     execution: BatchExecution = BatchExecution(None)
+    ratings: dict[str, QualityRating] | None = None
 
     def _commit_packet_evidence(self, packet_path: Path) -> None:
         root = self.out.resolve()
@@ -163,24 +165,45 @@ class RankedLabeling:
         )
 
         tiers: Iterable[Iterable[CandidateRecord]]
-        priorities: dict[str, RankedCommand] = {}
-        screen_counts = Counter[str]()
-        screen_file = self.out / "quality-screens.jsonl"
+        outcomes = index_records(source_failures)
+        screened_out: set[str] = set()
+        pending_screen: set[str] = set()
         if policy is None:
             tiers = (tier for _, tier in groupby(
                 sorted(candidates, key=lambda row: (-weights[row.candidate_id], row.candidate_id)),
                 key=lambda row: weights[row.candidate_id],
             ))
         else:
-            if policy.queries.keys() != credits.keys():
-                raise IntegrityError("Priority ranking queries must cover the configured subrisks exactly")
-            self.out.mkdir(parents=True, exist_ok=True)
-            screen_file.touch(exist_ok=False)
+            if self.ratings is None or not self.ratings.keys() <= indexed.keys():
+                raise IntegrityError("Materialize matching screened_commands before labeling")
+            admitted: dict[str, CandidateRecord] = {}
+            later: dict[str, CandidateRecord] = {}
+            for candidate in candidates:
+                identity = candidate.candidate_id
+                rating = self.ratings.get(identity)
+                if rating is not None and rating.worth_grounding:
+                    admitted[identity] = candidate
+                    continue
+                if rating is not None and policy.mode == "prioritize":
+                    later[identity] = candidate
+                    continue
+                if rating is None:
+                    pending_screen.add(identity)
+                    code, reason = SCREEN_PENDING, "Not yet screened in the materialized wave."
+                else:
+                    screened_out.add(identity)
+                    code, reason = QUALITY_DEFERRED, rating.reason
+                outcomes[identity] = failed_attempt(
+                    candidate, code, reason, [], fingerprint({"scope": scope, "id": identity, "reason": reason}),
+                    QUOTA_RECEIPT,
+                )
             ranks = score_operations([row.model_dump(mode="json") for row in candidates], policy).ranked
-            priorities = {row.identity: row for row in ranks}
-            tiers = priority_packets(ranks, index_records(candidates), weights, credits, self.config.row_concurrency, target)
-            scope = fingerprint({"scope": scope, "contract": SCREEN_CONTRACT, "ranking": policy.model_dump(mode="json")})
-        outcomes = index_records(source_failures)
+            tiers = chain(priority_packets(
+                [RankedCommand(r.identity, self.ratings[r.identity].family, r.score, r.shape)
+                 for r in ranks if r.identity in admitted],
+                admitted, weights, credits, self.config.row_concurrency, target,
+            ), priority_packets([r for r in ranks if r.identity in later], later, weights, credits,
+                                self.config.row_concurrency, target))
         scheduled = 0
         deferred_ids: set[str] = set()
         packet_count = 0
@@ -207,34 +230,6 @@ class RankedLabeling:
                     credited = credits[label.risk_id]
                     if len(credited) < target:
                         credited.setdefault(normalized_command(attempt.command), identity)
-
-        quality_deferred: set[str] = set()
-        def screen_packet(packet: list[CandidateRecord], packet_path: Path) -> list[CandidateRecord]:
-            ratings = screen_quality_packet(
-                packet, self.rules, self.model, self.config, self.execution,
-                self.maximum_context_characters, self.out / packet_path / "screen",
-            )
-            admitted: list[CandidateRecord] = []
-            with screen_file.open("ab") as stream:
-                for row, rating in zip(packet, ratings, strict=True):
-                    identity = row.candidate_id
-                    rank = priorities[identity]
-                    record: dict[str, JsonValue] = {
-                        "candidate_id": identity, "packet": packet_count, "retrieval_family": rank.family,
-                        "operation_prefix": rank.shape, "priority_score": rank.score,
-                        **rating.model_dump(mode="json"),
-                    }
-                    stream.write(_RECEIPT.dump_json(record) + b"\n")
-                    screen_counts[rating.quality] += 1
-                    if rating.worth_grounding:
-                        admitted.append(row)
-                    else:
-                        quality_deferred.add(identity)
-                        outcomes[identity] = failed_attempt(
-                            row, QUALITY_DEFERRED, rating.reason, [],
-                            fingerprint({"screen": record, "scope": scope}), QUOTA_RECEIPT,
-                        )
-            return admitted
 
         for tier in tiers:
             pending = deque(tier)
@@ -278,10 +273,6 @@ class RankedLabeling:
                 if packet:
                     packet_count += 1
                     packet_path = Path("ranked-packets") / f"{packet_count:06}"
-                    if policy is not None:
-                        packet = screen_packet(packet, packet_path)
-                    if not packet:
-                        continue
                     scheduled += len(packet)
                     attempts = run_packet(packet, self.out / packet_path)
                     validate_attempts(packet, attempts, self.rules)
@@ -292,7 +283,7 @@ class RankedLabeling:
             attempt.failure_code
             for attempt in outcomes.values()
             if attempt.status == "failure" and attempt.candidate_id not in deferred_ids
-            and attempt.candidate_id not in quality_deferred
+            and attempt.candidate_id not in screened_out and attempt.candidate_id not in pending_screen
         )
         verified = sum(attempt.status == "success" for attempt in outcomes.values())
         blocked = failures.total()
@@ -310,8 +301,9 @@ class RankedLabeling:
                 "failure_counts": failure_counts,
                 "credited_candidates": list(credited.values()),
                 "remaining_to_target": remaining,
-                "shortage": None if blocked and remaining else remaining,
-                "state": "target_met" if not remaining else "scope_blocked" if blocked else "scope_exhausted",
+                "shortage": None if (blocked or pending_screen) and remaining else remaining,
+                "state": "target_met" if not remaining else "scope_blocked" if blocked
+                         else "screen_pending" if pending_screen else "scope_exhausted",
             }
             subrisks[risk] = summary
         receipt: dict[str, JsonValue] = {
@@ -321,11 +313,11 @@ class RankedLabeling:
             "unverified_route_count": sum(not allowed for allowed in routes.values()),
             "subrisks": subrisks,
         }
-        if policy is not None:
+        if self.ratings is not None:
             receipt.update(
-                screen_contract=SCREEN_CONTRACT, screened_candidates=screen_counts.total(),
-                quality_counts=dict(screen_counts), quality_screen_reference=screen_file.name,
-                screens_sha256=digest(screen_file), quality_deferred=len(quality_deferred),
+                screen_contract=SCREEN_CONTRACT, screened_candidates=len(self.ratings),
+                quality_counts=dict(Counter(rating.quality for rating in self.ratings.values())),
+                quality_deferred=len(screened_out), screen_pending=len(pending_screen),
                 quota_deferred=len(deferred_ids), grounded_candidates=scheduled,
             )
         result = [outcomes[identity] for identity in indexed]

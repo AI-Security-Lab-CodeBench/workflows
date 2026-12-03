@@ -16,6 +16,7 @@ from codebench_pipeline.dataframe_schemas import (
     ProposedAnnotationsTable,
     ReviewQueueTable,
     ReviewSnapshotTable,
+    ScreenedCommandsTable,
     SourceCatalogTable,
     SourceDocumentsTable,
 )
@@ -31,6 +32,7 @@ TABLE_TYPES: dict[type[pa.DataFrameModel], DagsterType] = {
         CommandCandidatesTable,
         BashGuardAuditTable,
         FilteredCommandsTable,
+        ScreenedCommandsTable,
         DocumentationTable,
         LabelingAttemptsTable,
         LabelingFailuresTable,

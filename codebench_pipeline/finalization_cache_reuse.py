@@ -107,7 +107,14 @@ def _verify_admitted_finalization[Schema: pa.DataFrameModel](
     receipts = TypeAdapter(dict[str, str]).validate_json(storage.read_evidence(f"{prefix}/receipts.json"))
     if receipts != index.get("receipts"):
         raise IntegrityError("Finalization attempt receipts differ from admitted evidence")
-    if evidence_attribute is None:
+    if cache.stage == "screened_commands" and evidence_attribute is None:
+        # Guarded screen calls can also produce transport admission receipts.
+        for name, uri in receipts.items():
+            key = f"{prefix}/{name}"
+            if uri != storage.object_store().uri(f"evidence/{hashlib.sha256(key.encode()).hexdigest()}"):
+                raise IntegrityError("Quality screen receipt is outside its admitted attempt")
+            storage.read_evidence(key)
+    elif evidence_attribute is None:
         if receipts:
             raise IntegrityError("Unexpected projection sidecar receipt")
     else:

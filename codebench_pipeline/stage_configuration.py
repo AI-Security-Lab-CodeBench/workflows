@@ -329,6 +329,7 @@ def stage_configs(settings: DatasetBuildSpec | DeclaredGlobalConfig) -> dict[str
         "merged_command_candidates": scopes.merged_command_candidates.merged_command_candidates,
         "filtered_commands": registered.filter_config(),
         "deduplicated_commands": scopes.deduplicated_commands,
+        "screened_commands": registered.labeling_config(),
         "labeling_attempts": registered.labeling_config(),
         "proposed_annotations": registered.proposal_config(),
         "labeling_failures": TypedConfig(),
