@@ -88,11 +88,40 @@ class TaggedOperand(ConfigArtifact):
                 and (self.allow_modifiers or not word.tagged.modified))
 
 
+class ArgumentObservation(ConfigArtifact):
+    index: int = Field(ge=0, le=15, description="Argument position after the program, starting at zero.")
+    same_as: int | None = Field(default=None, ge=0, le=15, description="Another position with equal decoded literal text in this invocation.")
+    layout: Literal["absolute_path", "authority_path"] | None = Field(default=None,
+        description="Literal starts with /, or has [user@]host:/path shape respectively; lexical evidence only.")
+
+    @model_validator(mode="after")
+    def meaningful(self) -> Self:
+        if self.same_as == self.index or self.same_as is None and self.layout is None:
+            raise ValueError("Provide a distinct argument to compare or a layout")
+        return self
+
+    def matches(self, call: NativeCall) -> bool | None:
+        args = call.words[1:]
+        if self.index >= len(args) or self.same_as is not None and self.same_as >= len(args):
+            return False
+        word = args[self.index]
+        if not word.static:
+            return None
+        if self.layout is not None and word.path_layout != self.layout:
+            return False
+        if self.same_as is None:
+            return True
+        other = args[self.same_as]
+        return word.value == other.value if other.static else None
+
+
 class CallCondition(ConfigArtifact):
     program: Program
     has: tuple[Option, ...] = Field(default=(), max_length=6, description="All literal option tokens required before --.")
     lacks: tuple[Option, ...] = Field(default=(), max_length=6, description="Literal option tokens that must be absent before --.")
     adjacent: AdjacentWords | None = None
+    arguments: tuple[ArgumentObservation, ...] = Field(default=(), max_length=4, exclude_if=lambda value: not value,
+        description="Literal equality and path layout at specific argument positions on this same invocation.")
     tagged_operands: tuple[TaggedOperand, ...] = Field(default=(), max_length=3, exclude_if=lambda value: not value,
         description="Lexical TAG:body observations bound to different argument positions on the same invocation. "
                     "They do not establish which operands a utility accepts, runtime effects, or network activity.")
@@ -115,7 +144,7 @@ class CallCondition(ConfigArtifact):
         return self
 
     def bounded(self) -> bool:
-        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside or self.tagged_operands)
+        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside or self.tagged_operands or self.arguments)
 
     def _attachment(self, doc: NativeAnalysis, call: NativeCall) -> bool | None:
         path = ancestors(doc, call)
@@ -147,7 +176,7 @@ class CallCondition(ConfigArtifact):
                 return False
         attachment = self._attachment(doc, call) if self.inside or self.redirect else True
         shape = self.field_shape.matches(call) if self.field_shape else True
-        facts = (attachment, shape, *(t.matches(call) for t in self.tagged_operands))
+        facts = (attachment, shape, *(t.matches(call) for t in self.tagged_operands), *(a.matches(call) for a in self.arguments))
         return False if False in facts else None if None in facts else True
 
 

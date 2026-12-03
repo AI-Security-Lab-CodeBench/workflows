@@ -22,6 +22,7 @@ type LogicalTree struct {
 // BodyCalls, LastStage, From and To are aliases, not additional children.
 type LogicalNode struct {
 	Kind, Operator, Program, Fd, PublicFlag, PublicToken string
+	PathLayout                                           string
 	Descriptor                                           int64
 	Static, DefaultStdinRead, Negated, Background        bool
 	Coprocess, Disown, Opaque                            bool
@@ -261,9 +262,8 @@ func (b logicalBuilder) word(word *syntax.Word, argument bool) *LogicalNode {
 		if argument && static {
 			node.cliStatic = true
 			node.tagged = taggedWord(value)
-			if IsCLISelector(value) {
-				node.cliLiteral = value
-			}
+			node.cliLiteral = value
+			node.PathLayout = pathLayout(value)
 		}
 		if argument && static && PublicToken(value) {
 			node.PublicToken = value
@@ -341,6 +341,8 @@ func (t *LogicalTree) Observe(read func(string, string, any)) {
 
 func (n *LogicalNode) FieldKnown(field string) bool {
 	switch field {
+	case "PathLayout":
+		return n.Kind == "Word" && n.cliStatic
 	case "Program":
 		return n.Program != ""
 	case "PublicFlag":

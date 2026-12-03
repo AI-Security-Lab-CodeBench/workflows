@@ -29,6 +29,7 @@ var captureTokens = func() map[string]struct{} {
 		"-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", "-e", "-s", "-z", "-r", "-t", "-x",
 		"-p", "-S", "-k", "-g", "-G", "-O", "-N", "-o", "-R",
 		"wildcard", "loopback", "address", "decimal", "fraction", "empty", "dash", "http_url",
+		"absolute_path", "authority_path",
 	} {
 		tokens[token] = struct{}{}
 	}

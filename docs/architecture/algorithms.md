@@ -17,6 +17,11 @@ comma suffix exists, and the complete first field if it is an approved command
 spelling. A proposal can require multiple tagged operands at distinct positions
 in the same invocation. The syntax does not imply that either endpoint was
 opened. Construction can use `taggedIs` to check the same bounded facts.
+For the first 16 arguments of a visible invocation, the seed can show pairs
+of equal decoded literals and lexical path layouts by position. Positions
+start at zero after the program. These observations neither resolve paths nor
+read files. A dynamic word cannot establish equality. The constructor can
+compare two positions with `sameArg` and bind their roles using a CLI snippet.
 It can show a nearby different-decision witness for a program the agent selects.
 Receipt pages
 repeat only short masked commands; longer commands are referenced by row ID.
