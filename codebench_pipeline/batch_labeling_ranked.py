@@ -9,7 +9,7 @@ from pydantic import JsonValue, TypeAdapter
 
 from codebench_pipeline.batch_labeling import BatchExecution, annotate_batches_bound
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
-from codebench_pipeline.command_shortlist import RankedCommand, score_operations
+from codebench_pipeline.command_shortlist import RankedCommand
 from codebench_pipeline.dataset_finalization import normalized_command
 from codebench_pipeline.dataset_records import CandidateRecord, index_records, routing
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, failed_attempt, validate_attempts
@@ -71,6 +71,7 @@ class RankedLabeling:
     maximum_context_characters: int
     execution: BatchExecution = BatchExecution(None)
     ratings: dict[str, QualityRating] | None = None
+    ranks: list[RankedCommand] | None = None
 
     def _commit_packet_evidence(self, packet_path: Path) -> None:
         root = self.out.resolve()
@@ -173,9 +174,13 @@ class RankedLabeling:
                 sorted(candidates, key=lambda row: (-weights[row.candidate_id], row.candidate_id)),
                 key=lambda row: weights[row.candidate_id],
             ))
+        elif self.ranks is None or {r.identity for r in self.ranks} != {c.candidate_id for c in candidates}:
+            raise IntegrityError("Materialize matching reranked_commands before labeling")
+        elif not policy.screening_enabled:
+            tiers = priority_packets(self.ranks, index_records(candidates), weights, credits, self.config.row_concurrency, target)
         else:
             if self.ratings is None or not self.ratings.keys() <= indexed.keys():
-                raise IntegrityError("Materialize matching screened_commands before labeling")
+                raise IntegrityError("Materialize matching reranked_commands before labeling")
             admitted: dict[str, CandidateRecord] = {}
             later: dict[str, CandidateRecord] = {}
             for candidate in candidates:
@@ -197,7 +202,7 @@ class RankedLabeling:
                     candidate, code, reason, [], fingerprint({"scope": scope, "id": identity, "reason": reason}),
                     QUOTA_RECEIPT,
                 )
-            ranks = score_operations([row.model_dump(mode="json") for row in candidates], policy).ranked
+            ranks = self.ranks
             tiers = chain(priority_packets(
                 [RankedCommand(r.identity, self.ratings[r.identity].family, r.score, r.shape)
                  for r in ranks if r.identity in admitted],

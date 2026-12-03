@@ -208,10 +208,21 @@ for families with the most unfilled slots, then operation score, source trust
 and stable ID. A retrieved family is advisory: if an open family has no more
 candidates of its own, continue from the other queues.
 
-`datasets/screened_commands` reads the persisted dedup winners and labeling
-settings. It rates the original command and context with the configured producer,
-family definitions and no retrieval tools. The CAT-3 pilot sets `maximum_rows`
-to 128. All originals stay in the output, including `pending` rows outside the
+`datasets/reranked_commands` reads the persisted dedup winners and labeling
+settings. CAT-3 ranks every row locally. `priority_family` and `operation_prefix`
+identify its risk and operation cluster. Filter on a family and page by ascending
+`risk_rank` for successive disjoint batches on the same snapshot. `priority_position`
+interleaves the family queues; `unassigned` retains ambiguous rows. The labeler
+consumes these saved scores and clusters and adjusts scheduling using grounded credits.
+
+CAT-3 disables the Qwen screen (`screening_enabled: false`): every row passes
+through without inference, model-based reordering or deferral. When enabled,
+the optional screen rates originals against the family definitions without retrieval,
+up to the configured `maximum_rows` (512 in CAT-3).
+Each request shares the rubric across up to eight commands; output token and
+input byte limits can reduce the batch size. `row_concurrency` bounds concurrent
+requests. Each answer must cover exactly the input keys and passes individual
+rating validation before the wave is published. All originals stay in the output, including `pending` rows outside an enabled
 wave. The Data tab shows the rating, comparison family, operation, reason and
 screen position. A disabled policy passes the commands through without inference.
 An identical successful materialization is reusable; a changed wave budget

@@ -20,10 +20,11 @@ from codebench_pipeline.batch_labeling_ranked import (
     SCREEN_PENDING,
     RankedLabeling,
 )
+from codebench_pipeline.command_shortlist import RankedCommand
 from codebench_pipeline.dataframe_schemas import (
     FilteredCommandsTable,
     LabelingAttemptsTable,
-    ScreenedCommandsTable,
+    RerankedCommandsTable,
     SourceDocumentsTable,
     model_records,
     validated_frame,
@@ -142,7 +143,7 @@ class GuardedLabeling:
 
     def attempts(
         self,
-        commands: DataFrame[FilteredCommandsTable] | DataFrame[ScreenedCommandsTable],
+        commands: DataFrame[FilteredCommandsTable] | DataFrame[RerankedCommandsTable],
         evidence: Path,
         generation: LabelingGeneration | None = None,
     ) -> DataFrame[LabelingAttemptsTable]:
@@ -161,14 +162,19 @@ class GuardedLabeling:
         rules = self.mapped.rules
         role_binding = self.execution.nonsecret_binding(self.batch, settings.model)
         ratings = None
+        ranks = None
         if self.batch.priority_screen is not None:
-            screened = ScreenedCommandsTable.validate(commands)
-            ratings = {
-                str(row["candidate_id"]): QualityRating.model_validate({
-                    key: row[f"screen_{key}"] for key in ("quality", "operation", "family", "reason")
-                })
-                for _, row in screened.iterrows() if row["screen_quality"] not in {"pending", "disabled"}
-            }
+            screened = RerankedCommandsTable.validate(commands)
+            ranks = [RankedCommand(str(i), str(f), float(s), str(p)) for i, f, s, p in zip(
+                eligible["candidate_id"], eligible["priority_family"], eligible["priority_score"], eligible["operation_prefix"],
+                strict=True)]
+            if self.batch.priority_screen.screening_enabled:
+                ratings = {
+                    str(row["candidate_id"]): QualityRating.model_validate({
+                        key: row[f"screen_{key}"] for key in ("quality", "operation", "family", "reason")
+                    })
+                    for _, row in screened.iterrows() if row["screen_quality"] not in {"pending", "disabled"}
+                }
         ranked = RankedLabeling(
             rules,
             settings.model,
@@ -177,6 +183,7 @@ class GuardedLabeling:
             settings.max_request_bytes,
             execution=self.execution,
             ratings=ratings,
+            ranks=ranks,
         )
 
         def run_packet(packet: list[CandidateRecord], path: Path) -> list[LabelingAttempt]:
@@ -245,7 +252,7 @@ class GuardedLabeling:
 
     def attempts_for_generation(
         self,
-        commands: DataFrame[FilteredCommandsTable] | DataFrame[ScreenedCommandsTable],
+        commands: DataFrame[FilteredCommandsTable] | DataFrame[RerankedCommandsTable],
         evidence: Path,
         checkpoints: LabelingCheckpointCache,
         identity: str,

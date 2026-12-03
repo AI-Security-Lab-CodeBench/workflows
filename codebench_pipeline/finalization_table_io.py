@@ -43,7 +43,7 @@ from codebench_pipeline.dataframe_schemas import (
     FilteredCommandsTable,
     LabelingAttemptsTable,
     ProposedAnnotationsTable,
-    ScreenedCommandsTable,
+    RerankedCommandsTable,
     SourceCatalogTable,
     SourceDocumentsTable,
 )
@@ -222,8 +222,8 @@ class FinalizationTableIO(IOManager):
                 if not isinstance(selected.value, pd.DataFrame):
                     raise IntegrityError("Screen producer must reference the original command table")
                 self._require_current_command_selection(context, step, selected, selected.value)
-                result = step.loaded = LabelingInput(ScreenedCommandsTable.validate(value))
-            elif step.stage == "screened_commands":
+                result = step.loaded = LabelingInput(RerankedCommandsTable.validate(value))
+            elif step.stage == "reranked_commands":
                 self._require_current_command_selection(context, step, snapshot, value)
                 result = step.loaded = LabelingInput(FilteredCommandsTable.validate(value))
             elif step.stage == "deduplicated_commands":
@@ -478,14 +478,14 @@ class FinalizationTableIO(IOManager):
         step.registered = registered
         step.cache = cache
         if isinstance(loaded, LabelingInput):
-            if step.stage == "screened_commands":
+            if step.stage == "reranked_commands":
                 step.reused = recover_admitted_finalization(
                     context.instance, step.key, step.partition, self.tables, cache,
                     upstreams=tuple(step.upstreams), registration_digest=registered.registration_digest,
-                    evidence_attribute=None, output_schema=ScreenedCommandsTable,
+                    evidence_attribute=None, output_schema=RerankedCommandsTable,
                 )
                 if step.reused is not None:
-                    loaded.cached_screen = ScreenedCommandsTable.validate(step.reused.table)
+                    loaded.cached_ranking = RerankedCommandsTable.validate(step.reused.table)
             step.attempt = uuid.uuid4().hex
             loaded.attempt = (cache.signature, self._scratch_root)
             return
