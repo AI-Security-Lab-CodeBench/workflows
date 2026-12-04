@@ -121,6 +121,13 @@ class Fixture(BaseHTTPRequestHandler):
                     tag == "length-once" and self.starts.count(tag) == 1
                 ):
                     choice.update(finish_reason="length", message={"role": "assistant", "content": "partial"})
+                if tag.startswith("bad-args"):
+                    function = payload["tools"][0]["function"]
+                    assert bool(function.get("strict")) == (self.starts.count(tag) > 1)
+                    if not function.get("strict") or tag == "bad-args-always":
+                        choice["message"] = {"role": "assistant", "tool_calls": [
+                            {"id": "bad", "type": "function", "function": {"name": "submit", "arguments": '{"ok":"wrong type"}'}},
+                        ]}
             self.reply(status, result)
         finally:
             with self.gate:
@@ -247,7 +254,7 @@ class ProxyTest(unittest.TestCase):
                 self.assertNotIn(backend_url.encode(), result)
                 self.assertNotIn(backend_url, str(response.headers))
                 self.assertNotIn("x-litellm-model-api-base", response.headers)
-                self.assertNotIn("x-codebench-tool-length", response.headers)
+                self.assertNotIn("x-codebench-tool-error", response.headers)
                 status = response.status
                 assert isinstance(status, int)
                 return status, json.loads(result)
@@ -275,7 +282,9 @@ class ProxyTest(unittest.TestCase):
         def tool_case(tag: str, choice: object) -> tuple[int, dict[str, Any]]:
             return call(
                 tag, tool_choice=choice, chat_template_kwargs={"enable_thinking": False},
-                tools=[{"type": "function", "function": {"name": "submit", "parameters": {"type": "object"}}}],
+                tools=[{"type": "function", "function": {"name": "submit", "parameters": {
+                    "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
+                }}}],
             )
 
         status, result = tool_case("length-once", "required")
@@ -289,6 +298,13 @@ class ProxyTest(unittest.TestCase):
             self.assertEqual(Fixture.starts.count(tag), 1)
         self.assertFalse((state / "qwen-inflight").exists())
         print("Required tool truncation retried once; exhaustion returned 422; text and auto preserved length")
+        status, result = tool_case("bad-args-once", "required")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(json.loads(result["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]), {"ok": True})
+        self.assertEqual(tool_case("bad-args-always", "required")[0], 422)
+        self.assertEqual(Fixture.starts.count("bad-args-always"), 2)
+        self.assertFalse((state / "qwen-inflight").exists())
+        print("Invalid arguments alone enabled strict decoding on readmission; persistent invalidity returned 422")
         for condition, reason in (
             ("queue", "Qwen scheduler queue reports pressure"),
             ("kv", "Qwen KV cache reports pressure"),

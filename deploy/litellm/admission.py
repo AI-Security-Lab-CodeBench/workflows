@@ -12,16 +12,17 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal, cast
 
-from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, TOOL_LENGTH_HEADER, inference_model
+from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, inference_model
 from qwen_guard import QwenGuard
 from qwen_telemetry import QwenTelemetry
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from tool_output import TOOL_ERROR_HEADER, required_tool, strict_retry_body
 
 _REQUEST_LIMIT = 2 * 1024 * 1024
-_LENGTH_HEADER = TOOL_LENGTH_HEADER.encode()
-_PRIVATE_HEADERS = {b"x-litellm-model-api-base", _LENGTH_HEADER}
+_TOOL_HEADER = TOOL_ERROR_HEADER.encode()
+_PRIVATE_HEADERS = {b"x-litellm-model-api-base", _TOOL_HEADER}
 _GROUPS = ("labeling", "discovery", "rules", "synthetic", "evaluation", "benchmark", "other")
 
 
@@ -181,21 +182,25 @@ class Admission:
             return
         retries = self.qwen_max_retries if guard is not None else 0
         fields = cast(dict[str, object], payload)
-        choice = fields.get("tool_choice")
-        forced_tool = guard is not None and bool(fields.get("tools")) and (
-            choice == "required" or isinstance(choice, dict) and cast(dict[str, object], choice).get("type") == "function"
-        )
+        forced_tool = guard is not None and required_tool(fields)
         tool_retried = False
         for attempt in range(retries + 1):
             reason = await self.dispatch(scope, request, body, pool, guard, public_send, attempt < retries, forced_tool)
             if reason is None:
                 return
-            if reason == "tool_length":
+            if reason != "upstream":
                 if tool_retried or attempt == retries:
-                    await error(422, "Required tool call exceeded its output token budget")(scope, receive, public_send)
+                    detail = ("Required tool call exceeded its output token budget" if reason == "length"
+                              else "Required tool call did not match the offered function schema")
+                    await error(422, detail)(scope, receive, public_send)
                     return
                 tool_retried = True
-                logging.getLogger("uvicorn.error").warning("Readmitting truncated required Qwen tool call once")
+                if reason == "arguments":
+                    body = strict_retry_body(fields)
+                    scope = dict(scope)
+                    scope["headers"] = [(k, v) for k, v in scope["headers"] if k.lower() != b"content-length"]
+                    scope["headers"].append((b"content-length", str(len(body)).encode()))
+                logging.getLogger("uvicorn.error").warning("Readmitting required Qwen tool call once: %s", reason)
                 continue
             # The failed attempt has released its slot. Readmission requires
             # both the backoff and the shared scheduler drain to have elapsed.
@@ -204,7 +209,7 @@ class Admission:
     async def dispatch(
         self, scope: Scope, request: Request, body: bytearray, pool: Pool,
         guard: QwenGuard | None, send: Send, retry: bool, forced_tool: bool,
-    ) -> Literal["upstream", "tool_length"] | None:
+    ) -> Literal["upstream", "length", "arguments"] | None:
         try:
             if not await self.wait_for_slot(pool, request):
                 return None
@@ -233,7 +238,7 @@ class Admission:
 
             status = 0
             terminal = False
-            retrying: Literal["upstream", "tool_length"] | None = None
+            retrying: Literal["upstream", "length", "arguments"] | None = None
 
             async def track(message: Message) -> None:
                 nonlocal status, terminal, retrying
@@ -241,15 +246,21 @@ class Admission:
                     status = message["status"]
                     if retry and status == 502:
                         retrying = "upstream"
-                    elif forced_tool and status == 200 and (_LENGTH_HEADER, b"1") in message["headers"]:
-                        retrying = "tool_length"
+                    elif forced_tool and status == 200:
+                        reason = dict(message["headers"]).get(_TOOL_HEADER)
+                        if reason == b"length":
+                            retrying = "length"
+                        elif reason == b"arguments":
+                            retrying = "arguments"
                 if message["type"] == "http.response.body" and not message.get("more_body", False):
                     terminal = 200 <= status < 500 and status != 408
                 if not retrying:
                     await send(message)
 
             try:
-                await self.app(scope, replay, track)
+                # LiteLLM caches the parsed request in the ASGI scope. Give
+                # each attempt its own scope so a strict retry reads its body.
+                await self.app({**scope, "state": dict(scope.get("state", {}))}, replay, track)
             finally:
                 if guard is not None:
                     guard.finish(terminal)

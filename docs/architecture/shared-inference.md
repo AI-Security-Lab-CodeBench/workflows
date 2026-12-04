@@ -24,7 +24,12 @@ means the tool arguments may be incomplete even if the upstream returned
 HTTP 200. The proxy discards that completion and readmits the original
 request once, with the same tool schema and token budget. The retry uses
 the normal shared queue and counts against `CODEBENCH_QWEN_MAX_RETRIES`.
-If no retry remains or the retry also truncates, the client gets HTTP 422.
+The same one-retry limit applies if a required call is missing or its
+arguments do not match the offered function's JSON schema. For that retry
+only, the gateway requests strict function arguments from vLLM; successful
+first attempts do not pay for constrained decoding. Validation uses local
+schema definitions and does not fetch remote references. If no retry
+remains or the retry also returns an invalid or truncated call, the client gets HTTP 422.
 Text and automatic-tool requests keep their original finish reasons.
 
 The proxy scrapes the Qwen scheduler every 250 ms, plus scrape time. It
