@@ -1,7 +1,8 @@
 # Shared inference
 
 Production Compose runs one LiteLLM process with a single
-`qwen38-27b-fp8` deployment. Webserver and daemon use
+`qwen38-27b-fp8` client alias. The backend now serves Qwen4-35B-A3B-FP8
+in text-only mode with vLLM tensor parallelism across two H100s. Webserver and daemon use
 `http://litellm:4000/v1`, including when a stored configuration has an older
 endpoint. Labeling, discovery, rules, synthetic pilot subprocesses and
 evaluation use the same Qwen pool. The gateway rejects other models,
@@ -58,7 +59,7 @@ prompts and tool calls and emits throughput, failures and per-workload p95
 latency. Change the seed for a second trial. Judge any latency increase against
 the absolute cost for the workload, as well as against its baseline.
 
-The initial server reported vLLM telemetry. In the 60-request-per-setting
+The following baseline measurements are for the former Qwen3.8 server. In the 60-request-per-setting
 recheck, concurrency **2** raised throughput from **0.847 to 1.426 req/s**
 and **87.47 to 148.02 output tok/s**. Its p95 costs were +0.281 s for
 discovery, +0.359 s for labeling and +0.328 s for rules. At concurrency 3,
@@ -77,13 +78,40 @@ eight and 16 concurrent clients, without errors. Throughput rose from
 3.182 to **7.215 req/s** (329.54 to **747.24 output tok/s**). At 16, peak KV
 usage was 5.70%, with one sample reporting a single waiting request. The
 24-client trial hit the scheduler queue stop threshold and was discontinued.
-The batch deployment uses **16 shared Qwen slots**. CAT-3 can run up to
+The Qwen3.8 batch deployment used **16 shared Qwen slots**. CAT-3 can run up to
 **32 rows** in a labeling packet so it can fill generation slots while
 other rows are grounding. Grounding still has its own organization quota.
 The live gateway delivered **7.401 req/s** (768.04 output tok/s) with 16
 clients. With 32 clients it completed all 144 requests at **7.301 req/s**;
 the backend still peaked at 16 running requests, with no scheduler queue
 observed and 5.48% peak KV usage.
+
+### Qwen4 slot selection on the agent workloads
+
+The Qwen4 deployment uses **16 shared slots**. With 32 submitting clients,
+replay of recorded labeler and rules requests gave the following valid
+completions per second. Counts include the time spent on internal retries.
+Each cell covers two batches totaling 192 requests; both caps received the
+same inputs, in opposite first-replay order across the two batches.
+
+| Workload | 16 slots | 32 slots |
+| --- | ---: | ---: |
+| Labeler only | 2.79 | 2.80 |
+| Rules only | 6.24 | 3.43 |
+| Equal mix | 3.54 | 3.54 |
+
+All 1,152 calls in that comparison satisfied their tool schemas. In a
+second, three-way comparison, each cap saw the same 288 mixed requests.
+Rotating first, second and third replay order gave **3.34, 3.33 and 3.35
+valid requests/s** at 16, 24 and 32 slots. Peak scheduler waiting counts
+were 10, 16 and 24. Each cap returned one explicit 422 in the same rules
+cohort. Higher caps gave no meaningful mixed-throughput gain.
+
+These are **model calls**, not labels or finished rules per second. The
+replay preserves the recorded conversation, offered tools, sampling settings
+and output budget; it checks returned arguments without executing tools.
+The times depend on prompt mix and cache state. A previously unreplayed
+96-call mixed batch at the selected cap passed 96/96 at 1.65 requests/s.
 
 Use the private `.env.litellm` template for settings. Never put the
 upstream URL or master key in the worker environment. Luna remains
