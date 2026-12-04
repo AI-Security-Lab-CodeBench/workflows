@@ -3,14 +3,16 @@
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from typing import Literal, cast
 
-from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, inference_model
+from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, TOOL_LENGTH_HEADER, inference_model
 from qwen_guard import QwenGuard
 from qwen_telemetry import QwenTelemetry
 from starlette.requests import ClientDisconnect, Request
@@ -18,7 +20,8 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _REQUEST_LIMIT = 2 * 1024 * 1024
-_PRIVATE_HEADERS = {b"x-litellm-model-api-base"}
+_LENGTH_HEADER = TOOL_LENGTH_HEADER.encode()
+_PRIVATE_HEADERS = {b"x-litellm-model-api-base", _LENGTH_HEADER}
 _GROUPS = ("labeling", "discovery", "rules", "synthetic", "evaluation", "benchmark", "other")
 
 
@@ -177,31 +180,45 @@ class Admission:
             await error(503, "Qwen capacity needs reconciliation")(scope, receive, public_send)
             return
         retries = self.qwen_max_retries if guard is not None else 0
+        fields = cast(dict[str, object], payload)
+        choice = fields.get("tool_choice")
+        forced_tool = guard is not None and bool(fields.get("tools")) and (
+            choice == "required" or isinstance(choice, dict) and cast(dict[str, object], choice).get("type") == "function"
+        )
+        tool_retried = False
         for attempt in range(retries + 1):
-            if not await self.dispatch(scope, request, body, pool, guard, public_send, attempt < retries):
+            reason = await self.dispatch(scope, request, body, pool, guard, public_send, attempt < retries, forced_tool)
+            if reason is None:
                 return
+            if reason == "tool_length":
+                if tool_retried or attempt == retries:
+                    await error(422, "Required tool call exceeded its output token budget")(scope, receive, public_send)
+                    return
+                tool_retried = True
+                logging.getLogger("uvicorn.error").warning("Readmitting truncated required Qwen tool call once")
+                continue
             # The failed attempt has released its slot. Readmission requires
             # both the backoff and the shared scheduler drain to have elapsed.
             await asyncio.sleep(self.qwen_retry_base_seconds * 2**attempt)
 
     async def dispatch(
         self, scope: Scope, request: Request, body: bytearray, pool: Pool,
-        guard: QwenGuard | None, send: Send, retry: bool,
-    ) -> bool:
+        guard: QwenGuard | None, send: Send, retry: bool, forced_tool: bool,
+    ) -> Literal["upstream", "tool_length"] | None:
         try:
             if not await self.wait_for_slot(pool, request):
-                return False
+                return None
         except OverflowError:
             await error(503, "Inference wait queue is full")(scope, request.receive, send)
-            return False
+            return None
         except TimeoutError:
             await error(504, "Inference wait deadline exceeded")(scope, request.receive, send)
-            return False
+            return None
 
         try:
             if guard is not None and not guard.begin():
                 await error(503, "Qwen capacity needs reconciliation")(scope, request.receive, send)
-                return False
+                return None
             # Keep LiteLLM independent of the client's socket once admitted.
             # A disconnected client must not cancel an in-flight generation.
             incoming = iter(({"type": "http.request", "body": bytes(body), "more_body": False},))
@@ -216,13 +233,16 @@ class Admission:
 
             status = 0
             terminal = False
-            retrying = False
+            retrying: Literal["upstream", "tool_length"] | None = None
 
             async def track(message: Message) -> None:
                 nonlocal status, terminal, retrying
                 if message["type"] == "http.response.start":
                     status = message["status"]
-                    retrying = retry and status == 502
+                    if retry and status == 502:
+                        retrying = "upstream"
+                    elif forced_tool and status == 200 and (_LENGTH_HEADER, b"1") in message["headers"]:
+                        retrying = "tool_length"
                 if message["type"] == "http.response.body" and not message.get("more_body", False):
                     terminal = 200 <= status < 500 and status != 408
                 if not retrying:

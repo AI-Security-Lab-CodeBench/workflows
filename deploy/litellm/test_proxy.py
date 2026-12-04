@@ -117,6 +117,10 @@ class Fixture(BaseHTTPRequestHandler):
                             "function": {"name": "submit", "arguments": '{"ok":true}'},
                         }],
                     }
+                if tag in {"length-always", "length-text", "length-auto"} or (
+                    tag == "length-once" and self.starts.count(tag) == 1
+                ):
+                    choice.update(finish_reason="length", message={"role": "assistant", "content": "partial"})
             self.reply(status, result)
         finally:
             with self.gate:
@@ -243,6 +247,7 @@ class ProxyTest(unittest.TestCase):
                 self.assertNotIn(backend_url.encode(), result)
                 self.assertNotIn(backend_url, str(response.headers))
                 self.assertNotIn("x-litellm-model-api-base", response.headers)
+                self.assertNotIn("x-codebench-tool-length", response.headers)
                 status = response.status
                 assert isinstance(status, int)
                 return status, json.loads(result)
@@ -267,6 +272,23 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(result["model"], MODEL)
+        def tool_case(tag: str, choice: object) -> tuple[int, dict[str, Any]]:
+            return call(
+                tag, tool_choice=choice, chat_template_kwargs={"enable_thinking": False},
+                tools=[{"type": "function", "function": {"name": "submit", "parameters": {"type": "object"}}}],
+            )
+
+        status, result = tool_case("length-once", "required")
+        self.assertEqual((status, result["choices"][0]["finish_reason"]), (200, "tool_calls"))
+        self.assertEqual(Fixture.starts.count("length-once"), 2)
+        status, result = tool_case("length-always", {"type": "function", "function": {"name": "submit"}})
+        self.assertEqual(status, 422, result)
+        self.assertEqual(Fixture.starts.count("length-always"), 2)
+        for tag, (status, result) in (("length-text", call("length-text")), ("length-auto", tool_case("length-auto", "auto"))):
+            self.assertEqual((status, result["choices"][0]["finish_reason"]), (200, "length"))
+            self.assertEqual(Fixture.starts.count(tag), 1)
+        self.assertFalse((state / "qwen-inflight").exists())
+        print("Required tool truncation retried once; exhaustion returned 422; text and auto preserved length")
         for condition, reason in (
             ("queue", "Qwen scheduler queue reports pressure"),
             ("kv", "Qwen KV cache reports pressure"),

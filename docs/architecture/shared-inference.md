@@ -19,6 +19,14 @@ the queue deadline returns `504`.
 Keep one proxy worker and replica; starting additional replicas multiplies
 the physical concurrency limit.
 
+For Qwen calls with a required or named function, `finish_reason: length`
+means the tool arguments may be incomplete even if the upstream returned
+HTTP 200. The proxy discards that completion and readmits the original
+request once, with the same tool schema and token budget. The retry uses
+the normal shared queue and counts against `CODEBENCH_QWEN_MAX_RETRIES`.
+If no retry remains or the retry also truncates, the client gets HTTP 422.
+Text and automatic-tool requests keep their original finish reasons.
+
 The proxy scrapes the Qwen scheduler every 250 ms, plus scrape time. It
 pauses new Qwen work when the backend has any waiting requests, used KV
 blocks reach the configured threshold (50% by default), or its metrics are
