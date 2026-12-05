@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from codebench_pipeline.keenable_provider import (
     KeenableTransport,
     KeenableTransportError,
 )
+from codebench_pipeline.labeling_extraction import EvidenceFacet, ExtractedRange, fetch_evidence
 from codebench_pipeline.producer_trace import trace_json, trace_payload_secrets, trace_value
 from codebench_pipeline.storage import fingerprint
 from scripts.dataset_schema import SECRET_PATTERNS
@@ -47,11 +49,17 @@ class PageFetchInput(ToolInput):
     url: str = Field(min_length=1, max_length=2048)
 
 
+class EvidenceFetchInput(PageFetchInput):
+    facet: EvidenceFacet
+    public_terms: tuple[str, ...] = Field(max_length=12)
+
+
 class _Page(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, hide_input_in_errors=True)
 
     url: str
     content: str = Field(min_length=1)
+    extracted_ranges: tuple[ExtractedRange, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class LivePage(_Page):
@@ -79,7 +87,7 @@ class LiveReceipt(BaseModel):
     index: int
     tool: Literal["query", "page_fetch"]
     request_sha256: str
-    request: QueryInput | PageFetchInput | None = None
+    request: QueryInput | EvidenceFetchInput | PageFetchInput | None = None
     discovery: tuple[LiveHit, ...] = ()
     page_id: str | None = None
     response_sha256: str | None = None
@@ -137,6 +145,10 @@ async def _retrieve(
     maximum: int,
     observe: Callable[[CallToolResult], None] | None,
 ) -> _Response:
+    if isinstance(operation.request, EvidenceFetchInput):
+        req = operation.request
+        page, digest, size = await fetch_evidence(key, req.url, req.facet, req.public_terms, maximum)
+        return _Page(url=page.url, content=page.content, extracted_ranges=page.ranges), digest, size
     async with search_session(key) as session:
         match operation.request:
             case QueryInput(query=query):
@@ -165,7 +177,8 @@ async def _retrieve(
                         body = text.encode()
                         if len(body) > maximum:
                             raise KeenableError("provider_response_budget")
-                        return _Page.model_validate_json(body), sha256(body).hexdigest(), len(body)
+                        page = _Page.model_validate_json(body)
+                        return _Page(url=page.url, content=page.content), sha256(body).hexdigest(), len(body)
                     case _:
                         raise KeenableError("provider_response_invalid")
 
@@ -183,6 +196,7 @@ class LiveGrounding:
     response_bytes: int = 0
     incidents: dict[int, tuple[KeenableIncident, ...]] = field(default_factory=dict)
     trace_calls: bool = field(default=False, kw_only=True)
+    structured_fetch: bool = field(default=False, kw_only=True)
 
     def call(self, tool: _Tool, arguments: str, pending: set[str]) -> LiveReceipt:
         return self.call_many([(tool, arguments)], pending)[0]
@@ -333,6 +347,8 @@ class LiveGrounding:
         request = (
             QueryInput.model_validate_json(arguments)
             if receipt.tool == "query"
+            else EvidenceFetchInput.model_validate_json(arguments)
+            if self.structured_fetch
             else PageFetchInput.model_validate_json(arguments)
         )
         ids = request.candidate_ids
@@ -341,17 +357,26 @@ class LiveGrounding:
         values = (arguments, *ids, request.query if isinstance(request, QueryInput) else request.url)
         if any(self._sensitive(value) for value in values):
             raise KeenableError("sensitive_grounding_arguments")
-        match request:
-            case QueryInput(query=query):
-                if not query.strip():
-                    raise KeenableError("invalid_empty_query")
-                query_record = DocumentationQuery(action="keenable_search", query=query, candidate_ids=ids)
-            case PageFetchInput(url=url):
-                if not trusted_live_url(self.config, url):
-                    raise KeenableError("untrusted_fetch_request_url")
-                query_record = DocumentationQuery(
-                    action="keenable_fetch", query="Fetch operation documentation", url=url, candidate_ids=ids
-                )
+        if isinstance(request, QueryInput):
+            if not request.query.strip():
+                raise KeenableError("invalid_empty_query")
+            query_record = DocumentationQuery(action="keenable_search", query=request.query, candidate_ids=ids)
+        else:
+            url = request.url
+            if not trusted_live_url(self.config, url):
+                raise KeenableError("untrusted_fetch_request_url")
+            if isinstance(request, EvidenceFetchInput):
+                public_text = [urlsplit(url).hostname or ""]
+                for prior in self.history:
+                    for hit in prior.discovery:
+                        public_text.extend((hit.url, hit.snippet))
+                public_text.extend(page.content for page in self.pages.values())
+                terms = set(re.findall(r"[\w-]+", " ".join(public_text).casefold()))
+                if any(len(term) > 80 or term.casefold() not in terms for term in request.public_terms):
+                    raise KeenableError("unverified_public_extraction_terms")
+            query_record = DocumentationQuery(
+                action="keenable_fetch", query="Fetch operation documentation", url=url, candidate_ids=ids
+            )
         self.queries.append(query_record)
         self.files.write(f"operation-{receipt.index:03}/arguments.json", request.model_dump_json().encode())
         return request

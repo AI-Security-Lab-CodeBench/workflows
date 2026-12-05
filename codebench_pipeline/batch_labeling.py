@@ -553,7 +553,11 @@ class _Conversation:
         if receipt.page_id is not None:
             page = self.broker.pages[receipt.page_id]
             identity = page_evidence_id(self.row.candidate, page)
-            passages = page_observation(page.content, self.row.candidate.command)
+            passages = (
+                page_observation(page.content, self.row.candidate.command)
+                if page.extracted_ranges is None
+                else tuple(page.content[span.start:span.end] for span in page.extracted_ranges)
+            )
             if passages:
                 self.offered_passages[identity] = OfferedPassages(page.url, passages)
             page_result: dict[str, JsonValue] = {

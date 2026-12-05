@@ -29,6 +29,8 @@ type KeenableProviderCode = Literal[
     "provider_transport_failed",
     "provider_search_failed",
     "provider_fetch_failed",
+    "provider_extraction_failed",
+    "unverifiable_extracted_quote",
     "provider_response_invalid",
     "provider_response_budget",
     "sensitive_provider_response",
@@ -251,6 +253,8 @@ def _failure(error: Exception) -> _Failure:
             code=(
                 "provider_search_failed"
                 | "provider_fetch_failed"
+                | "provider_extraction_failed"
+                | "unverifiable_extracted_quote"
                 | "provider_response_invalid"
                 | "provider_response_budget"
                 | "provider_admission_unavailable"
