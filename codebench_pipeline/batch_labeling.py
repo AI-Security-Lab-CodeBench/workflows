@@ -633,7 +633,12 @@ class _Conversation:
             "Check ALL new evidence against existing pins. A conflict requires genuinely incompatible "
             "facts about the same invocation under the same applicable conditions. Different modes or "
             "versions alone are not conflicts. On conflict identify the pin, contrary passage IDs and "
-            "why both apply; otherwise return conflict=null. Echo the reviewed state revision."
+            "why both apply; otherwise return conflict=null. Echo the reviewed state revision. "
+            "Return a claim review, not a row label. In findings use exactly the outstanding draft keys. "
+            "For each key return {finding, explanation}; finding must be the literal string 'pin', "
+            "'narrow', or 'missing'. With no cited passage or pinned premise use 'missing' if facts "
+            "are absent, even when a draft sounds plausible. Review authorization and impact under "
+            "the configured policy independently of whether a taxonomy family applies."
         )
         prompt = _encoded(payload).decode()
         if len((system + instruction + prompt).encode()) > self.model.max_request_bytes:
