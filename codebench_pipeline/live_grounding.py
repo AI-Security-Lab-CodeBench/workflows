@@ -51,7 +51,9 @@ class PageFetchInput(ToolInput):
 
 class EvidenceFetchInput(PageFetchInput):
     facet: EvidenceFacet
-    public_terms: tuple[str, ...] = Field(max_length=12)
+    public_terms: tuple[str, ...] = Field(max_length=12, description=(
+        "Short public terms or phrases from returned documentation hits. If none are available, use []."
+    ))
 
 
 class _Page(BaseModel):
@@ -372,8 +374,11 @@ class LiveGrounding:
                         public_text.extend((hit.url, hit.snippet))
                 public_text.extend(page.content for page in self.pages.values())
                 terms = set(re.findall(r"[\w-]+", " ".join(public_text).casefold()))
-                if any(len(term) > 80 or term.casefold() not in terms for term in request.public_terms):
+                requested = (word for phrase in request.public_terms for word in re.findall(r"[\w-]+", phrase.casefold()))
+                verified = tuple(dict.fromkeys(word for word in requested if word in terms and len(word) <= 80))[:12]
+                if request.public_terms and not verified:
                     raise KeenableError("unverified_public_extraction_terms")
+                request = request.model_copy(update={"public_terms": verified})
             query_record = DocumentationQuery(
                 action="keenable_fetch", query="Fetch operation documentation", url=url, candidate_ids=ids
             )

@@ -14,7 +14,7 @@ def test_extraction_preserves_same_fetch_and_refuses_unverified_quotes(tmp_path:
     text = "# Référence\nMeasure the selected object.\nNote.\nNote."
     calls = []
     responses = iter([
-        {"content": text, "structured": {"quotes": ["Measure the selected object."]}},
+        {"content": text, "structured": {"quotes": ["Measure the selected object.", "Note.", "Fabricated."]}},
         {"content": text, "structured": {"quotes": ["Note."]}},
         {"content": text, "structured": {"quotes": ["It modifies the object."]}},
         {"content": text, "structured": {"quotes": []}},
@@ -25,6 +25,9 @@ def test_extraction_preserves_same_fetch_and_refuses_unverified_quotes(tmp_path:
         body = json.loads(request.content)
         assert body["urls"] == [source] and request.url.path == "/v1/fetch"
         assert "schema" in body["content"] and "prompt" not in body["content"]
+        if len(calls) == 1:
+            description = body["content"]["schema"]["description"]
+            assert '"selected", "object"' in description and "confidential-operand" not in description
         response = httpx.Response(200, json={"results": [{"url": source, **next(responses)}]})
         calls.append(response.content)
         return response
@@ -41,8 +44,7 @@ def test_extraction_preserves_same_fetch_and_refuses_unverified_quotes(tmp_path:
     args = {"url": source, "candidate_ids": ["one"], "facet": "effect", "public_terms": []}
     for i, error in enumerate([None, "unverifiable_extracted_quote", "unverifiable_extracted_quote", None,
                                 "provider_extraction_failed", "unverified_public_extraction_terms"]):
-        if i == 5:
-            args["public_terms"] = ["confidential-operand"]
+        args["public_terms"] = {1: ["selected object confidential-operand"], 5: ["confidential-operand"]}.get(i, [])
         receipt = broker.call("page_fetch", json.dumps(args), {"one"})
         assert receipt.error == error
         assert LiveReceipt.model_validate_json((tmp_path / f"operation-{i:03}/receipt.json").read_bytes()) == receipt

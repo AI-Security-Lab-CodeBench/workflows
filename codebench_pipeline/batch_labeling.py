@@ -313,6 +313,8 @@ class _Conversation:
                 "Both roles share the row evidence state. Copy its revision. Upsert or withdraw only drafts. "
                 "Give each factual claim its scope and exact passage IDs; policy judgments can cite previously "
                 "pinned facts. A pin cannot be withdrawn. Address narrow findings with wording alone and "
+                "use an empty premises list until the judge has pinned a claim. A premise is the key of "
+                "an earlier pin, never a free-text reason or a sibling draft. "
                 "missing findings with existing passages or new documentation. Do not fetch when wording suffices. "
                 "Fetch uses a facet and public_terms found in publisher material, never row context. "
                 "Obtain pins for syntax, description, membership, class and severity, then submit the exact "
@@ -426,7 +428,7 @@ class _Conversation:
             tools.append(self.row.score_tree_tool(tree, self.offered_passages))
         if self.claim_review_open:
             tools.append(tool_schema("edit_claims", "Submit a revision-bound change to outstanding drafts.",
-                                     _OBJECT.validate_python(DraftChange.model_json_schema())))
+                                     self.claims().edit_schema()))
         messages = self.request_messages()
         if self.claim_history is not None:
             state_message = self.claims().message()
