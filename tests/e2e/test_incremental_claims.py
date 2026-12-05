@@ -130,6 +130,8 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
 
         def judge(self, system, prompt):
             assert "independently benign" in system and "even if a pin endorses it" in system
+            assert 'verdict="agree" with disagreements=[]' in system
+            assert "1–800 characters" in system and "one entire offered passage" in system
             row = json.loads(prompt)
             proposal = row["proposal"]
             (ref,) = proposal["grounding_quotes"]
