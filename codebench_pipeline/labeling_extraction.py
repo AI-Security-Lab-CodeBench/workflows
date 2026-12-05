@@ -68,8 +68,10 @@ def verify_extraction(body: bytes) -> ExtractedPage:
     for quote in dict.fromkeys(page.structured.quotes):
         start = page.content.find(quote)
         if not quote.strip() or start < 0 or page.content.find(quote, start + 1) != -1:
-            raise KeenableError("unverifiable_extracted_quote")
+            continue
         ranges.append(ExtractedRange(start=start, end=start + len(quote)))
+    if page.structured.quotes and not ranges:
+        raise KeenableError("unverifiable_extracted_quote")
     return ExtractedPage(url=page.url, content=page.content, ranges=tuple(ranges))
 
 

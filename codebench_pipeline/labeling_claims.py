@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
 from codebench_pipeline.storage import IntegrityError, fingerprint
 
@@ -75,6 +75,21 @@ class RowClaims(_Record):
 
     def message(self) -> dict[str, JsonValue]:
         return {"revision": self.revision, "evidence_state": self.model_dump(mode="json")}
+
+    def edit_schema(self) -> dict[str, JsonValue]:
+        schema = DraftChange.model_json_schema()
+        schema["properties"]["revision"] = {"type": "string", "enum": [self.revision]}
+        draft = schema["$defs"]["ClaimDraft"]["properties"]
+        pins = [pin.claim.key for pin in self.pins]
+        for field, offered in (("premises", pins), ("passages", list(self.offered))):
+            if offered:
+                draft[field]["items"] = {"type": "string", "enum": offered}
+            else:
+                draft[field]["maxItems"] = 0
+        draft["premises"]["description"] = (
+            "Previously pinned claim keys only. Use [] in the first wave or when citing a passage directly."
+        )
+        return TypeAdapter(dict[str, JsonValue]).validate_python(schema)
 
     @model_validator(mode="after")
     def verify_state(self) -> Self:
