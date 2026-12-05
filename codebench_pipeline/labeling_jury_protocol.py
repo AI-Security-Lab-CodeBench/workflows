@@ -1,9 +1,10 @@
-from typing import Annotated, Final, Literal, Protocol
+from typing import Annotated, Final, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from codebench_pipeline.batch_labeling_protocol import OfferedPassages
 from codebench_pipeline.dataset_records import LabelDecision
+from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview
 from codebench_pipeline.labeling_evidence_transcript import ProducerEvidence
 from codebench_pipeline.storage import fingerprint
 
@@ -38,6 +39,7 @@ class GroundedProposal(_Strict):
     label: LabelDecision
     grounding_quotes: dict[str, str]
     grounding_rationale: str
+    claim_revision: Sha256 | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def sha256(self) -> str:
@@ -48,7 +50,7 @@ class GroundedDisagreement(_Strict):
     field: ProposalField
     detail: Annotated[str, Field(min_length=1, max_length=800)]
     evidence_id: Sha256
-    quote: Annotated[str, Field(min_length=1, max_length=260)]
+    quote: Annotated[str, Field(min_length=1, max_length=1200)]
 
 
 class JuryVerdict(_Strict):
@@ -80,7 +82,7 @@ class JuryModelIdentity(_Strict):
 
 
 class JuryReceipt(_Strict):
-    contract: Literal["grounded-label-jury-v2"] = JURY_CONTRACT
+    contract: Literal["grounded-label-jury-v2", "incremental-claims-v1"] = JURY_CONTRACT
     candidate_id: str
     row_input_fingerprint: Sha256
     binding: Sha256
@@ -92,6 +94,7 @@ class JuryReceipt(_Strict):
     rounds: Annotated[tuple[JuryRound, ...], Field(min_length=1)]
     revision_requests: Annotated[int, Field(ge=0)]
     disposition: JuryDisposition
+    claims: ClaimHistory | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class JuryProvider(Protocol):
@@ -101,3 +104,8 @@ class JuryProvider(Protocol):
     def judge(self, system: str, prompt: str) -> bytes:
         """Return one strict JuryVerdict JSON value; transport failures raise InferenceError."""
         ...
+
+
+@runtime_checkable
+class ClaimReviewer(Protocol):
+    def review_claims(self, system: str, prompt: str) -> ClaimReview: ...

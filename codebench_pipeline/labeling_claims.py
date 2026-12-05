@@ -1,0 +1,196 @@
+"""Row-local claim review. Only an independently reviewed, source-bound draft can become a pin."""
+
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+
+from codebench_pipeline.storage import IntegrityError, fingerprint
+
+Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+ClaimKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
+ClaimText = Annotated[str, Field(min_length=1, max_length=800)]
+type ClaimField = Literal["syntax", "description", "membership", "class", "severity"]
+type Finding = Literal["pin", "narrow", "missing"]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+
+class ClaimDraft(_Record):
+    key: ClaimKey
+    field: ClaimField
+    statement: ClaimText
+    applies_when: ClaimText
+    passages: tuple[Digest, ...] = Field(max_length=16)
+    premises: tuple[ClaimKey, ...] = Field(max_length=16)
+
+
+class DraftChange(_Record):
+    revision: Digest
+    # Omitted drafts and all pins survive. Only unpinned drafts may be withdrawn.
+    upsert: tuple[ClaimDraft, ...] = Field(max_length=32)
+    withdraw: tuple[ClaimKey, ...] = Field(max_length=32)
+
+
+class ClaimFinding(_Record):
+    key: ClaimKey
+    finding: Finding
+    explanation: ClaimText
+
+
+class PinConflict(_Record):
+    pinned_key: ClaimKey
+    opposing_passages: tuple[Digest, ...] = Field(min_length=1, max_length=16)
+    incompatible_fact: ClaimText
+    same_conditions_because: ClaimText
+
+
+class ClaimReview(_Record):
+    revision: Digest
+    findings: tuple[ClaimFinding, ...] = Field(max_length=32)
+    conflict: PinConflict | None
+
+
+class ReviewedPin(_Record):
+    claim: ClaimDraft
+    judgment: ClaimFinding
+    reviewed_revision: Digest
+
+
+class RowClaims(_Record):
+    candidate_id: str
+    row_input_fingerprint: Digest
+    parent: Digest | None = None
+    pins: tuple[ReviewedPin, ...] = ()
+    drafts: tuple[ClaimDraft, ...] = ()
+    findings: tuple[ClaimFinding, ...] = ()
+    # A passage ID is bound to the exact fetch and offsets; see LiveSupport.
+    offered: tuple[Digest, ...] = ()
+    conflict: PinConflict | None = None
+
+    @property
+    def revision(self) -> str:
+        return fingerprint(self.model_dump(mode="json"))
+
+    def message(self) -> dict[str, JsonValue]:
+        return {"revision": self.revision, "evidence_state": self.model_dump(mode="json")}
+
+    @model_validator(mode="after")
+    def verify_state(self) -> Self:
+        keys = [p.claim.key for p in self.pins] + [c.key for c in self.drafts]
+        if len(set(keys)) != len(keys) or len(set(self.offered)) != len(self.offered):
+            raise ValueError("Duplicate claim or passage identity")
+        known: set[str] = set()
+        for pin in self.pins:
+            if (
+                pin.judgment.key != pin.claim.key
+                or pin.judgment.finding != "pin"
+                or not pin.claim.passages
+                and not pin.claim.premises
+                or not set(pin.claim.premises) <= known
+            ):
+                raise ValueError("Pin lacks an applicable independent finding or an earlier pinned basis")
+            known.add(pin.claim.key)
+        if any(
+            not set(c.passages) <= set(self.offered) or not set(c.premises) <= known
+            for c in (*[p.claim for p in self.pins], *self.drafts)
+        ):
+            raise ValueError("Claim cites unoffered evidence or an unpinned premise")
+        return self
+
+    def _require_current(self, revision: str) -> None:
+        if self.conflict is not None or self.revision != revision:
+            raise IntegrityError("Conflicted or stale row evidence revision")
+
+    def offer(self, passages: tuple[str, ...]) -> Self:
+        self._require_current(self.revision)
+        offered = tuple(dict.fromkeys((*self.offered, *passages)))
+        if offered == self.offered:
+            return self
+        return self.model_validate(self.model_dump() | {"offered": offered, "parent": self.revision})
+
+    def edit(self, change: DraftChange) -> Self:
+        self._require_current(change.revision)
+        keys = [c.key for c in change.upsert] + list(change.withdraw)
+        drafts = {c.key: c for c in self.drafts}
+        if (
+            len(set(keys)) != len(keys)
+            or set(keys).intersection(p.claim.key for p in self.pins)
+            or not set(change.withdraw) <= drafts.keys()
+        ):
+            raise IntegrityError("Draft change overwrites a pin or addresses an invalid draft")
+        for key in change.withdraw:
+            del drafts[key]
+        drafts.update((c.key, c) for c in change.upsert)
+        # A disputed draft's previous finding remains visible until an independent recheck.
+        return self.model_validate(
+            self.model_dump()
+            | {
+                "parent": self.revision,
+                "drafts": tuple(drafts.values()),
+                "findings": tuple(f for f in self.findings if f.key in drafts),
+            }
+        )
+
+    def review(self, review: ClaimReview) -> Self:
+        self._require_current(review.revision)
+        if (conflict := review.conflict) is not None:
+            pin = next((p for p in self.pins if p.claim.key == conflict.pinned_key), None)
+            if pin is None or not set(conflict.opposing_passages) <= set(self.offered):
+                raise IntegrityError(
+                    "Conflict fails to identify the pin and its candidate-bound counterevidence"
+                )
+            return self.model_copy(update={"parent": self.revision, "conflict": conflict})
+        findings = {f.key: f for f in review.findings}
+        if len(findings) != len(review.findings) or findings.keys() != {d.key for d in self.drafts}:
+            raise IntegrityError("Judge did not address exactly the outstanding drafts")
+        accepted = tuple(
+            ReviewedPin(claim=d, judgment=findings[d.key], reviewed_revision=self.revision)
+            for d in self.drafts
+            if findings[d.key].finding == "pin"
+        )
+        return self.model_validate(
+            self.model_dump()
+            | {
+                "parent": self.revision,
+                "pins": (*self.pins, *accepted),
+                "drafts": tuple(d for d in self.drafts if findings[d.key].finding != "pin"),
+                "findings": tuple(f for f in review.findings if f.finding != "pin"),
+            }
+        )
+
+    def require_complete(self, references: set[str]) -> None:
+        fields = {pin.claim.field for pin in self.pins}
+        if (
+            self.conflict
+            or self.drafts
+            or fields != {"syntax", "description", "membership", "class", "severity"}
+        ):
+            raise IntegrityError(
+                "Finalization requires a pinned basis for every field and no outstanding drafts"
+            )
+        if references != {ref for pin in self.pins for ref in pin.claim.passages}:
+            raise IntegrityError("Final citations differ from the pinned passages")
+
+
+class ClaimWave(_Record):
+    passages: tuple[Digest, ...]
+    edit: DraftChange
+    review: ClaimReview
+
+    def apply(self, state: RowClaims) -> RowClaims:
+        return state.offer(self.passages).edit(self.edit).review(self.review)
+
+
+class ClaimHistory(_Record):
+    contract: Literal["incremental-claims-v1"] = "incremental-claims-v1"
+    candidate_id: str
+    row_input_fingerprint: Digest
+    waves: tuple[ClaimWave, ...] = ()
+
+    def replay(self) -> RowClaims:
+        state = RowClaims(candidate_id=self.candidate_id, row_input_fingerprint=self.row_input_fingerprint)
+        for wave in self.waves:
+            state = wave.apply(state)
+        return state

@@ -13,6 +13,8 @@ from codebench_pipeline.inference_capacity import (
     CapacityUnavailable,
     ContextBudgetExceeded,
 )
+from codebench_pipeline.labeling_claim_journal import ClaimJournal
+from codebench_pipeline.labeling_claims import ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
 from codebench_pipeline.labeling_evidence_transcript import ProducerEvidence
 from codebench_pipeline.labeling_jury_protocol import (
@@ -27,7 +29,7 @@ from codebench_pipeline.labeling_jury_protocol import (
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.models import SemanticSnippet
-from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.storage import IntegrityError, fingerprint
 
 type LabelRules = CategoryRules | LabelingRules
 
@@ -73,6 +75,8 @@ class JuryGate:
     max_request_bytes: int
     producer: JuryModelIdentity
     judge: JuryModelIdentity
+    claims: ClaimHistory | None = None
+    journal: ClaimJournal | None = None
 
     def review(
         self,
@@ -90,6 +94,8 @@ class JuryGate:
         citable = self.evidence.citable_passages()
         row_data["original_evidence"] = self.evidence.model_dump(mode="json")
         row_data["producer_evidence_sha256"] = self.evidence.sha256
+        if self.claims is not None:
+            row_data.update(self.claims.replay().message())
         rounds: list[JuryRound] = []
         latest, revision_requests = first, 0
         disposition: JuryDisposition
@@ -123,6 +129,8 @@ class JuryGate:
                 disposition = "revision_failed"
                 break
         return latest, JuryReceipt(
+            contract=self.claims.contract if self.claims else "grounded-label-jury-v2",
+            claims=self.claims,
             candidate_id=self.row.candidate.candidate_id,
             row_input_fingerprint=self.row.fingerprint,
             binding=self.binding,
@@ -142,7 +150,16 @@ class JuryGate:
         if len(system.encode()) + len(prompt.encode()) > self.max_request_bytes:
             return None, "judge_failed"
         try:
-            body = self.provider.judge(system, prompt)
+            def invoke() -> bytes:
+                response = self.provider.judge(system, prompt)
+                if len(response) > _MAX_VERDICT_BYTES or self.execution.contains_secret(response):
+                    raise ValueError("Invalid jury response")
+                return response
+
+            body = (
+                self.journal.operation("final-" + fingerprint(prompt) + ".json", json.dumps([system, prompt]).encode(), invoke)
+                if self.journal else invoke()
+            )
         except (InferenceError, HTTPException, OSError):
             return None, "judge_failed"
         except (ValueError, RecursionError):
@@ -173,6 +190,22 @@ def verify_jury_receipt(receipt: JuryReceipt, attempt: LabelingAttempt, support:
         raise IntegrityError("Jury receipt does not match the delivered producer evidence digest")
     citable = receipt.original_evidence.citable_passages()
     final = receipt.rounds[-1]
+    revision = None
+    if (history := receipt.claims) is not None:
+        state = history.replay()
+        if (
+            receipt.contract != history.contract
+            or state.candidate_id != attempt.candidate_id
+            or state.row_input_fingerprint != attempt.row_input_fingerprint
+            or set(state.offered) != citable.keys()
+            or len(history.waves) > 1 + receipt.max_reconciliation_rounds
+        ):
+            raise IntegrityError("Claim history differs from the original row, evidence or budget")
+        for item in receipt.rounds:
+            state.require_complete(set(item.proposal.grounding_quotes))
+        revision = state.revision
+    elif receipt.contract != "grounded-label-jury-v2":
+        raise IntegrityError("Incremental jury receipt is missing its reviewed claims")
     revision_failed = receipt.disposition in {"revision_failed", "invalid_revision"}
     if (
         receipt.candidate_id != attempt.candidate_id
@@ -207,6 +240,7 @@ def verify_jury_receipt(receipt: JuryReceipt, attempt: LabelingAttempt, support:
         expected = final_verdict if index == len(receipt.rounds) - 1 else "disagree"
         if (
             round_.proposal.label.candidate_id != receipt.candidate_id
+            or round_.proposal.claim_revision != revision
             or (verdict is None and expected != "")
             or (verdict is not None and (
                 verdict.verdict != expected or not verdict.binds(round_.proposal, citable)

@@ -98,7 +98,7 @@ class RankedLabeling:
     def verified_support(self, attempt: LabelingAttempt) -> str:
         return self.row_evidence(attempt, "verified.json")
 
-    def row_evidence(self, attempt: LabelingAttempt, name: Literal["verified.json", "jury.json"]) -> str:
+    def row_evidence(self, attempt: LabelingAttempt, name: Literal["verified.json", "jury.json", "claims.json", "conflict-pages.json", "grounding.json"]) -> str:
         root = self.out.resolve()
         path = (root / attempt.attempt_evidence_reference).with_name(name).resolve()
         if not path.is_relative_to(root / "label"):

@@ -37,6 +37,28 @@ the initial verdict is still mandatory. With `2`, there are at most three
 jury verdicts and two revision requests per initial proposal. Do not treat
 silence, a malformed response, or exhausted disagreement as endorsement.
 
+### Incremental claim review (opt-in)
+
+Set `labeling.batch.jury.evidence_mode` to `incremental` to review partial
+claims before finalization. The defender and judge use separate requests;
+this mode permits the same configured model for both roles. The default
+fixed-evidence mode still requires different models.
+
+Both roles receive the row evidence state and the digest of that revision.
+The defender edits drafts. Only the judge can pin a scoped, supported claim
+or request narrower wording or a missing fact. The first claim review and up
+to `max_reconciliation_rounds` further reviews are available. Keenable Fetch
+selects verbatim passages; each passage ID binds the candidate, fetch and
+exact offsets in the returned Markdown. The final jury judges the exact label,
+reasons, references and pinned revision. A stale write cannot change a pin.
+
+A confirmed contradiction under the same conditions is terminal:
+`labeling_failures` contains `pinned_evidence_conflict`. Its
+`pinned_evidence_conflicts` table attribute, keyed by candidate ID, retains
+the claim history, both original pages and their retrieval receipts. These
+rows cannot produce proposed annotations. Failed-run retries replay committed
+row operations at the original generation and row address before doing new work.
+
 The jury and the explicit alternate labeler require an approved
 `openai_compatible` Chat Completions endpoint that implements strict
 Structured Outputs. Each role can use a separate service and credential:
