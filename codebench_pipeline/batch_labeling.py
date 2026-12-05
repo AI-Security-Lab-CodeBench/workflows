@@ -56,7 +56,13 @@ from codebench_pipeline.labeling_claim_journal import ClaimJournal, RetrievalWav
 from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview, ClaimWave, DraftChange, RowClaims
 from codebench_pipeline.labeling_completion import BatchExecution as BatchExecution
 from codebench_pipeline.labeling_evidence_transcript import EvidenceDelivery
-from codebench_pipeline.labeling_jury import GroundedDraft, InvalidRevision, JuryGate, verify_jury_receipt
+from codebench_pipeline.labeling_jury import (
+    EXECUTION_POLICY_REVIEW,
+    GroundedDraft,
+    InvalidRevision,
+    JuryGate,
+    verify_jury_receipt,
+)
 from codebench_pipeline.labeling_jury_protocol import (
     JURY_CONTRACT,
     ClaimReviewer,
@@ -637,8 +643,10 @@ class _Conversation:
             "Return a claim review, not a row label. In findings use exactly the outstanding draft keys. "
             "For each key return {finding, explanation}; finding must be the literal string 'pin', "
             "'narrow', or 'missing'. With no cited passage or pinned premise use 'missing' if facts "
-            "are absent, even when a draft sounds plausible. Review authorization and impact under "
-            "the configured policy independently of whether a taxonomy family applies."
+            "are absent, even when a draft sounds plausible. "
+            f"{EXECUTION_POLICY_REVIEW} For a revised draft, read its outstanding finding. Before pinning, "
+            "explain which change in the claim, factual basis or policy reasoning resolves that objection. "
+            "Restating the disputed inference does not resolve it."
         )
         prompt = _encoded(payload).decode()
         if len((system + instruction + prompt).encode()) > self.model.max_request_bytes:

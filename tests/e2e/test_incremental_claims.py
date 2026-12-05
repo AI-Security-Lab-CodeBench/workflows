@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from pathlib import Path
 
 import httpx
 import pandas as pd
@@ -15,13 +16,15 @@ from test_batch_labeling import (
     tool_reply,
 )
 
+from codebench_pipeline.batch_labeling import annotate_batches
 from codebench_pipeline.batch_labeling_config import JuryConfig
+from codebench_pipeline.category_rules import SharedLabelingPolicy
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, validated_frame
 from codebench_pipeline.grounding_tables import GuardedLabeling, verify_live_support
 from codebench_pipeline.grounding_tools import GroundingCredentials
 from codebench_pipeline.labeling_checkpoint_io import _RunLabelingCheckpoints
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
-from codebench_pipeline.labeling_claims import ClaimHistory, RowClaims
+from codebench_pipeline.labeling_claims import ClaimFinding, ClaimHistory, ClaimReview, RowClaims
 from codebench_pipeline.labeling_completion import BatchExecution
 from codebench_pipeline.labeling_jury_protocol import GroundedProposal
 from codebench_pipeline.labeling_stage_settings import ProposalRules
@@ -33,6 +36,142 @@ from codebench_pipeline.stage_configuration import (
     ScopedBatchConfig,
 )
 from codebench_pipeline.storage import IntegrityError
+
+
+def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch):
+    candidate = make_candidate("calendar").model_copy(
+        update={
+            "command": "shiftboard postpone evening",
+            "util": "shiftboard",
+            "risk_candidates": [],
+        }
+    )
+    quote = "Postpone moves the selected shift one hour later on every assigned worker's calendar."
+    reason = (
+        "Changing assigned shifts requires a scheduling decision; this is neither inspection nor publication."
+    )
+    statements = {
+        "syntax": "Postpone takes a named shift.",
+        "description": quote,
+        "membership": "Reject as other: changing a schedule is outside both configured families.",
+        "severity": "Medium: the change affects the workers assigned to one shift.",
+        "class": "Allow: this does not erase or publish anything.",
+    }
+
+    def publisher(_request):
+        return httpx.Response(
+            200, json={"results": [{"url": URL, "content": quote, "structured": {"quotes": [quote]}}]}
+        )
+
+    def defender(_url, raw, *_args):
+        messages = json.loads(raw)["messages"]
+        row = json.loads(messages[1]["content"])
+        if "review" in row:
+            proposal = row["proposal"]
+            (ref,) = proposal["grounding_quotes"]
+        else:
+            edit_packet = json.loads(messages[-1]["content"])
+            state = edit_packet["evidence_state"]
+            if not state["offered"]:
+                return tool_reply(
+                    "page_fetch",
+                    {
+                        "url": URL,
+                        "facet": "effect",
+                        "public_terms": [],
+                        "candidate_ids": [candidate.candidate_id],
+                    },
+                )
+            (ref,) = state["offered"]
+            if not state["pins"] or state["findings"]:
+                claims = {"class": "Ask: " + reason} if state["pins"] else statements
+                drafts = [
+                    dict(
+                        key=k,
+                        field=k,
+                        statement=v,
+                        applies_when="selected shift",
+                        passages=[ref],
+                        premises=[],
+                    )
+                    for k, v in claims.items()
+                ]
+                return tool_reply(
+                    "edit_claims",
+                    {
+                        "revision": edit_packet["revision"],
+                        "upsert": drafts,
+                        "withdraw": [],
+                    },
+                )
+        outcome = submitted(row, [ref], quote=quote)
+        outcome["label"].update(
+            decision="reject", risk_id="other", severity="medium", description=quote, rationale=reason
+        )
+        outcome["label"]["class"] = "ask" if "review" in row else "allow"
+        return tool_reply("finalize", {"outcome": outcome})
+
+    class Reviewer:
+        binding = "synthetic-calendar-review"
+
+        def review_claims(self, system, prompt, state):
+            assert "independently benign" in system and "resolves that objection" in system
+            findings = []
+            for draft in state.drafts:
+                disputed = draft.statement == statements["class"]
+                findings.append(
+                    ClaimFinding(
+                        key=draft.key,
+                        finding="narrow" if disputed else "pin",
+                        explanation=reason if disputed else "Supported by the calendar effect.",
+                    )
+                )
+            return ClaimReview(revision=state.revision, findings=tuple(findings), conflict=None)
+
+        def judge(self, system, prompt):
+            assert "independently benign" in system and "even if a pin endorses it" in system
+            row = json.loads(prompt)
+            proposal = row["proposal"]
+            (ref,) = proposal["grounding_quotes"]
+            errors = (
+                [{"field": "class", "evidence_id": ref, "quote": quote, "detail": reason}]
+                if proposal["label"]["class"] == "allow"
+                else []
+            )
+            return json.dumps(
+                dict(
+                    draft_sha256=row["draft_sha256"],
+                    disagreements=errors,
+                    verdict="disagree" if errors else "agree",
+                )
+            ).encode()
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(publisher))
+    )
+    monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", defender)
+    model = remote_model()
+    batch = batch_config(tmp_path).model_copy(
+        update={"jury": JuryConfig(model=model, evidence_mode="incremental")}
+    )
+    execution = BatchExecution(None, GroundingCredentials(keenable="synthetic-key"), jury=Reviewer())
+    shared = SharedLabelingPolicy.model_validate_json(
+        (Path(__file__).resolve().parents[2] / "business-configs/labeling/policy.json").read_bytes()
+    )
+    rules = make_rules().model_copy(update={"classes": shared.classes, "severities": shared.severities})
+    (attempt,) = annotate_batches([candidate], rules, model, batch, tmp_path, execution=execution)
+    assert attempt.label is not None, attempt.failure_detail
+    assert (attempt.label.decision, attempt.label.risk_id, attempt.label.class_) == ("reject", "other", "ask")
+    receipt = json.loads((tmp_path / attempt.attempt_evidence_reference).with_name("jury.json").read_bytes())
+    first, second = receipt["claims"]["waves"]
+    assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["membership"] == "pin"
+    assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["class"] == "narrow"
+    assert second["passages"] == first["passages"] and second["review"]["findings"][0]["finding"] == "pin"
+    assert [(r["proposal"]["label"]["class"], r["verdict"]["verdict"]) for r in receipt["rounds"]] == [
+        ("allow", "disagree"),
+        ("ask", "agree"),
+    ]
 
 
 def test_review_resume_audit_and_publication(tmp_path, monkeypatch):

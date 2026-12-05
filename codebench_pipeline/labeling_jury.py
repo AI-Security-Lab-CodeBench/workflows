@@ -33,6 +33,14 @@ from codebench_pipeline.storage import IntegrityError, fingerprint
 
 type LabelRules = CategoryRules | LabelingRules
 
+EXECUTION_POLICY_REVIEW: Final = (
+    "Set aside the membership decision when checking execution class and severity, including on rejects. "
+    "Identify the complete documented effect and affected scope. Which fact satisfies the configured "
+    "class definition? For allow, explain what makes that effect independently benign; exclusion from "
+    "a family and absence of destructive effects do not establish this. Compare any material effect "
+    "with the human-authorization rule. Assess severity separately from the supported impact."
+)
+
 _JUDGE: Final = (
     "Independently review the exact grounded label proposal, including any rejection or need for human review. "
     "Assess all decision, taxonomy, severity, class, explanatory, confidence and citation fields under the "
@@ -96,6 +104,13 @@ class JuryGate:
         row_data["producer_evidence_sha256"] = self.evidence.sha256
         if self.claims is not None:
             row_data.update(self.claims.replay().message())
+        judge_system = f"{system}\n\n{_JUDGE}"
+        if self.claims is not None:
+            judge_system += (
+                f"\n{EXECUTION_POLICY_REVIEW} Apply this check to the proposed label even if a pin endorses "
+                "it. If its rationale does not follow from the cited facts and policy, disagree on the "
+                "affected field and cite the passage describing the effect."
+            )
         rounds: list[JuryRound] = []
         latest, revision_requests = first, 0
         disposition: JuryDisposition
@@ -103,7 +118,7 @@ class JuryGate:
             proposal = latest.proposal
             draft = {**row_data, "proposal": proposal.model_dump(mode="json"), "draft_sha256": proposal.sha256}
             prompt = json.dumps(draft, ensure_ascii=False, allow_nan=False)
-            verdict, error = self._judge(f"{system}\n\n{_JUDGE}", prompt)
+            verdict, error = self._judge(judge_system, prompt)
             if verdict is not None and not verdict.binds(proposal, citable):
                 verdict, error = None, "invalid_verdict"
             rounds.append(JuryRound(proposal=proposal, verdict=verdict))
