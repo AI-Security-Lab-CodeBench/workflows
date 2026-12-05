@@ -116,6 +116,7 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
 
         def review_claims(self, system, prompt, state):
             assert "independently benign" in system and "resolves that objection" in system
+            assert "suggested correction" in system and "previous reviewer's suggestion is not evidence" in system
             findings = []
             for draft in state.drafts:
                 disputed = draft.statement == statements["class"]
