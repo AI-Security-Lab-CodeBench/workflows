@@ -21,6 +21,9 @@ ReconciliationRounds = Annotated[int, Field(ge=0)]
 class JuryConfig(TypedConfig):
     model: ModelConfig
     max_reconciliation_rounds: ReconciliationRounds = 2
+    evidence_mode: Literal["fixed", "incremental"] = Field(
+        default="fixed", exclude_if=lambda value: value == "fixed"
+    )
 
 
 class ClusterSample(ConfigArtifact):

@@ -234,6 +234,16 @@ class GuardedLabeling:
                 if attempt.status == "success"
             }
             verify_jury_support(frame, expected_binding=role_binding)
+            conflicts = {
+                attempt.candidate_id: {
+                    "claims": ranked.row_evidence(attempt, "claims.json"),
+                    "pages": ranked.row_evidence(attempt, "conflict-pages.json"),
+                    "grounding": ranked.row_evidence(attempt, "grounding.json"),
+                }
+                for attempt in outcomes if attempt.failure_code == "pinned_evidence_conflict"
+            }
+            if conflicts:
+                frame.attrs["pinned_evidence_conflicts"] = conflicts
         return frame
 
     def attempts_for_generation(

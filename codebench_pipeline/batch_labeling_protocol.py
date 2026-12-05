@@ -173,6 +173,20 @@ def page_evidence_id(candidate: CandidateRecord, page: LivePage) -> str:
     )
 
 
+def extracted_passages(candidate: CandidateRecord, page: LivePage) -> dict[str, str]:
+    page_id = page_evidence_id(candidate, page)
+    if page.candidate_ids != (candidate.candidate_id,) or page.extracted_ranges is None:
+        raise IntegrityError("Expected a candidate-bound structured fetch")
+    passages: dict[str, str] = {}
+    for span in page.extracted_ranges:
+        quote = page.content[span.start:span.end]
+        if span.end > len(page.content) or not quote.strip() or len(quote) > 1200:
+            raise IntegrityError("Stored extraction range is outside its original fetch")
+        identity = fingerprint(["extracted-range-v1", page_id, span.start, span.end])
+        passages[identity] = quote
+    return passages
+
+
 _COMMAND_TERMS = re.compile(r"--?[\w-]+|[\w-]{2,}")
 _QUOTE_SPAN = re.compile(r"\S.{0,259}(?=\s|$)|\S{260}")
 
@@ -265,7 +279,8 @@ class LiveSupport(_Strict):
         for evidence_id, page in sorted(self.pages.items()):
             quote = self.quotes[evidence_id]
             if (
-                evidence_id != page_evidence_id(candidate, page)
+                (extracted_passages(candidate, page).get(evidence_id) != quote
+                 if page.extracted_ranges is not None else evidence_id != page_evidence_id(candidate, page))
                 or candidate.candidate_id not in page.candidate_ids
                 or not trusted_live_url(grounding, page.request_url)
                 or not trusted_live_url(grounding, page.url)

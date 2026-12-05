@@ -35,6 +35,10 @@ def labeling_generation_identity(
 class _RunLabelingCheckpoints(LabelingCheckpointCache):
     failed_parents: tuple[LabelingCheckpointCache, ...]
 
+    def claim_journals(self, generation: str, batch: str) -> tuple[Path, ...]:
+        current = super(_RunLabelingCheckpoints, self).claim_journals(generation, batch)
+        return current + tuple(path for parent in self.failed_parents for path in parent.claim_journals(generation, batch))
+
     def resume(self, generation: str, batch: str) -> list[BatchRow] | None:
         rows = super(_RunLabelingCheckpoints, self).resume(generation, batch)
         if rows is not None:

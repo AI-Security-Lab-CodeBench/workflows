@@ -13,10 +13,11 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from codebench_pipeline.agent_events import InferenceError, parse_json
 from codebench_pipeline.batch_labeling_protocol import Completion
+from codebench_pipeline.labeling_claims import ClaimReview
 from codebench_pipeline.labeling_jury_protocol import JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
 from codebench_pipeline.model_config import ModelConfig
-from codebench_pipeline.openai_transport import complete, parse_completion, strict_schema
+from codebench_pipeline.openai_transport import complete, inference_agent, parse_completion, strict_schema
 from codebench_pipeline.storage import fingerprint
 
 
@@ -25,7 +26,7 @@ class _Wire(BaseModel):
 
 
 class _Function(_Wire):
-    name: Literal["finalize", "query", "page_fetch", "score_tree"]
+    name: Literal["finalize", "query", "page_fetch", "score_tree", "edit_claims"]
     description: str
     parameters: dict[str, JsonValue]
 
@@ -99,21 +100,28 @@ class TypedJury:
         return fingerprint(["strict-chat-jury-v2", self.transport.model.model_dump(mode="json")])
 
     def judge(self, system: str, prompt: str) -> bytes:
+        return self._review(system, prompt, "jury_verdict", JuryVerdict).model_dump_json().encode()
+
+    def review_claims(self, system: str, prompt: str) -> ClaimReview:
+        return self._review(system, prompt, "claim_review", ClaimReview)
+
+    def _review[T: BaseModel](self, system: str, prompt: str, name: str, contract: type[T]) -> T:
         model = self.transport.model
-        schema = OBJECT.validate_python(strict_schema(OBJECT.validate_python(JuryVerdict.model_json_schema())))
+        schema = OBJECT.validate_python(strict_schema(OBJECT.validate_python(contract.model_json_schema())))
         body: dict[str, JsonValue] = {
             "model": model.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "jury_verdict", "strict": True, "schema": provider_schema(schema)},
+                "json_schema": {"name": name, "strict": True, "schema": provider_schema(schema)},
             },
             "max_completion_tokens": model.max_output_tokens,
             "stream": False,
         }
         if model.temperature is not None:
             body["temperature"] = model.temperature
-        raw = self.transport.send(OBJECT.dump_json(body))
+        with inference_agent("labeling"):
+            raw = self.transport.send(OBJECT.dump_json(body))
         try:
             completion = parse_completion(raw.decode())
             if completion.model != model.model:
@@ -122,10 +130,10 @@ class TypedJury:
             if self.transport.key and self.transport.key in text:
                 raise InferenceError("Strict jury response contained sensitive data")
             _validator(schema).validate(parse_json(text))
-            verdict = JuryVerdict.model_validate_json(text)
+            verdict = contract.model_validate_json(text)
         except (SchemaValidationError, ValueError, RecursionError):
             raise InferenceError("Strict jury response did not match its schema") from None
-        return verdict.model_dump_json().encode()
+        return verdict
 
 
 @dataclass(frozen=True, slots=True)

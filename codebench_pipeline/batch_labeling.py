@@ -32,6 +32,7 @@ from codebench_pipeline.batch_labeling_protocol import (
     SubmittedLabel,
     SubmittedOutcome,
     ToolCall,
+    extracted_passages,
     page_evidence_id,
     page_observation,
     row_evidence,
@@ -51,11 +52,14 @@ from codebench_pipeline.inference_capacity import (
     guarded_complete,
 )
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
+from codebench_pipeline.labeling_claim_journal import ClaimJournal, RetrievalWave
+from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview, ClaimWave, DraftChange, RowClaims
 from codebench_pipeline.labeling_completion import BatchExecution as BatchExecution
 from codebench_pipeline.labeling_evidence_transcript import EvidenceDelivery
 from codebench_pipeline.labeling_jury import GroundedDraft, InvalidRevision, JuryGate, verify_jury_receipt
 from codebench_pipeline.labeling_jury_protocol import (
     JURY_CONTRACT,
+    ClaimReviewer,
     GroundedProposal,
     JuryModelIdentity,
     JuryReceipt,
@@ -69,7 +73,14 @@ from codebench_pipeline.labeling_outcomes import (
 from codebench_pipeline.labeling_provider import StrictHTTP
 from codebench_pipeline.labeling_quality import QualityRating, rate_quality
 from codebench_pipeline.labeling_stage_settings import LabelingRules
-from codebench_pipeline.live_grounding import LiveGrounding, LiveReceipt, PageFetchInput, QueryInput
+from codebench_pipeline.live_grounding import (
+    EvidenceFetchInput,
+    LiveGrounding,
+    LivePage,
+    LiveReceipt,
+    PageFetchInput,
+    QueryInput,
+)
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import SemanticSnippet
 from codebench_pipeline.openai_transport import complete as plain_complete
@@ -221,6 +232,7 @@ class _Conversation:
     out: Path
     broker: LiveGrounding
     score_capture: _ScoreCapture | None
+    journal: ClaimJournal | None = None
     messages: list[dict[str, JsonValue]] = field(default_factory=list)
     completions: list[JsonValue] = field(default_factory=list)
     request_sha256: list[str] = field(default_factory=list)
@@ -234,6 +246,7 @@ class _Conversation:
     result: LabelingAttempt | None = None
     support: tuple[LiveSupport, list[SemanticSnippet]] | None = None
     jury_receipt: JuryReceipt | None = None
+    claim_history: ClaimHistory | None = None
     failure_code: str = "protocol_exhausted"
     last_error: str = "The model did not submit a judgment within the bounded conversation."
     output_exhausted: bool = False
@@ -256,6 +269,8 @@ class _Conversation:
         strict = self.model.execution.solo is not None
         if self.model.config.jury is not None:
             self.evidence_delivery = EvidenceDelivery(self.identity, self.row.fingerprint)
+            if self.model.config.jury.evidence_mode == "incremental":
+                self.claim_history = ClaimHistory(candidate_id=self.identity, row_input_fingerprint=self.row.fingerprint)
         system, payload = request(candidate, [], self.model.rules)
         system += "\n" + self.model.config.instructions
         system += (
@@ -292,6 +307,19 @@ class _Conversation:
                 "\nFollow the strict finalize schema: use null for every unused "
                 "grounding_quotes key, including all keys for a failure."
             )
+        if self.claim_history is not None:
+            system += (
+                "\nIn incremental mode use edit_claims alone to propose partial claims before finalizing. "
+                "Both roles share the row evidence state. Copy its revision. Upsert or withdraw only drafts. "
+                "Give each factual claim its scope and exact passage IDs; policy judgments can cite previously "
+                "pinned facts. A pin cannot be withdrawn. Address narrow findings with wording alone and "
+                "missing findings with existing passages or new documentation. Do not fetch when wording suffices. "
+                "Fetch uses a facet and public_terms found in publisher material, never row context. "
+                "Obtain pins for syntax, description, membership, class and severity, then submit the exact "
+                "label with all pinned passage IDs and verbatim quotes. Use page.passage_ids in the same "
+                "order as verbatim_passages for claim and final citations. State the actual policy decision "
+                "and reason for each policy field. Copy no unpinned facts into the label."
+            )
         payload.pop("documentation")
         payload.update(
             candidate=candidate.model_dump(mode="json", exclude={"transformations"}),
@@ -322,6 +350,17 @@ class _Conversation:
         self.messages.extend(
             [{"role": "system", "content": system}, {"role": "user", "content": _encoded(payload).decode()}]
         )
+
+    def claims(self) -> RowClaims:
+        if self.claim_history is None:
+            raise IntegrityError("No incremental evidence state")
+        return self.claim_history.replay().offer(tuple(self.offered_passages))
+
+    @property
+    def claim_review_open(self) -> bool:
+        jury = self.model.config.jury
+        return (self.claim_history is not None and jury is not None
+                and len(self.claim_history.waves) <= jury.max_reconciliation_rounds)
 
     @property
     def grounding_open(self) -> bool:
@@ -363,7 +402,7 @@ class _Conversation:
         turn = state["turn"] + 1
         config, model = self.model.config, self.model.model
         grounding_open, tree = self.grounding_open, self.available_tree
-        final_turn = not (grounding_open or tree is not None)
+        final_turn = not (grounding_open or tree is not None or self.claim_review_open)
         tools = [self.row.finalize_tool(self.model.rules, self.offered_passages)]
         if grounding_open:
             tools.extend(
@@ -377,15 +416,24 @@ class _Conversation:
                     tool_schema(
                         "page_fetch",
                         "Fetch a trusted page for this candidate.",
-                        _OBJECT.validate_python(PageFetchInput.model_json_schema()),
+                        _OBJECT.validate_python(
+                            (EvidenceFetchInput if self.claim_history is not None else PageFetchInput).model_json_schema()
+                        ),
                     ),
                 ]
             )
         if tree is not None:
             tools.append(self.row.score_tree_tool(tree, self.offered_passages))
+        if self.claim_review_open:
+            tools.append(tool_schema("edit_claims", "Submit a revision-bound change to outstanding drafts.",
+                                     _OBJECT.validate_python(DraftChange.model_json_schema())))
+        messages = self.request_messages()
+        if self.claim_history is not None:
+            state_message = self.claims().message()
+            messages = [*messages, {"role": "user", "content": _encoded(state_message).decode()}]
         body: dict[str, JsonValue] = {
             "model": model.model,
-            "messages": _ARRAY.validate_python(self.request_messages()),
+            "messages": _ARRAY.validate_python(messages),
             "tools": _ARRAY.validate_python(tools),
             "tool_choice": {"type": "function", "function": {"name": "finalize"}}
             if final_turn
@@ -422,7 +470,13 @@ class _Conversation:
         self.write_turn(turn_path, "request.json", raw)
         self.request_sha256.append(hashlib.sha256(raw).hexdigest())
         try:
-            response = self.model.complete(raw, turn_path)
+            def invoke() -> bytes:
+                body = self.model.complete(raw, turn_path)
+                if self.journal is not None and self.model.execution.contains_secret(body):
+                    raise InferenceError("Sensitive producer response")
+                return body
+
+            response = self.journal.operation(f"producer-{turn}.json", raw, invoke) if self.journal else invoke()
             if strict_turn is not None:
                 strict_turn.validate(response)
         except ContextBudgetExceeded:
@@ -487,23 +541,31 @@ class _Conversation:
                 if name == "query" or name == "page_fetch":
                     retrievals[call.id] = name, call.function.arguments
         admitted_before = len(self.broker.history)
-        receipts = (
-            dict(
-                zip(
-                    retrievals,
-                    self.broker.call_many(
-                        list(retrievals.values()), {self.identity}, tool_call_ids=list(retrievals)
-                    ),
-                    strict=True,
-                )
+        receipts: dict[str, LiveReceipt] = {}
+        if retrievals:
+            def retrieve() -> list[LiveReceipt]:
+                return self.broker.call_many(list(retrievals.values()), {self.identity}, tool_call_ids=list(retrievals))
+
+            observations = (
+                RetrievalWave.dispatch(self.journal, self.broker, _encoded([call.model_dump(mode="json") for call in calls]), state["turn"], retrieve)
+                if self.journal else retrieve()
             )
-            if retrievals
-            else {}
-        )
+            receipts = dict(zip(retrievals, observations, strict=True))
+        claim_edit = False
         for call in calls:
             result: dict[str, JsonValue]
             if call.id in receipts:
                 result = self.observation(receipts[call.id])
+            elif call.function.name == "edit_claims" and len(calls) == 1 and self.claim_review_open:
+                try:
+                    result = self.review_claims(call.function.arguments)
+                    claim_edit = True
+                except (ValueError, IntegrityError) as error:
+                    return self.stop("invalid_claim_transition", str(error)[:600])
+                except (InferenceError, HTTPException, OSError):
+                    return self.stop("judge_failed", "Incremental claim review did not complete.")
+                if self.claim_history is not None and self.claim_history.replay().conflict is not None:
+                    return self.stop("pinned_evidence_conflict", "See claims.json beside the row receipt.")
             elif call is score_call and tree is not None:
                 self.scoring_attempts += 1
                 self.scoring_outcome, result = self.row.score_tree(
@@ -538,15 +600,58 @@ class _Conversation:
             self.messages.append(
                 {"role": "tool", "tool_call_id": call.id, "content": _encoded(result).decode()}
             )
-        if grounding_open and score_call is None and self.result is None:
+        if grounding_open and score_call is None and self.result is None and not claim_edit:
             self.tool_wave_sizes.append(len(self.broker.history) - admitted_before)
         if not grounding_open and tree is not None and score_call is None and self.result is None:
             self.scoring_outcome = "reservation_invalid_call"
         if self.result is not None and self.result.label is not None and self.model.config.jury is not None:
             return Command(goto="reconcile")
         return Command(
-            goto=END if self.result is not None or not (grounding_open or tree is not None) else "complete"
+            goto=END if self.result is not None or not (grounding_open or tree is not None or claim_edit) else "complete"
         )
+
+    def review_claims(self, arguments: str) -> dict[str, JsonValue]:
+        reviewer = self.model.execution.jury
+        if self.claim_history is None or not isinstance(reviewer, ClaimReviewer):
+            raise IntegrityError("The configured independent jury cannot review partial claims")
+        change = DraftChange.model_validate_json(arguments)
+        state = self.claims().edit(change)
+        system, payload = request(self.row.candidate, [], self.model.rules)
+        payload.pop("examples", None)
+        payload.pop("documentation", None)
+        payload.update(
+            state.message(),
+            passages={k: {"url": p.url, "quote": p.quotes[0]} for k, p in self.offered_passages.items()},
+        )
+        instruction = (
+            "\nIndependently judge each outstanding claim (including conditions) using only these original "
+            "passages, the candidate and the configured policy. Pin only fully supported claims. For a "
+            "claim that overstates known facts return narrow; for absent evidence return missing and "
+            "identify the open question. Never require the publisher to prescribe the permission policy. "
+            "Check ALL new evidence against existing pins. A conflict requires genuinely incompatible "
+            "facts about the same invocation under the same applicable conditions. Different modes or "
+            "versions alone are not conflicts. On conflict identify the pin, contrary passage IDs and "
+            "why both apply; otherwise return conflict=null. Echo the reviewed state revision."
+        )
+        prompt = _encoded(payload).decode()
+        if len((system + instruction + prompt).encode()) > self.model.max_request_bytes:
+            raise InvalidRevision("The claim review exceeded the request budget")
+        def judge() -> bytes:
+            judgment = reviewer.review_claims(system + instruction, prompt)
+            body = judgment.model_dump_json().encode()
+            if self.model.execution.contains_secret(body):
+                raise InvalidRevision("Sensitive claim review response")
+            state.review(judgment)
+            return body
+
+        packet = _encoded([system + instruction, prompt])
+        body = self.journal.operation(f"review-{len(self.claim_history.waves)}.json", packet, judge) if self.journal else judge()
+        verdict = ClaimReview.model_validate_json(body)
+        reviewed = state.review(verdict)
+        wave = ClaimWave(passages=tuple(self.offered_passages), edit=change, review=verdict)
+        self.claim_history = self.claim_history.model_copy(update={"waves": (*self.claim_history.waves, wave)})
+        _write(self.out / f"claim-wave-{len(self.claim_history.waves):03}.json", self.claim_history.model_dump_json().encode())
+        return reviewed.message()
 
     def observation(self, receipt: LiveReceipt) -> dict[str, JsonValue]:
         result = receipt.model_dump(mode="json", include={"tool", "error", "discovery"}, exclude_none=True)
@@ -558,18 +663,23 @@ class _Conversation:
                 if page.extracted_ranges is None
                 else tuple(page.content[span.start:span.end] for span in page.extracted_ranges)
             )
-            if passages:
+            selected = extracted_passages(self.row.candidate, page) if page.extracted_ranges is not None else {}
+            if selected:
+                self.offered_passages.update({k: OfferedPassages(page.url, (q,)) for k, q in selected.items()})
+            elif passages:
                 self.offered_passages[identity] = OfferedPassages(page.url, passages)
             page_result: dict[str, JsonValue] = {
                 "url": page.url,
                 "verbatim_passages": list[JsonValue](passages),
                 "evidence_ids": {self.identity: identity} if passages else {},
             }
+            if selected:
+                page_result["passage_ids"] = list[JsonValue](selected)
             if passages and self.model.rules.scoring_tree is not None:
                 page_result["score_passage_refs"] = [
                     ref
                     for ref, (evidence_id, _) in score_passage_refs(self.offered_passages).items()
-                    if evidence_id == identity
+                    if evidence_id == identity or evidence_id in selected
                 ]
             result["page"] = page_result
         if result.get("discovery"):
@@ -586,6 +696,8 @@ class _Conversation:
             if outcome.candidate_id != self.identity:
                 raise ValueError("Unknown candidate identity")
             if outcome.label is None:
+                if outcome.failure_code == "pinned_evidence_conflict":
+                    raise InvalidRevision("Only the independent judge can confirm a pin conflict")
                 self.result = failed_attempt(
                     candidate,
                     outcome.failure_code,
@@ -617,6 +729,12 @@ class _Conversation:
             for page in self.broker.pages.values()
             if self.identity in page.candidate_ids
         }
+        if self.claim_history is not None:
+            state = self.claim_history.replay()
+            if set(state.offered) != self.offered_passages.keys():
+                raise InvalidRevision("Judge has not reviewed the latest evidence")
+            state.require_complete(set(outcome.evidence_ids))
+            pages = {k: pg for pg in pages.values() for k in extracted_passages(candidate, pg)}
         support, docs = row.support(outcome, pages, self.broker.config)
         if self.evidence_delivery is not None:
             support = support.model_copy(
@@ -628,7 +746,8 @@ class _Conversation:
         validate_label(candidate, label, self.model.rules, urls)
         return GroundedDraft(
             GroundedProposal(
-                label=label, grounding_quotes=support.quotes, grounding_rationale=support.rationale
+                label=label, grounding_quotes=support.quotes, grounding_rationale=support.rationale,
+                claim_revision=self.claim_history.replay().revision if self.claim_history else None,
             ),
             support,
             docs,
@@ -660,7 +779,13 @@ class _Conversation:
         if len(body) > self.model.max_request_bytes:
             raise InvalidRevision("Revision request exceeds the configured bound")
         path = self.out / f"revision-{number:02d}"
-        response = self.model.complete(body, path)
+        def invoke() -> bytes:
+            response = self.model.complete(body, path)
+            if self.model.execution.contains_secret(response):
+                raise InvalidRevision("Revision response contained sensitive data")
+            return response
+
+        response = self.journal.operation(f"revision-{number}.json", body, invoke) if self.journal else invoke()
         if strict_turn is not None:
             strict_turn.validate(response)
         if self.model.execution.contains_secret(response):
@@ -695,7 +820,8 @@ class _Conversation:
         support, docs = self.support
         first = GroundedDraft(
             GroundedProposal(
-                label=label, grounding_quotes=support.quotes, grounding_rationale=support.rationale
+                label=label, grounding_quotes=support.quotes, grounding_rationale=support.rationale,
+                claim_revision=self.claim_history.replay().revision if self.claim_history else None,
             ),
             support,
             docs,
@@ -715,6 +841,8 @@ class _Conversation:
                 provider=self.model.config.jury.model.provider,
                 model=self.model.config.jury.model.model,
             ),
+            claims=self.claim_history,
+            journal=self.journal,
         ).review(first, self.revise)
         self.jury_receipt = receipt
         if receipt.disposition == "consensus":
@@ -880,6 +1008,12 @@ class _Conversation:
         }
         if (jury := self.jury_receipt) is not None:
             files["jury.json"] = jury.model_dump_json().encode()
+        if self.claim_history is not None:
+            files["claims.json"] = self.claim_history.model_dump_json().encode()
+            if self.claim_history.replay().conflict is not None:
+                files["conflict-pages.json"] = _encoded({
+                    identity: page.model_dump(mode="json") for identity, page in self.broker.pages.items()
+                })
         if self.support is None:
             return BatchRow(attempt, [], self.broker.queries, files)
         support, docs = self.support
@@ -888,7 +1022,8 @@ class _Conversation:
         return BatchRow(attempt, row_evidence(support, docs), self.broker.queries, files, score_receipt)
 
 
-def _run_row(row: RowInput, model: _RowModel, out: Path, *, checkpoint_scoring: bool = False) -> BatchRow:
+def _run_row(row: RowInput, model: _RowModel, out: Path, *, checkpoint_scoring: bool = False,
+             journal: ClaimJournal | None = None) -> BatchRow:
     grounding_turns = model.config.maximum_grounding_turns
     capture = _ScoreCapture() if checkpoint_scoring else None
     grounding = out / "grounding"
@@ -898,8 +1033,9 @@ def _run_row(row: RowInput, model: _RowModel, out: Path, *, checkpoint_scoring: 
         _ScoreGroundingFiles(grounding, capture) if capture is not None else GroundingFiles(grounding),
         grounding_turns * (1 if model.execution.solo is not None else _TOOLS_PER_TURN),
         trace_calls=True,
+        structured_fetch=model.config.jury is not None and model.config.jury.evidence_mode == "incremental",
     )
-    conversation = _Conversation(model, row, out, broker, capture)
+    conversation = _Conversation(model, row, out, broker, capture, journal)
     conversation.initialize()
     graph = StateGraph[_State, None, _State, _State](_State, input_schema=_State, output_schema=_State)
     key = model.execution.model_api_key
@@ -922,6 +1058,7 @@ def _run_row(row: RowInput, model: _RowModel, out: Path, *, checkpoint_scoring: 
                 "recursion_limit": 2 * (grounding_turns + 1 + int(model.rules.scoring_tree is not None))
                 + 1
                 + int(model.config.jury is not None)
+                + (2 * (1 + model.config.jury.max_reconciliation_rounds) if broker.structured_fetch and model.config.jury else 0)
             },
         )
     return conversation.receipt()
@@ -937,7 +1074,7 @@ def prepare_batch_rows(
     execution_binding: str | None = None,
 ) -> dict[str, RowInput]:
     producer = config.producer(model)
-    if config.jury is not None and (producer.provider, producer.model) == (
+    if config.jury is not None and config.jury.evidence_mode == "fixed" and (producer.provider, producer.model) == (
         config.jury.model.provider,
         config.jury.model.model,
     ):
@@ -999,7 +1136,10 @@ def _checkpointed_row(
     with generation.cache.claim(identity, address):
         resumed = generation.cache.resume(identity, address)
         if resumed is None:
-            result = _run_row(row, model, path, checkpoint_scoring=scoring_enabled)
+            journal = None
+            if model.config.jury is not None and model.config.jury.evidence_mode == "incremental":
+                journal = ClaimJournal(generation.cache.claim_journals(identity, address), row.fingerprint)
+            result = _run_row(row, model, path, checkpoint_scoring=scoring_enabled, journal=journal)
             validate_attempts([row.candidate], [result.attempt], model.rules)
             if model.config.jury is not None and (
                 result.attempt.status == "success" or "jury.json" in result.files
@@ -1009,6 +1149,7 @@ def _checkpointed_row(
                 not scoring_enabled
                 or result.score_receipt is not None
                 or (result.attempt.status == "failure" and "jury.json" in result.files)
+                or result.attempt.failure_code == "pinned_evidence_conflict"
             ):
                 generation.cache.complete(identity, address, [result], {})
             return result
@@ -1016,6 +1157,9 @@ def _checkpointed_row(
             raise IntegrityError("Checkpoint does not match its row fingerprint")
         result = resumed[0]
         validate_attempts([row.candidate], [result.attempt], model.rules)
+        if result.attempt.failure_code == "pinned_evidence_conflict":
+            _verify_conflict(result)
+            return result
         support = LiveSupport.model_validate_json(result.files["verified.json"])
         if result.attempt.status == "success":
             support.verify(row.candidate, result.attempt, model.config.grounding)
@@ -1042,6 +1186,20 @@ def _checkpointed_row(
         )
 
 
+def _verify_conflict(result: BatchRow) -> None:
+    history = ClaimHistory.model_validate_json(result.files["claims.json"])
+    state = history.replay()
+    pages = TypeAdapter(dict[str, LivePage]).validate_json(result.files["conflict-pages.json"])
+    if (
+        state.conflict is None or state.candidate_id != result.attempt.candidate_id
+        or state.row_input_fingerprint != result.attempt.row_input_fingerprint
+        or any(key != page.identity for key, page in pages.items())
+        or set(state.offered) != {k for page in pages.values() for k in extracted_passages(result.attempt, page)}
+        or result.attempt.label is not None
+    ):
+        raise IntegrityError("Conflicting row lost its audit evidence")
+
+
 def _verify_jury_row(result: BatchRow, model: _RowModel) -> None:
     if (body := result.files.get("jury.json")) is None:
         raise IntegrityError("Jury-mode success has no consensus receipt")
@@ -1050,6 +1208,7 @@ def _verify_jury_row(result: BatchRow, model: _RowModel) -> None:
     jury = model.config.jury
     if (
         jury is None
+        or (jury.evidence_mode == "incremental") != (receipt.claims is not None)
         or row_receipt.get("producer_evidence_sha256") != receipt.producer_evidence_sha256
         or receipt.binding != model.binding
         or receipt.max_reconciliation_rounds != jury.max_reconciliation_rounds
@@ -1083,6 +1242,8 @@ def run_prepared_batches(
         result = log_context.copy().run(
             _checkpointed_row, prepared[candidate.candidate_id], row_model, out, generation
         )
+        if result.attempt.failure_code == "pinned_evidence_conflict":
+            _verify_conflict(result)
         if (
             config.jury is not None
             and generation is None
@@ -1123,6 +1284,8 @@ def annotate_batches_bound(
         )
     if rules.scoring_tree is not None:
         sources += ("scoring_tree.py",)
+    if config.jury is not None and config.jury.evidence_mode == "incremental":
+        sources += ("labeling_claims.py", "labeling_claim_journal.py", "labeling_extraction.py")
     implementation = fingerprint({name: digest(Path(__file__).with_name(name)) for name in sources})
     prepared = prepare_batch_rows(
         candidates,

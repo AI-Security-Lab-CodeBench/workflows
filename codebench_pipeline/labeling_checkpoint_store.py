@@ -27,6 +27,8 @@ class _ConversationCheckpoint(FrozenModel):
 
 
 def _terminal(row: BatchRow) -> bool:
+    if row.attempt.failure_code == "pinned_evidence_conflict":
+        return row.attempt.status == "failure" and {"claims.json", "conflict-pages.json"} <= row.files.keys()
     return row.attempt.status == "success" or (
         row.attempt.failure_code.startswith("jury_") and {"jury.json", "verified.json"} <= row.files.keys()
     )
@@ -44,6 +46,9 @@ class LabelingCheckpointCache:
 
     root: Path
     operation_root: Path
+
+    def claim_journals(self, generation: str, batch: str) -> tuple[Path, ...]:
+        return (self.root / "incremental-claims-v1" / _checkpoint_digest(generation) / _checkpoint_digest(batch),)
 
     @contextmanager
     def claim(self, generation: str, batch: str) -> Generator[None]:

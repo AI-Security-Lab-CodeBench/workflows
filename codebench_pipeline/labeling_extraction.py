@@ -89,7 +89,8 @@ async def fetch_evidence(
         "retrieval": {"max_age_hours": 0},
     }
     request = json.dumps(payload, separators=(",", ":")).encode()
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
+    # LiveGrounding enforces the configured timeout across dispatch and response.
+    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=None) as client:
         await admit_tool_dispatch(request)
         async with client.stream(
             "POST", _ENDPOINT, content=request, headers={"X-API-Key": key, "Content-Type": "application/json"}

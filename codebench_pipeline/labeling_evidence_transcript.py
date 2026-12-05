@@ -38,6 +38,7 @@ class _FetchedPage(BaseModel):
     url: str
     verbatim_passages: tuple[str, ...]
     evidence_ids: dict[str, EvidenceDigest]
+    passage_ids: tuple[EvidenceDigest, ...] | None = None
 
 
 class ProducerEvidence(_Frozen):
@@ -75,6 +76,14 @@ class ProducerEvidence(_Frozen):
                 if page.evidence_ids.keys() != {self.candidate_id} or not page.verbatim_passages:
                     raise IntegrityError("Producer received fetched passages outside its row")
                 identity = page.evidence_ids[self.candidate_id]
+                if page.passage_ids is not None:
+                    if len(set(page.passage_ids)) != len(page.passage_ids) or len(page.passage_ids) != len(page.verbatim_passages):
+                        raise IntegrityError("Extracted passages do not identify their individual ranges")
+                    for ref, quote in zip(page.passage_ids, page.verbatim_passages, strict=True):
+                        item = OfferedPassages(page.url, (quote,))
+                        if pages.setdefault(ref, item) != item:
+                            raise IntegrityError("Inconsistent extracted passage delivery")
+                    continue
                 offered = OfferedPassages(page.url, page.verbatim_passages)
                 if pages.setdefault(identity, offered) != offered:
                     raise IntegrityError("Producer received inconsistent passages for one evidence ID")
