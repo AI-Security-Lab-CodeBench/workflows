@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from codebench_pipeline.agent_events import InferenceError, parse_json
 from codebench_pipeline.batch_labeling_protocol import Completion
-from codebench_pipeline.labeling_claims import ClaimReview
+from codebench_pipeline.labeling_claims import ClaimReview, ReviewAnswers, RowClaims
 from codebench_pipeline.labeling_jury_protocol import JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
 from codebench_pipeline.model_config import ModelConfig
@@ -102,12 +102,13 @@ class TypedJury:
     def judge(self, system: str, prompt: str) -> bytes:
         return self._review(system, prompt, "jury_verdict", JuryVerdict).model_dump_json().encode()
 
-    def review_claims(self, system: str, prompt: str) -> ClaimReview:
-        return self._review(system, prompt, "claim_review", ClaimReview)
+    def review_claims(self, system: str, prompt: str, state: RowClaims) -> ClaimReview:
+        return self._review(system, prompt, "claim_review", ReviewAnswers, state.review_schema()).verdict()
 
-    def _review[T: BaseModel](self, system: str, prompt: str, name: str, contract: type[T]) -> T:
+    def _review[T: BaseModel](self, system: str, prompt: str, name: str, contract: type[T],
+                              wire_schema: dict[str, JsonValue] | None = None) -> T:
         model = self.transport.model
-        schema = OBJECT.validate_python(strict_schema(OBJECT.validate_python(contract.model_json_schema())))
+        schema = OBJECT.validate_python(strict_schema(wire_schema or OBJECT.validate_python(contract.model_json_schema())))
         body: dict[str, JsonValue] = {
             "model": model.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
