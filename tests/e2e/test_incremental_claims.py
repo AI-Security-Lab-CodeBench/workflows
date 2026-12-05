@@ -117,7 +117,7 @@ def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
         kind = body["response_format"]["json_schema"]["name"]
         calls[kind, row] += 1
         if kind == "claim_review":
-            findings = []
+            findings = {}
             conflict = None
             if row == "conflict" and state.pins:
                 opposite = state.offered[-1]
@@ -133,12 +133,10 @@ def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
                     disposition = "pin"
                     if not state.pins and claim.field == "severity":
                         disposition = "missing" if row in {"compatible", "conflict"} else "narrow"
-                    findings.append(
-                        dict(key=claim.key, finding=disposition, explanation="Check scope and wording.")
-                    )
+                    findings[claim.key] = dict(finding=disposition, explanation="Check scope and wording.")
             verdict = dict(
                 revision="0" * 64 if row == "stale_judge" else state.revision,
-                findings=findings,
+                findings=None if conflict else findings,
                 conflict=conflict,
             )
         else:

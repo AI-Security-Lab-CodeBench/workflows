@@ -639,7 +639,7 @@ class _Conversation:
         if len((system + instruction + prompt).encode()) > self.model.max_request_bytes:
             raise InvalidRevision("The claim review exceeded the request budget")
         def judge() -> bytes:
-            judgment = reviewer.review_claims(system + instruction, prompt)
+            judgment = reviewer.review_claims(system + instruction, prompt, state)
             body = judgment.model_dump_json().encode()
             if self.model.execution.contains_secret(body):
                 raise InvalidRevision("Sensitive claim review response")
@@ -686,6 +686,10 @@ class _Conversation:
             result["page"] = page_result
         if result.get("discovery"):
             result["note"] = "Search hits are discovery only. Fetch actual page text before citing."
+        if receipt.error == "unverified_public_extraction_terms":
+            result["note"] = "None of those terms was verified public. Reuse the trusted URL with public_terms=[]."
+        if self.claim_history is not None and not self.offered_passages:
+            result["evidence_status"] = "No citable passage yet. Discover or fetch evidence; do not propose a pin."
         result["remaining_grounding_calls"] = self.broker.limit - len(self.broker.history)
         return _OBJECT.validate_python(result)
 

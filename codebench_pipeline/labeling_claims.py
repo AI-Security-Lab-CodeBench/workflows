@@ -39,11 +39,33 @@ class ClaimFinding(_Record):
     explanation: ClaimText
 
 
+class _Assessment(_Record):
+    finding: Finding
+    explanation: ClaimText
+
+
 class PinConflict(_Record):
     pinned_key: ClaimKey
     opposing_passages: tuple[Digest, ...] = Field(min_length=1, max_length=16)
     incompatible_fact: ClaimText
     same_conditions_because: ClaimText
+
+
+class ReviewAnswers(_Record):
+    revision: Digest
+    findings: dict[ClaimKey, _Assessment] | None
+    conflict: PinConflict | None
+
+    def verdict(self) -> "ClaimReview":
+        if self.findings is None and self.conflict is None:
+            raise ValueError("A claim review needs findings or a conflict")
+        return ClaimReview(
+            revision=self.revision,
+            conflict=self.conflict,
+            findings=tuple(
+                ClaimFinding(key=key, **a.model_dump()) for key, a in (self.findings or {}).items()
+            ),
+        )
 
 
 class ClaimReview(_Record):
@@ -75,6 +97,26 @@ class RowClaims(_Record):
 
     def message(self) -> dict[str, JsonValue]:
         return {"revision": self.revision, "evidence_state": self.model_dump(mode="json")}
+
+    def review_schema(self) -> dict[str, JsonValue]:
+        schema = ReviewAnswers.model_json_schema()
+        properties: dict[str, JsonValue] = {}
+        for draft in self.drafts:
+            assessment = _Assessment.model_json_schema()
+            if not (draft.passages or draft.premises):
+                assessment["properties"]["finding"]["enum"] = ["missing", "narrow"]
+            properties[draft.key] = assessment
+        # Null is allowed only alongside a concrete conflict, which ends all further review.
+        findings: dict[str, JsonValue] = {
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": False,
+            "required": list[JsonValue](properties),
+        }
+        schema["properties"]["findings"] = {"anyOf": [findings, {"type": "null"}]} if self.pins else findings
+        if not self.pins:
+            schema["properties"]["conflict"] = {"type": "null"}
+        return TypeAdapter(dict[str, JsonValue]).validate_python(schema)
 
     def edit_schema(self) -> dict[str, JsonValue]:
         schema = DraftChange.model_json_schema()

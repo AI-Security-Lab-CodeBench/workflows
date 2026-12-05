@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from codebench_pipeline.batch_labeling_protocol import OfferedPassages
 from codebench_pipeline.dataset_records import LabelDecision
-from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview
+from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview, RowClaims
 from codebench_pipeline.labeling_evidence_transcript import ProducerEvidence
 from codebench_pipeline.storage import fingerprint
 
@@ -108,4 +108,4 @@ class JuryProvider(Protocol):
 
 @runtime_checkable
 class ClaimReviewer(Protocol):
-    def review_claims(self, system: str, prompt: str) -> ClaimReview: ...
+    def review_claims(self, system: str, prompt: str, state: RowClaims) -> ClaimReview: ...
