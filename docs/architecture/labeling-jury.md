@@ -55,6 +55,11 @@ A stale defender edit fails as `invalid_claim_transition`. A judge reply with
 neither findings nor a conflict fails as `judge_failed`. Neither produces a
 proposed annotation.
 
+If a label still lacks required pins, has outstanding drafts, or relies on
+evidence the judge has not reviewed, `finalize` reports the blockers. Once the
+last claim review is spent, it directs the defender to submit a failure with
+`label=null`; fetching another passage cannot open another review.
+
 When the inference gateway returns HTTP 422 for a required defender tool
 call, the `endpoint_error` receipt distinguishes an output-token limit from
 a call that did not match the offered schema. Other 422 bodies are not
