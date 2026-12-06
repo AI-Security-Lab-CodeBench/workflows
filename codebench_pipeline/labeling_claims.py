@@ -166,7 +166,7 @@ class RowClaims(_Record):
         for draft in self.drafts:
             assessment = _Assessment.model_json_schema()
             if not draft.passages and (draft.field == "fact" or not draft.premises):
-                assessment["properties"]["finding"]["enum"] = ["missing", "narrow"]
+                assessment["properties"]["finding"] = {"type": "string", "enum": ["missing", "narrow"]}
             properties[draft.key] = assessment
         # Null is allowed only alongside a concrete conflict, which ends all further review.
         findings: dict[str, JsonValue] = {

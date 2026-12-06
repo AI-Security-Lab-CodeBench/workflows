@@ -254,6 +254,8 @@ class _FactWire:
                     self.calls["fetch_discovered"] += 1
                     return tool_reply("fetch_discovered", args)
                 return tool_reply("page_fetch", args)
+            if self.scenario == "bounded-mixed-citations" and state["drafts"] and state["pins"]:
+                return tool_reply("edit_claims", {"fact_2": "withdraw"})
             if self.scenario in {"gap", "conflict"} and question:
                 return tool_reply("finish_facts", {"facts": [], "gap": "Booking access is not established."})
             key = ("fact_1" if question is None else "fact_2") if bounded else (
@@ -279,6 +281,13 @@ class _FactWire:
                                   if t["function"]["name"] == "edit_claims")
                     slots = schema["properties"]
                     assert key in slots and not slots.keys() & {pin["claim"]["key"] for pin in state["pins"]}
+                    if self.scenario == "bounded-mixed-citations" and question is None:
+                        return tool_reply("edit_claims", {
+                            key: draft,
+                            "fact_2": {
+                                **draft, "statement": "The calendar sends a reminder.", "passages": [],
+                            },
+                        })
                     return tool_reply("edit_claims", {slot: draft if slot == key else None for slot in slots})
                 return tool_reply("edit_claims", {"revision": revision, "withdraw": [], "upsert": [
                     {"key": key, "field": "class" if self.scenario == "policy-pin" else "fact", **draft},
@@ -396,6 +405,11 @@ class _FactWire:
                     "incompatible_fact": CONTRARY, "same_conditions_because": "Same booking and active hour.",
                 },
             }
+            if self.scenario == "bounded-mixed-citations" and len(state["drafts"]) == 2:
+                validator = Draft202012Validator(body["response_format"]["json_schema"]["schema"])
+                assert not validator.is_valid(answer)
+                answer["findings"]["fact_2"] = {"finding": "missing", "explanation": "No publisher passage cited."}
+                assert validator.is_valid(answer)
         elif kind == "policy_assessment":
             assert not {"proposal", "independent_assessment", "grounding_quotes", "draft_sha256"} & packet.keys()
             self.assessments.append(packet["revision"])
@@ -617,6 +631,19 @@ def test_bounded_narrow_remains_a_coverage_failure(tmp_path, monkeypatch):
         {tool["function"]["name"] for tool in json.loads(body)["tools"]} for body in wire.requests
     ]
     assert edits[-1] == {"query", "page_fetch", "edit_claims"}
+
+
+def test_bounded_claim_review_requires_direct_citations(tmp_path, monkeypatch):
+    scenario = "bounded-mixed-citations"
+    wire = _FactWire(scenario, monkeypatch)
+    runner, _ = _runner(tmp_path, strict=True, bounded=True)
+    attempts = runner.attempts(_commands([_candidate(scenario)]), tmp_path)
+    failures = failures_from_attempts(attempts)
+    assert failures.empty, failures[["failure_code", "failure_detail"]].values.tolist()
+    verify_live_support(attempts, runner.batch.grounding)
+    jury = JuryReceipt.model_validate_json(attempts.attrs["labeling_jury"][scenario])
+    assert [pin.claim.key for pin in jury.claims.replay().pins] == ["fact_1", "fact_2"]
+    assert wire.calls["claim_review"] == 3
 
 
 def test_standalone_fact_and_decision_workflows(tmp_path, monkeypatch):
