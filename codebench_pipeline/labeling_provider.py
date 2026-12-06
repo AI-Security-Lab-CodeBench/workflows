@@ -17,7 +17,13 @@ from codebench_pipeline.labeling_claims import ClaimReview, ReviewAnswers, RowCl
 from codebench_pipeline.labeling_jury_protocol import JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
 from codebench_pipeline.model_config import ModelConfig
-from codebench_pipeline.openai_transport import complete, inference_agent, parse_completion, strict_schema
+from codebench_pipeline.openai_transport import (
+    complete,
+    inference_agent,
+    inference_gateway,
+    parse_completion,
+    strict_schema,
+)
 from codebench_pipeline.storage import fingerprint
 
 
@@ -64,6 +70,29 @@ def _validator(schema: dict[str, JsonValue]) -> Validator:
     return Draft202012Validator(schema)
 
 
+class GatewayToolRejection(InferenceError):
+    """Public terminal generation error from the shared gateway."""
+
+    @classmethod
+    def from_http(cls, error: HTTPError) -> "GatewayToolRejection | None":
+        if error.code != 422 or not inference_gateway():
+            return None
+        try:
+            body: bytes = error.read(513)
+            if len(body) > 512:
+                return None
+            envelope = parse_json(body.decode())
+        except (HTTPException, OSError, ValueError, RecursionError, InferenceError):
+            return None
+        for reason in (
+            "Required tool call did not match the offered function schema",
+            "Required tool call exceeded its output token budget",
+        ):
+            if envelope == {"error": {"code": "422", "message": reason}}:
+                return cls(f"Model request failed (HTTP 422): {reason}.")
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class StrictHTTP:
     model: ModelConfig
@@ -82,6 +111,8 @@ class StrictHTTP:
             response = complete(url, body, self.key, self.model.timeout_seconds).body
         except HTTPError as error:
             with error:
+                if rejection := GatewayToolRejection.from_http(error):
+                    raise rejection from None
                 raise InferenceError(f"Strict provider rejected the request (HTTP {error.code})") from None
         except (HTTPException, OSError, ValueError):
             raise InferenceError("Strict provider request failed") from None

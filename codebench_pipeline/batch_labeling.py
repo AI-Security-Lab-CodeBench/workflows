@@ -76,7 +76,7 @@ from codebench_pipeline.labeling_outcomes import (
     label_attempt,
     validate_attempts,
 )
-from codebench_pipeline.labeling_provider import StrictHTTP
+from codebench_pipeline.labeling_provider import GatewayToolRejection, StrictHTTP
 from codebench_pipeline.labeling_quality import QualityRating, rate_quality
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.live_grounding import (
@@ -493,9 +493,16 @@ class _Conversation:
             return self.stop("endpoint_error", f"Guarded model request quarantined: {error.reason}.")
         except CapacityUnavailable:
             raise
+        except GatewayToolRejection as error:
+            return self.stop("endpoint_error", str(error))
+        except HTTPError as error:
+            with error:
+                rejection = GatewayToolRejection.from_http(error)
+            if rejection:
+                return self.stop("endpoint_error", str(rejection))
+            return self.stop("endpoint_error", f"Model request failed: {type(error).__name__} (HTTP {error.code}).")
         except (InferenceError, HTTPException, OSError) as error:
-            status = f" (HTTP {error.code})" if isinstance(error, HTTPError) else ""
-            return self.stop("endpoint_error", f"Model request failed: {type(error).__name__}{status}.")
+            return self.stop("endpoint_error", f"Model request failed: {type(error).__name__}.")
         if self.model.execution.contains_secret(response):
             return self.correct(turn, "The provider response contained sensitive data.")
         try:
@@ -1019,6 +1026,7 @@ class _Conversation:
                     "candidate_id": self.identity,
                     "conversation_id": self.out.name,
                     "status": attempt.status,
+                    **({"failure_detail": attempt.failure_detail} if attempt.failure_code == "endpoint_error" else {}),
                     "row_input_fingerprint": self.row.fingerprint,
                     "documentation_manifest_digest": attempt.documentation_manifest_digest,
                     "model": self.model.model.model,

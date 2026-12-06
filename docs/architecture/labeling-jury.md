@@ -55,6 +55,11 @@ A stale defender edit fails as `invalid_claim_transition`. A judge reply with
 neither findings nor a conflict fails as `judge_failed`. Neither produces a
 proposed annotation.
 
+When the inference gateway returns HTTP 422 for a required defender tool
+call, the `endpoint_error` receipt distinguishes an output-token limit from
+a call that did not match the offered schema. Other 422 bodies are not
+copied into receipts. Older status-only receipts cannot distinguish the causes.
+
 A confirmed contradiction under the same conditions is terminal:
 `labeling_failures` contains `pinned_evidence_conflict`. Its
 `pinned_evidence_conflicts` table attribute, keyed by candidate ID, retains
