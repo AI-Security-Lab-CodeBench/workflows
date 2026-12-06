@@ -652,6 +652,15 @@ class _Conversation:
             "explain which change in the claim, factual basis or policy reasoning resolves that objection. "
             "Restating the disputed inference does not resolve it."
         )
+        if not state.offered:
+            instruction += (
+                "\nReview only the pending drafts; do not solve the whole labeling task. For each draft, "
+                "first check its passages and premises. If both lists are empty, pin is unavailable: "
+                "name the missing support or the needed narrowing and move on. Otherwise test the cited "
+                "basis against the specific claim and policy. Once you know the decisive support or gap, "
+                "give that finding directly; do not explore hypothetical cases. "
+                "Check existing pins for conflict as instructed."
+            )
         prompt = _encoded(payload).decode()
         if len((system + instruction + prompt).encode()) > self.model.max_request_bytes:
             raise InvalidRevision("The claim review exceeded the request budget")

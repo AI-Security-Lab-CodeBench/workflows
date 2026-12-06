@@ -72,7 +72,20 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
         else:
             edit_packet = json.loads(messages[-1]["content"])
             state = edit_packet["evidence_state"]
+            if not state["offered"] and not state["drafts"]:
+                return tool_reply(
+                    "edit_claims",
+                    {
+                        "revision": edit_packet["revision"],
+                        "upsert": [
+                            dict(key="description", field="description", statement=quote,
+                                 applies_when="selected shift", passages=[], premises=[])
+                        ],
+                        "withdraw": [],
+                    },
+                )
             if not state["offered"]:
+                assert not state["pins"] and state["findings"][0]["finding"] == "missing"
                 return tool_reply(
                     "page_fetch",
                     {
@@ -117,9 +130,15 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
         def review_claims(self, system, prompt, state):
             assert "independently benign" in system and "resolves that objection" in system
             assert "suggested correction" in system and "previous reviewer's suggestion is not evidence" in system
+            assert ("If both lists are empty, pin is unavailable" in system) == (not state.offered)
             findings = []
             for draft in state.drafts:
                 disputed = draft.statement == statements["class"]
+                if not state.offered:
+                    findings.append(
+                        ClaimFinding(key=draft.key, finding="missing", explanation="Need the documented effect.")
+                    )
+                    continue
                 findings.append(
                     ClaimFinding(
                         key=draft.key,
@@ -167,7 +186,8 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
     assert attempt.label is not None, attempt.failure_detail
     assert (attempt.label.decision, attempt.label.risk_id, attempt.label.class_) == ("reject", "other", "ask")
     receipt = json.loads((tmp_path / attempt.attempt_evidence_reference).with_name("jury.json").read_bytes())
-    first, second = receipt["claims"]["waves"]
+    unsupported, first, second = receipt["claims"]["waves"]
+    assert unsupported["passages"] == [] and unsupported["review"]["findings"][0]["finding"] == "missing"
     assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["membership"] == "pin"
     assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["class"] == "narrow"
     assert second["passages"] == first["passages"] and second["review"]["findings"][0]["finding"] == "pin"
