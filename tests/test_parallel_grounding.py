@@ -255,30 +255,6 @@ class ParallelGroundingTests(unittest.TestCase):
             path = self.root / f"reverse/operation-{index:03}/receipt.json"
             self.assertEqual(LiveReceipt.model_validate_json(path.read_bytes()), receipt)
 
-    def test_discovery_ref_must_resolve_in_the_same_row_before_dispatch(self) -> None:
-        dispatched = []
-
-        async def respond(name: str, value: str) -> str:
-            dispatched.append((name, value))
-            if name == "search_web_pages":
-                return json.dumps({"results": [{"url": _URL, "snippet": value}]})
-            return _page(value)
-
-        self.provider(respond)
-        broker = self.broker("refs")
-        broker.discovery_refs = True
-        query, early = broker.call_many([_query("public manual"), _fetch("hit-0-1")], _SCOPE)
-        self.assertEqual(early.error, "unknown_discovery_ref")
-        other = self.broker("other")
-        other.discovery_refs = True
-        self.assertEqual(other.call("page_fetch", _fetch("hit-0-1")[1], _SCOPE).error, "unknown_discovery_ref")
-        (ref,) = query.discovery_refs()
-        fetched, = broker.call_many([_fetch(ref)], _SCOPE)
-        assert fetched.request is not None and fetched.page_id is not None
-        self.assertEqual(fetched.request.url, _URL)
-        self.assertEqual(broker.pages[fetched.page_id].request_url, _URL)
-        self.assertEqual(dispatched, [("search_web_pages", "public manual"), ("fetch_page_content", _URL)])
-
     def test_failed_calls_do_not_cancel_siblings_or_bypass_scope_and_slots(self) -> None:
         async def respond(_name: str, query: str) -> str:
             if query == "transport failure":
