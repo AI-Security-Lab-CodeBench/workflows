@@ -120,7 +120,10 @@ tools. The alternate labeler uses one strict function call per turn, forcing
 `finalize` when the host closes grounding and scoring, or requests a
 revision. The finalize schema allows `null` for an offered evidence ID that
 the labeler does not select; the host removes those entries before checking
-citations. Neither role falls back to JSON mode, another model, or a CLI.
+citations. A completed named tool call may have `finish_reason: stop` on
+Qwen; the client still requires the exact offered tool and a complete
+schema-valid argument object. Neither role falls back to JSON mode, another
+model, or a CLI.
 The configured model ID must match the actual response model ID exactly.
 The alternate endpoint uses its own reasoning defaults rather than the
 legacy labeler's backend-specific chat-template options.

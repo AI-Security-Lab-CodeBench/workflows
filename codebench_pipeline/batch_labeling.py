@@ -1031,8 +1031,7 @@ class _Conversation:
         choice = completion.choices[0]
         calls = choice.message.tool_calls
         if (
-            not completion.is_complete
-            or choice.finish_reason != "tool_calls"
+            not completion.finished_tool_call(forced=True)
             or len(calls) != 1
             or calls[0].function.name != "finalize"
         ):

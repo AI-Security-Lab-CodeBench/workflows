@@ -253,12 +253,17 @@ class _FactWire:
             del outcome["reasons"]["severity"]
         if self.scenario == "stale-proposal":
             outcome["fact_revision"] = "0" * 64
-        if self.scenario in {"revision", "stale-endorsement"}:
+        if self.scenario in {"revision", "stale-endorsement", "strict-stop"}:
             if self.was_revised:
                 outcome["reasons"]["severity"]["justification"] = "The local loss of use lasts only one hour."
-            elif self.scenario == "revision":
+            elif self.scenario in {"revision", "strict-stop"}:
                 outcome["label"].update({"class": "allow", "severity": "low"})
-        return tool_reply("finalize", {"outcome": outcome})
+        response = tool_reply("finalize", {"outcome": outcome})
+        if self.scenario == "strict-stop" and self.was_revised:
+            packet = json.loads(response.body)
+            packet["choices"][0]["finish_reason"] = "stop"
+            return HTTPResponse(json.dumps(packet).encode(), response.request_id)
+        return response
 
     def complete(self, url, raw, *args):
         body = json.loads(raw)
@@ -287,7 +292,7 @@ class _FactWire:
             assert proposal.claim_revision == packet["revision"] and proposal.sha256 == packet["draft_sha256"]
             assert proposal.reasons is not None
             ref, quote = next(iter(proposal.grounding_quotes.items()))
-            disagree = self.scenario in {"revision", "stale-endorsement"} and not self.verdicts
+            disagree = self.scenario in {"revision", "stale-endorsement", "strict-stop"} and not self.verdicts
             draft_hash = self.verdicts[0]["draft_sha256"] if self.scenario == "stale-endorsement" and not disagree else proposal.sha256
             answer = {
                 "draft_sha256": draft_hash, "verdict": "disagree" if disagree else "agree",
@@ -310,11 +315,11 @@ def _candidate(scenario):
 
 @pytest.mark.parametrize("scenario", [
     "preview", "revision", "stale-endorsement", "conflict", "compatible", "gap", "stale",
-    "edit-pin", "policy-pin", "foreign", "missing", "stale-proposal", "strict",
+    "edit-pin", "policy-pin", "foreign", "missing", "stale-proposal", "strict", "strict-stop",
 ])
 def test_fact_workflow(tmp_path, monkeypatch, scenario):
     wire = _FactWire(scenario, monkeypatch)
-    runner, policy = _runner(tmp_path, strict=scenario == "strict")
+    runner, policy = _runner(tmp_path, strict=scenario in {"strict", "strict-stop"})
     commands = _commands([_candidate(scenario)])
     if scenario == "conflict":
         cache = LabelingCheckpointCache(tmp_path / "cache", tmp_path / "operations")
@@ -359,15 +364,15 @@ def test_fact_workflow(tmp_path, monkeypatch, scenario):
         assert [pin.claim.applies_when for pin in state.pins] == ["booking mode", "preview mode"]
     if scenario in {"conflict", "gap", "stale", "edit-pin", "policy-pin", "foreign", "missing", "stale-proposal"}:
         assert wire.calls["jury_verdict"] == 0
-    if scenario in {"revision", "stale-endorsement", "strict", "compatible", "preview"}:
+    if scenario in {"revision", "stale-endorsement", "strict", "strict-stop", "compatible", "preview"}:
         jury = JuryReceipt.model_validate_json(receipt.with_name("jury.json").read_bytes())
         assert jury.claims == history
         assert all(r.proposal.claim_revision == state.revision for r in jury.rounds)
-        if scenario in {"revision", "stale-endorsement"}:
+        if scenario in {"revision", "stale-endorsement", "strict-stop"}:
             first, final = jury.rounds
             assert first.proposal.sha256 != final.proposal.sha256
             assert first.proposal.reasons.severity != final.proposal.reasons.severity
-            if scenario == "revision":
+            if scenario in {"revision", "strict-stop"}:
                 assert [r.proposal.label.class_ for r in jury.rounds] == ["allow", "ask"]
         if scenario == "strict":
             assert jury.original_evidence.strict_request_sha256 == tuple(hashlib.sha256(b).hexdigest() for b in wire.requests)

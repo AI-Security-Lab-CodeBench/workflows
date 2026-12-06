@@ -117,6 +117,14 @@ class Completion(BaseModel):
             and bool(self.id.strip())
         )
 
+    def finished_tool_call(self, *, forced: bool = False) -> bool:
+        choice = self.choices[0]
+        # Qwen can mark a completed named function call as "stop".
+        return self.is_complete and (
+            choice.finish_reason == "tool_calls"
+            or forced and choice.finish_reason == "stop" and choice.message.content in (None, "")
+        )
+
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
 _OUTCOMES = TypeAdapter(list[JsonValue])
