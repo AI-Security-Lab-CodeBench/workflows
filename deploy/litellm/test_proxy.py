@@ -81,6 +81,19 @@ class Fixture(BaseHTTPRequestHandler):
             return
         tag = payload["messages"][-1]["content"]
         assert isinstance(tag, str)
+        if self.path == "/tokenize":
+            assert payload["chat_template_kwargs"] == {"reasoning_effort": "high", "preserve_thinking": False}
+            self.reply(200, {"count": 128 if tag == "bounded-too-large" else 8, "max_model_len": 128})
+            return
+        if tag.startswith("bounded-"):
+            assert payload["thinking_token_budget"] == 12
+            assert payload["chat_template_kwargs"] == {"reasoning_effort": "high", "preserve_thinking": False}
+            if tag == "bounded-judge":
+                assert payload["response_format"]["format"]["max_whitespace_cnt"] == 1
+            else:
+                assert payload["tool_choice"] == "auto"
+                grammar = json.loads(payload["structured_outputs"]["structural_tag"])
+                assert grammar["format"]["content"]["max_whitespace_cnt"] == 1
         with self.gate:
             self.starts.append(tag)
             if tag == "fail-always":
@@ -107,8 +120,14 @@ class Fixture(BaseHTTPRequestHandler):
                     "choices": [choice],
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
                 }
+                if tag.startswith("bounded-"):
+                    result["usage"] = {
+                        "prompt_tokens": 8, "completion_tokens": 13, "total_tokens": 21,
+                        "completion_tokens_details": {"reasoning_tokens": 12},
+                    }
                 if payload.get("tools"):
-                    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+                    if not tag.startswith("bounded-"):
+                        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
                     choice["finish_reason"] = "tool_calls"
                     choice["message"] = {
                         "role": "assistant", "content": None,
@@ -117,7 +136,7 @@ class Fixture(BaseHTTPRequestHandler):
                             "function": {"name": "submit", "arguments": '{"ok":true}'},
                         }],
                     }
-                if tag in {"length-always", "length-text", "length-auto"} or (
+                if tag in {"length-always", "length-text", "length-auto", "bounded-length"} or (
                     tag == "length-once" and self.starts.count(tag) == 1
                 ):
                     choice.update(finish_reason="length", message={"role": "assistant", "content": "partial"})
@@ -279,6 +298,30 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result["choices"][0]["finish_reason"], "tool_calls")
         self.assertEqual(result["model"], MODEL)
+
+        bounded: dict[str, object] = {
+            "thinking_token_budget": 12, "reasoning_effort": "medium", "parallel_tool_calls": False,
+            "tool_choice": "required", "tools": [{"type": "function", "function": {
+                "name": "submit", "strict": True,
+                "parameters": {
+                    "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
+                    "additionalProperties": False,
+                },
+            }}],
+        }
+        self.assertEqual(call("bounded-medium", **bounded)[0], 200)
+        self.assertEqual(call(
+            "bounded-judge", reasoning_effort="high", thinking_token_budget=12,
+            response_format={"type": "json_schema", "json_schema": {
+                "name": "judge", "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "strict": True,
+            }},
+        )[0], 200)
+        self.assertEqual(call("bounded-too-large", **bounded)[0], 400)
+        self.assertNotIn("bounded-too-large", Fixture.starts)
+        self.assertEqual(call("bounded-length", **bounded)[0], 422)
+        self.assertEqual(Fixture.starts.count("bounded-length"), 1)
+
         def tool_case(tag: str, choice: object) -> tuple[int, dict[str, Any]]:
             return call(
                 tag, tool_choice=choice, chat_template_kwargs={"enable_thinking": False},

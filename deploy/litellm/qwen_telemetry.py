@@ -73,11 +73,37 @@ def parse_load(text: str, started: float, cache_age: int) -> Load:
 class QwenTelemetry:
     def __init__(self, base: str, key: str | None, max_kv_percent: int) -> None:
         self.url = base.removesuffix("/v1") + "/metrics"
+        self.tokenize_url = base.removesuffix("/v1") + "/tokenize"
         self.headers = {"Accept": "text/plain", "Cache-Control": "no-cache"}
         if key:
             self.headers["Authorization"] = f"Bearer {key}"
         self.max_kv = max_kv_percent / 100
         self.load: Load | None = None
+
+    async def check_context(self, fields: dict[str, object], total: int) -> int:
+        body = {
+            key: fields[key] for key in ("model", "messages", "tools", "response_format", "chat_template_kwargs")
+            if key in fields
+        }
+        try:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=15) as client:
+                response = await client.post(
+                    self.tokenize_url, json=body, headers={**self.headers, "Accept": "application/json"},
+                )
+                response.raise_for_status()
+            tokens: object = response.json()
+        except httpx.TimeoutException as error:
+            raise TimeoutError("Tokenization timed out") from error
+        except httpx.RequestError as error:
+            raise OSError("Tokenization transport failed") from error
+        except httpx.HTTPStatusError as error:
+            raise ValueError("The tokenization endpoint rejected the request") from error
+        if not isinstance(tokens, dict):
+            raise ValueError("Invalid tokenizer response")
+        count, limit = tokens.get("count"), tokens.get("max_model_len")
+        if type(count) is not int or type(limit) is not int or count < 0 or count + total > limit:
+            raise ValueError("Rendered request plus completion reservation exceeds context")
+        return count
 
     def unavailable(self) -> str | None:
         load = self.load

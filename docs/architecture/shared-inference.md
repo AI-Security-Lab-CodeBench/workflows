@@ -33,6 +33,17 @@ schema definitions and does not fetch remote references. If no retry
 remains or the retry also returns an invalid or truncated call, the client gets HTTP 422.
 Text and automatic-tool requests keep their original finish reasons.
 
+Qwen requests that supply both `reasoning_effort` and `thinking_token_budget`
+use bounded inference. The gateway accepts `medium` (up to 1,536 thinking
+tokens) and `high` (up to 4,096). Both use Qwen4's native `high` template;
+the application levels differ by their hard thinking caps. The request must
+reserve more completion tokens than thinking tokens and use strict JSON
+or a single strictly constrained tool call. An explicit XGrammar tag bounds
+whitespace and constrains Qwen's native tool envelope or structured JSON.
+The gateway tokenizes the upstream formatting before generation, rejects
+an over-context request, then checks the reported prompt count and separate
+generation caps. Bounded requests make a single attempt.
+
 The proxy scrapes the Qwen scheduler every 250 ms, plus scrape time. It
 pauses new Qwen work when the backend has any waiting requests, used KV
 blocks reach the configured threshold (50% by default), or its metrics are
