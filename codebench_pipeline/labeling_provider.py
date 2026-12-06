@@ -103,7 +103,11 @@ class TypedJury:
         return self._review(system, prompt, "jury_verdict", JuryVerdict).model_dump_json().encode()
 
     def review_claims(self, system: str, prompt: str, state: RowClaims) -> ClaimReview:
-        return self._review(system, prompt, "claim_review", ReviewAnswers, state.review_schema()).verdict()
+        answers = self._review(system, prompt, "claim_review", ReviewAnswers, state.review_schema())
+        try:
+            return answers.verdict()
+        except ValueError as error:
+            raise InferenceError("Strict jury response did not supply a valid claim review") from error
 
     def _review[T: BaseModel](self, system: str, prompt: str, name: str, contract: type[T],
                               wire_schema: dict[str, JsonValue] | None = None) -> T:
