@@ -80,6 +80,12 @@ unset for the budget-only arm, or set it to `independent` for the combined
 arm. Independent assessment requires both incremental facts and bounded
 inference.
 
+Bounded `query` results give each trusted hit a row-local `ref`. The defender
+can pass that reference as `page_fetch.url`, or pass a known trusted URL when
+no hit is relevant. The fetch resolves references only from prior results in
+that row and records the resolved publisher URL in its receipt. A reference
+does not authorize a citation; only a verified passage from the fetch does.
+
 | Call | Effort | Thinking tokens | Visible tokens |
 | --- | --- | ---: | ---: |
 | Defender lightweight | Medium | 1,024 | 512 |

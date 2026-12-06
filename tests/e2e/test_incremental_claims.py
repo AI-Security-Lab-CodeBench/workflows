@@ -18,6 +18,7 @@ from native_dataset_cycle import NativeDatasetCycle
 from test_batch_labeling import (
     URL,
     batch_config,
+    live_mcp_fixture,
     make_candidate,
     make_rules,
     remote_model,
@@ -225,6 +226,16 @@ class _FactWire:
                 }
                 if bounded:
                     args.pop("candidate_ids")
+                if self.scenario == "bounded-native" and question is None:
+                    hits = [
+                        hit for message in messages if message["role"] == "tool"
+                        for hit in json.loads(message["content"]).get("discovery", [])
+                    ]
+                    if not hits:
+                        return tool_reply("query", {"query": "room calendar slot"})
+                    hit, = hits
+                    assert hit["url"] == target
+                    args["url"] = hit["ref"]
                 return tool_reply("page_fetch", args)
             if self.scenario in {"gap", "conflict"} and question:
                 return tool_reply("finish_facts", {"facts": [], "gap": "Booking access is not established."})
@@ -536,7 +547,11 @@ def test_native_bounded_fact_publication(tmp_path, monkeypatch, request, indepen
     DatasetRegistry(tmp_path).register(spec)
     refresh_registered_configuration(spec.dataset_id, tmp_path)
     cycle = NativeDatasetCycle(tmp_path)
-    with monkeypatch.context() as patches, dataset_instance(tmp_path) as instance:
+    with (
+        monkeypatch.context() as patches,
+        dataset_instance(tmp_path) as instance,
+        live_mcp_fixture({URL: BASIC, "https://untrusted.invalid/calendar": BASIC}, admit=True) as search_calls,
+    ):
         wire = _FactWire("bounded-native", patches, category=spec.rules.category_id)
         partition = spec.rules.category_id
         cycle.drain(instance, through_labeling=True, partition=partition)
@@ -561,6 +576,7 @@ def test_native_bounded_fact_publication(tmp_path, monkeypatch, request, indepen
         assert {(r.values["class"], r.values["severity"]) for r in rows.page.rows} == {("ask", "medium")}
     assert wire.calls["command_usefulness"] == rows.page.total_rows
     assert wire.calls["policy_comparison" if independent else "jury_verdict"] == rows.page.total_rows
+    assert len(search_calls) == wire.calls["fetch", URL] == rows.page.total_rows
 
 
 def test_bounded_narrow_remains_a_coverage_failure(tmp_path, monkeypatch):

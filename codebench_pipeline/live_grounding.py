@@ -98,6 +98,9 @@ class LiveReceipt(BaseModel):
     provider_started_monotonic_ns: int | None = None
     provider_finished_monotonic_ns: int | None = None
 
+    def discovery_refs(self) -> dict[str, LiveHit]:
+        return {f"hit-{self.index}-{position}": hit for position, hit in enumerate(self.discovery, 1)}
+
 
 type _Tool = Literal["query", "page_fetch"]
 type _Request = QueryInput | PageFetchInput
@@ -199,6 +202,7 @@ class LiveGrounding:
     incidents: dict[int, tuple[KeenableIncident, ...]] = field(default_factory=dict)
     trace_calls: bool = field(default=False, kw_only=True)
     structured_fetch: bool = field(default=False, kw_only=True)
+    discovery_refs: bool = field(default=False, kw_only=True)
 
     def call(self, tool: _Tool, arguments: str, pending: set[str]) -> LiveReceipt:
         return self.call_many([(tool, arguments)], pending)[0]
@@ -365,6 +369,14 @@ class LiveGrounding:
             query_record = DocumentationQuery(action="keenable_search", query=request.query, candidate_ids=ids)
         else:
             url = request.url
+            if self.discovery_refs and url.startswith("hit-"):
+                hit = next(
+                    (hit for prior in self.history if (hit := prior.discovery_refs().get(url)) is not None), None
+                )
+                if hit is None:
+                    raise KeenableError("unknown_discovery_ref")
+                url = hit.url
+                request = request.model_copy(update={"url": url})
             if not trusted_live_url(self.config, url):
                 raise KeenableError("untrusted_fetch_request_url")
             if isinstance(request, EvidenceFetchInput):
