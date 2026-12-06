@@ -768,7 +768,9 @@ class _Conversation:
                 [
                     tool_schema(
                         "query",
-                        "Discover official documentation URLs; use separate operation and flags/scope queries."
+                        "Discover official documentation URLs. Name the exact utility and invoked operation. "
+                        "If results are generic or about a different tool, disambiguate with a public product "
+                        "or publisher term. Use separate operation and flags/scope queries."
                         if self.budget is not None else
                         "Discover official documentation URLs; start discovery with separate operation and "
                         "flags/scope query calls in the same response.",
