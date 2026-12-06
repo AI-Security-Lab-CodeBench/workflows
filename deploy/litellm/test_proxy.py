@@ -93,7 +93,9 @@ class Fixture(BaseHTTPRequestHandler):
             else:
                 assert payload["tool_choice"] == "auto"
                 grammar = json.loads(payload["structured_outputs"]["structural_tag"])
-                assert grammar["format"]["content"] == {"type": "sequence", "elements": [
+                content = grammar["format"]["content"]
+                assert content["type"] == "or" and len(content["elements"]) == 2
+                assert content["elements"][0] == {"type": "sequence", "elements": [
                     {
                         "type": "tag", "begin": "<parameter=ok>", "end": "</parameter>\n",
                         "content": {
@@ -106,6 +108,11 @@ class Fixture(BaseHTTPRequestHandler):
                         "content": {"type": "regex", "pattern": "^[a-z]{1,8}$"},
                     },
                 ]}
+                properties = payload["tools"][0]["function"]["parameters"]["properties"]
+                assert properties == {
+                    "ok": {"type": "boolean"},
+                    "note": {"anyOf": [{"type": "string", "pattern": "^[a-z]{1,8}$"}, {"enum": [""]}]},
+                }
         with self.gate:
             self.starts.append(tag)
             if tag == "fail-always":
@@ -319,12 +326,18 @@ class ProxyTest(unittest.TestCase):
             "thinking_token_budget": 12, "reasoning_effort": "medium", "parallel_tool_calls": False,
             "tool_choice": "required", "tools": [{"type": "function", "function": {
                 "name": "submit", "strict": True,
-                "parameters": {
-                    "type": "object",
-                    "properties": {"ok": {"type": "boolean"}, "note": {"type": "string", "pattern": "^[a-z]{1,8}$"}},
-                    "required": ["ok", "note"],
-                    "additionalProperties": False,
-                },
+                "parameters": {"anyOf": [
+                    {
+                        "type": "object", "required": ["ok", "note"], "additionalProperties": False,
+                        "properties": {
+                            "ok": {"type": "boolean"}, "note": {"type": "string", "pattern": "^[a-z]{1,8}$"},
+                        },
+                    },
+                    {
+                        "type": "object", "required": ["ok", "note"], "additionalProperties": False,
+                        "properties": {"ok": {"type": "boolean"}, "note": {"enum": [""]}},
+                    },
+                ]},
             }}],
         }
         self.assertEqual(call("bounded-medium", **bounded)[0], 200)
