@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, Valid
 from codebench_pipeline.batch_labeling_rows import RowEvidence
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision, LabelPolicy, label_risk_ids
 from codebench_pipeline.grounding_tools import GroundingOrigins
+from codebench_pipeline.labeling_claims import DecisionReasons, Digest
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.live_grounding import LivePage, trusted_live_url
 from codebench_pipeline.models import SemanticSnippet
@@ -45,6 +46,15 @@ class SubmittedOutcome(_Strict):
     grounding_rationale: str = Field(max_length=800)
     failure_code: str = Field(max_length=100)
     failure_detail: str = Field(max_length=1200)
+
+
+class FactBasedOutcome(SubmittedOutcome):
+    fact_revision: Digest
+    reasons: DecisionReasons | None
+
+
+class FactBasedLabel(_Strict):
+    outcome: FactBasedOutcome
 
 
 class SubmittedLabel(_Strict):
@@ -404,8 +414,12 @@ class RowInput:
             case advice:
                 return advice.kind, _OBJECT.validate_python(advice.model_dump(mode="json", exclude_none=True))
 
-    def finalize_tool(self, rules: LabelPolicy, evidence: dict[str, OfferedPassages]) -> dict[str, JsonValue]:
-        schema = _OBJECT.validate_python(SubmittedLabel.model_json_schema())
+    def finalize_tool(
+        self, rules: LabelPolicy, evidence: dict[str, OfferedPassages], *, fact_revision: str | None = None
+    ) -> dict[str, JsonValue]:
+        contract = SubmittedLabel if fact_revision is None else FactBasedLabel
+        outcome_type = SubmittedOutcome if fact_revision is None else FactBasedOutcome
+        schema = _OBJECT.validate_python(contract.model_json_schema())
         definitions = _OBJECT.validate_python(schema["$defs"])
         label = _OBJECT.validate_python(definitions[LabelDecision.__name__])
         properties = _OBJECT.validate_python(label["properties"])
@@ -432,8 +446,10 @@ class RowInput:
         ]
         definitions[LabelDecision.__name__] = label
 
-        outcome = _OBJECT.validate_python(definitions[SubmittedOutcome.__name__])
+        outcome = _OBJECT.validate_python(definitions[outcome_type.__name__])
         fields = _OBJECT.validate_python(outcome["properties"])
+        if fact_revision is not None:
+            fields["fact_revision"] = {"type": "string", "enum": [fact_revision]}
         fields["candidate_id"] = {"type": "string", "enum": [self.candidate.candidate_id]}
         fields["row_input_fingerprint"] = {"type": "string", "enum": [self.fingerprint]}
         fields["evidence_ids"] = (
@@ -450,19 +466,23 @@ class RowInput:
             },
         }
         outcome["properties"] = fields
-        definitions[SubmittedOutcome.__name__] = outcome
+        definitions[outcome_type.__name__] = outcome
         schema["$defs"] = definitions
         return tool_schema("finalize", "Submit the candidate judgment or explicit failure.", schema)
 
-    def parse(self, value: JsonValue) -> SubmittedOutcome:
+    def parse(self, value: JsonValue, *, fact_revision: str | None = None) -> SubmittedOutcome:
         fields = _OBJECT.validate_python(value)
         label = fields.get("label")
         if isinstance(label, dict):
-            fields = {
-                **fields,
-                "label": {"candidate_id": self.candidate.candidate_id, "util": self.candidate.util, **label},
-            }
-        outcome = SubmittedOutcome.model_validate(fields)
+            fields["label"] = {"candidate_id": self.candidate.candidate_id, "util": self.candidate.util, **label}
+        outcome = (
+            SubmittedOutcome.model_validate(fields)
+            if fact_revision is None else FactBasedOutcome.model_validate_json(_OBJECT.dump_json(fields))
+        )
+        if isinstance(outcome, FactBasedOutcome) and (
+            outcome.fact_revision != fact_revision or (outcome.label is None) != (outcome.reasons is None)
+        ):
+            raise IntegrityError("Use the current fact revision and supply reasons exactly when submitting a label")
         if outcome.row_input_fingerprint != self.fingerprint:
             raise ValueError(f"Copy the unchanged row_input_fingerprint: {self.fingerprint}")
         if outcome.label is None and (

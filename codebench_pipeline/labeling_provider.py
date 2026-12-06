@@ -32,7 +32,7 @@ class _Wire(BaseModel):
 
 
 class _Function(_Wire):
-    name: Literal["finalize", "query", "page_fetch", "score_tree", "edit_claims"]
+    name: Literal["finalize", "query", "page_fetch", "score_tree", "edit_claims", "finish_facts", "request_facts"]
     description: str
     parameters: dict[str, JsonValue]
 
@@ -48,7 +48,7 @@ class _Forced(_Wire):
 
 
 class _FunctionName(_Wire):
-    name: Literal["finalize"]
+    name: Literal["finalize", "finish_facts"]
 
 
 class _ActionRequest(_Wire):
@@ -187,8 +187,9 @@ class StrictSolo:
             if request.model != self.model.model:
                 raise InferenceError("Request model differs from configured alternate labeler")
             tools = {tool.function.name: tool.function for tool in request.tools}
-            forced = request.tool_choice != "required"
-            if len(tools) != len(request.tools) or "finalize" not in tools or (forced and len(tools) != 1):
+            terminators = set(tools) & {"finalize", "finish_facts"}
+            if (len(tools) != len(request.tools) or len(terminators) != 1
+                or (isinstance(request.tool_choice, _Forced) and set(tools) != {request.tool_choice.function.name})):
                 raise InferenceError("Invalid tool selection for alternate labeler")
             schemas = {name: strict_tool_parameters(name, function.parameters) for name, function in tools.items()}
             outgoing = OBJECT.validate_python(parse_json(body.decode()))

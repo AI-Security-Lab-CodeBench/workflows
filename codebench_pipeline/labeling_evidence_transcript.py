@@ -101,6 +101,13 @@ class EvidenceDelivery:
     _strict_request_sha256: list[str] = field(default_factory=list, init=False)
     _turn: int = field(default=0, init=False)
 
+    @classmethod
+    def for_composition(cls, source: ProducerEvidence) -> "EvidenceDelivery":
+        delivery = cls(source.candidate_id, source.row_input_fingerprint)
+        delivery._deliveries.extend(source.deliveries)
+        delivery._strict_request_sha256.extend(source.strict_request_sha256)
+        return delivery
+
     def record(self, request: bytes, *, strict_wire: bool = False) -> None:
         messages = _MESSAGES.validate_python(_OBJECT.validate_json(request).get("messages"))
         if len(messages) < 2 or (messages[0].get("role"), messages[1].get("role")) != ("system", "user"):
@@ -150,9 +157,12 @@ class EvidenceDelivery:
             changes.append(observation)
         if changes:
             self._deliveries.append(_Delivery(producer_turn=self._turn, observations=tuple(changes)))
+        self._previous = observations
+        self.record_without_observations(request, strict_wire=strict_wire)
+
+    def record_without_observations(self, request: bytes, *, strict_wire: bool) -> None:
         if strict_wire:
             self._strict_request_sha256.append(sha256(request).hexdigest())
-        self._previous = observations
         self._turn += 1
 
     def freeze(self) -> ProducerEvidence:

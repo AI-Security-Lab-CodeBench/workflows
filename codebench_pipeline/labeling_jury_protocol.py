@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from codebench_pipeline.batch_labeling_protocol import OfferedPassages
 from codebench_pipeline.dataset_records import LabelDecision
-from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview, RowClaims
+from codebench_pipeline.labeling_claims import ClaimHistory, ClaimReview, DecisionReasons, RowClaims
 from codebench_pipeline.labeling_evidence_transcript import ProducerEvidence
 from codebench_pipeline.storage import fingerprint
 
@@ -40,6 +40,7 @@ class GroundedProposal(_Strict):
     grounding_quotes: dict[str, str]
     grounding_rationale: str
     claim_revision: Sha256 | None = Field(default=None, exclude_if=lambda v: v is None)
+    reasons: DecisionReasons | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def sha256(self) -> str:
@@ -82,7 +83,7 @@ class JuryModelIdentity(_Strict):
 
 
 class JuryReceipt(_Strict):
-    contract: Literal["grounded-label-jury-v2", "incremental-claims-v1"] = JURY_CONTRACT
+    contract: Literal["grounded-label-jury-v2", "incremental-claims-v1", "incremental-facts-v2"] = JURY_CONTRACT
     candidate_id: str
     row_input_fingerprint: Sha256
     binding: Sha256

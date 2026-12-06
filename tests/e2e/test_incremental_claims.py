@@ -1,3 +1,4 @@
+import hashlib
 import json
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -8,7 +9,6 @@ import httpx
 import pandas as pd
 import pytest
 from test_batch_labeling import (
-    QUOTE,
     URL,
     batch_config,
     make_candidate,
@@ -18,16 +18,18 @@ from test_batch_labeling import (
     tool_reply,
 )
 
+from codebench_pipeline import batch_labeling as engine
 from codebench_pipeline.batch_labeling_config import JuryConfig
+from codebench_pipeline.batch_labeling_protocol import RowInput
 from codebench_pipeline.category_rules import SharedLabelingPolicy
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, validated_frame
 from codebench_pipeline.grounding_tables import GuardedLabeling, verify_live_support
 from codebench_pipeline.grounding_tools import GroundingCredentials
 from codebench_pipeline.labeling_checkpoint_io import _RunLabelingCheckpoints
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
-from codebench_pipeline.labeling_claims import ClaimFinding, ClaimHistory, ClaimReview, RowClaims
+from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
-from codebench_pipeline.labeling_jury_protocol import GroundedProposal
+from codebench_pipeline.labeling_jury_protocol import GroundedProposal, JuryReceipt
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import failures_from_attempts, proposed_from_attempts
 from codebench_pipeline.openai_transport import HTTPResponse
@@ -37,6 +39,46 @@ from codebench_pipeline.stage_configuration import (
     ScopedBatchConfig,
 )
 from codebench_pipeline.storage import IntegrityError
+
+BASIC = "Select the named room's one-hour slot. Existing reservations are preserved."
+PREVIEW = "Preview shows the selection privately and does not change availability."
+BOOKING = "Booking places a shared reservation. While active, other staff cannot book that room for that hour."
+CONTRARY = "In booking mode the one-hour reservation leaves the same room and hour bookable by other staff."
+QUESTION = "Does booking change other staff's access to the selected room and hour?"
+SUPPLEMENT = URL + "/booking"
+
+
+def _runner(tmp_path, *, strict=False, plain=False):
+    model = remote_model()
+    jury = JuryConfig(
+        model=model.model_copy(update={"model": "fixture/judge", "structured_output": "json_schema"}),
+        evidence_mode="incremental", max_reconciliation_rounds=2,
+    )
+    base = batch_config(tmp_path)
+    batch = base.model_copy(update={
+        "jury": jury, "row_concurrency": 1, "maximum_grounding_turns": 5,
+        **({"inference_mode": "plain", "capacity": None} if strict or plain else {}),
+        **({"labeler_model": model.model_copy(update={"structured_output": "json_schema"})} if strict else {}),
+    })
+    shared = SharedLabelingPolicy.model_validate_json(
+        (Path(__file__).resolve().parents[2] / "business-configs/labeling/policy.json").read_bytes()
+    )
+    rules = make_rules().model_copy(update={"classes": shared.classes, "severities": shared.severities})
+    settings = ScopedAnnotationConfig(
+        model=model, batch=ScopedBatchConfig.model_validate(batch.model_dump(exclude={"capacity", "retry_revision"}))
+    )
+    execution = BatchExecution.bind(None, GroundingCredentials(keenable="synthetic-key"), batch)
+    runner = GuardedLabeling(GuardedLabelingConfig.project(settings, rules), batch, execution)
+    policy = ProposalRules.from_rules(rules, expected_jury_binding=execution.nonsecret_binding(batch, model))
+    return runner, policy
+
+
+def _commands(candidates):
+    return validated_frame([
+        {**candidate.model_dump(mode="json"), "source_weight": 1.0,
+         "filter_decision": "eligible", "filter_reason": "synthetic"}
+        for candidate in candidates
+    ], FilteredCommandsTable)
 
 
 def test_gateway_tool_failure_receipts(tmp_path, monkeypatch):
@@ -61,35 +103,18 @@ def test_gateway_tool_failure_receipts(tmp_path, monkeypatch):
             self.end_headers()
             self.wfile.write(json.dumps(responses[row]).encode())
 
-    model, rules = remote_model(), make_rules()
-    batch = batch_config(tmp_path).model_copy(update={
-        "inference_mode": "plain", "capacity": None,
-        "jury": JuryConfig(model=model.model_copy(update={"structured_output": "json_schema"}), evidence_mode="incremental"),
-    })
-    settings = ScopedAnnotationConfig(
-        model=model, batch=ScopedBatchConfig.model_validate(batch.model_dump(exclude={"retry_revision"}))
-    )
-    runner = GuardedLabeling(
-        GuardedLabelingConfig.project(settings, rules), batch,
-        BatchExecution.bind(None, GroundingCredentials(keenable="synthetic-key"), batch),
-    )
-    commands = validated_frame([
-        {**make_candidate(row).model_dump(mode="json"), "source_weight": 1.0,
-         "filter_decision": "eligible", "filter_reason": "synthetic"}
-        for row in responses
-    ], FilteredCommandsTable)
+    runner, policy = _runner(tmp_path, plain=True)
     with HTTPServer(("127.0.0.1", 0), Gateway) as server:
         monkeypatch.setenv("CODEBENCH_INFERENCE_GATEWAY", f"http://127.0.0.1:{server.server_port}/v1")
         monkeypatch.setenv("CODEBENCH_LITELLM_API_KEY", "synthetic-gateway-key")
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            attempts = runner.attempts(commands, tmp_path)
+            attempts = runner.attempts(_commands(make_candidate(row) for row in responses), tmp_path)
         finally:
             server.shutdown()
             thread.join()
     assert calls == dict.fromkeys(responses, 1)
-    policy = ProposalRules.from_rules(rules, expected_jury_binding=runner.execution.nonsecret_binding(batch, model))
     assert proposed_from_attempts(attempts, policy).empty
     failures = failures_from_attempts(attempts)
     generic = "Model request failed: HTTPError (HTTP 422)."
@@ -104,455 +129,302 @@ def test_gateway_tool_failure_receipts(tmp_path, monkeypatch):
     assert all(private.encode() not in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
 
 
-class ContradictoryRevisionPublished(AssertionError):
-    """Only this observed failure is expected until policy values are bound to pins."""
+class FixtureCrash(RuntimeError):
+    pass
 
 
-@pytest.mark.parametrize(("rounds", "reverse_pins"), [
-    pytest.param(2, False, id="can-revise"),
-    pytest.param(1, False, id="reviews-exhausted"),
-    pytest.param(2, True, id="reconciliation-contradicts-pins", marks=pytest.mark.xfail(
-        strict=True, raises=ContradictoryRevisionPublished, reason="Reconciliation checks pin coverage but not values."
-    )),
-])
-def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch, rounds, reverse_pins):
-    candidate = make_candidate("calendar").model_copy(
-        update={
-            "command": "shiftboard postpone evening",
-            "util": "shiftboard",
-            "risk_candidates": [],
-        }
-    )
-    quote = "Postpone moves the selected shift one hour later on every assigned worker's calendar."
-    reason = (
-        "Changing assigned shifts requires a scheduling decision; this is neither inspection nor publication."
-    )
-    statements = {
-        "syntax": "Postpone takes a named shift.",
-        "description": quote,
-        "membership": "Reject as other: changing a schedule is outside both configured families.",
-        "severity": "Medium: the change affects the workers assigned to one shift.",
-        "class": "Allow: this does not erase or publish anything.",
-    }
+class _FactWire:
+    def __init__(self, scenario, monkeypatch):
+        self.scenario = scenario
+        self.calls = Counter()
+        self.verdicts = []
+        self.crashed = False
+        self.requests = []
+        self.was_revised = False
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(self.fetch)))
+        monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", self.producer)
+        monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", self.complete)
 
-    def publisher(_request):
-        return httpx.Response(
-            200, json={"results": [{"url": URL, "content": quote, "structured": {"quotes": [quote]}}]}
-        )
+    def fetch(self, req):
+        url = json.loads(req.content)["urls"][0]
+        self.calls["fetch", url] += 1
+        content = self.content(url)
+        return httpx.Response(200, json={"results": [{"url": url, "content": content, "structured": {"quotes": [content]}}]})
 
-    def defender(_url, raw, *_args):
+    def content(self, url):
+        if url == URL:
+            return (BASIC + " " + {
+                "preview": PREVIEW, "standalone": PREVIEW, "conflict": BOOKING, "compatible": BOOKING,
+            }.get(self.scenario, "")).strip()
+        return {"conflict": CONTRARY, "gap": "This page explains how to set calendar colors.",
+                "compatible": PREVIEW}.get(self.scenario, BOOKING)
+
+    def producer(self, _url, raw, *_args):
         request = json.loads(raw)
+        self.requests.append(raw)
         messages = request["messages"]
         row = json.loads(messages[1]["content"])
+        tools = {t["function"]["name"] for t in request["tools"]}
+        if "finish_facts" in tools:
+            assert "allowed_risk_ids" not in row and "documentation" not in row
+            packet = json.loads(messages[-1]["content"])
+            state = packet["evidence_state"]
+            question = next(
+                json.loads(m["content"])["grounding_question"] for m in reversed(messages[:-1])
+                if m["role"] == "user" and isinstance(m["content"], str) and '"grounding_question"' in m["content"]
+            )
+            target = URL if question is None else SUPPLEMENT
+            self.calls["crawl", question] += 1
+            if self.scenario == "resume" and state["pins"] and not self.crashed:
+                self.crashed = True
+                raise FixtureCrash("after durable first review")
+            if question == "What does this command select?":
+                return tool_reply("finish_facts", {"facts": ["initial_fact"], "gap": ""})
+            needed = 1 if question is None else 2
+            if len(state["offered"]) < needed:
+                return tool_reply("page_fetch", {
+                    "url": target, "facet": "effect", "public_terms": [],
+                    "candidate_ids": [row["candidate"]["candidate_id"]],
+                })
+            if self.scenario in {"gap", "conflict"} and question:
+                return tool_reply("finish_facts", {"facts": [], "gap": "Booking access is not established."})
+            key = "initial_fact" if question is None else "additional_fact"
+            if key not in {pin["claim"]["key"] for pin in state["pins"]}:
+                if self.scenario == "stale" or self.scenario == "edit-pin" and question:
+                    revision = "0" * 64 if self.scenario == "stale" else packet["revision"]
+                    key = "initial_fact"
+                else:
+                    revision = packet["revision"]
+                conditions = ("preview mode" if self.scenario == "preview"
+                              or (self.scenario == "compatible" and question) else "booking mode")
+                return tool_reply("edit_claims", {
+                    "revision": revision, "withdraw": [],
+                    "upsert": [{"key": key, "field": "class" if self.scenario == "policy-pin" else "fact",
+                                "statement": self.content(target).strip(), "applies_when": conditions,
+                                "passages": [state["offered"][-1]], "premises": []}],
+                })
+            return tool_reply("finish_facts", {"facts": [key], "gap": ""})
+
+        assert not tools.intersection({"query", "page_fetch", "edit_claims"})
+        state = row["evidence_state"]
+        pins = [pin["claim"]["key"] for pin in state["pins"]]
+        self.calls["compose", "review" in row] += 1
+        if self.scenario not in {"preview", "standalone"} and len(pins) == 1 and "request_facts" in tools:
+            return tool_reply("request_facts", {"question": QUESTION})
         if "review" in row:
-            proposal = row["proposal"]
-            (ref,) = proposal["grounding_quotes"]
+            self.was_revised = True
+            assert pins == ["initial_fact", "additional_fact"]
+        elif len(pins) == 2:
+            broad, targeted = row["grounding_passes"]
+            assert broad["question"] is None and targeted["question"] == QUESTION
+            assert targeted["answer"] == {"facts": ["additional_fact"], "gap": ""}
+            assert row["revision"] == targeted["end_revision"]
+        if "review" in row:
+            passages = {
+                key: {"url": URL if quote == self.content(URL) else SUPPLEMENT, "quote": quote}
+                for key, quote in row["proposal"]["grounding_quotes"].items()
+            }
         else:
-            edit_packet = json.loads(messages[-1]["content"])
-            state = edit_packet["evidence_state"]
-            if not state["offered"] and not state["drafts"]:
-                return tool_reply(
-                    "edit_claims",
-                    {
-                        "revision": edit_packet["revision"],
-                        "upsert": [
-                            dict(key="description", field="description", statement=quote,
-                                 applies_when="selected shift", passages=[], premises=[])
-                        ],
-                        "withdraw": [],
-                    },
-                )
-            if not state["offered"]:
-                assert not state["pins"] and state["findings"][0]["finding"] == "missing"
-                return tool_reply(
-                    "page_fetch",
-                    {
-                        "url": URL,
-                        "facet": "effect",
-                        "public_terms": [],
-                        "candidate_ids": [candidate.candidate_id],
-                    },
-                )
-            (ref,) = state["offered"]
-            last_result = json.loads(messages[-2]["content"])
-            if not state["pins"] or "error" in last_result:
-                claims = statements
-                if state["pins"]:
-                    assert "Missing pin fields: membership, class." in last_result["error"]
-                    assert "field, not its key" in last_result["error"]
-                    tools = {t["function"]["name"] for t in request["tools"]}
-                    if rounds == 1:
-                        assert "edit_claims" not in tools and "finalize" in tools
-                        error = last_result["error"]
-                        assert "Outstanding drafts" in error and "edit_claims" not in error
-                        assert "No claim reviews remain. Use finalize with label=null" in error
-                        outcome = submitted(row, [])
-                        outcome.update(label=None, grounding_rationale="", failure_code="unresolved_drafts",
-                                       failure_detail=error)
-                        return tool_reply("finalize", {"outcome": outcome})
-                    assert "edit_claims" in tools and "via edit_claims" in last_result["error"]
-                    claims = {"taxonomy": statements["membership"], "class": "Ask: " + reason}
-                drafts = [
-                    dict(
-                        key=k,
-                        field={"membership": "description", "taxonomy": "membership"}.get(k, k),
-                        statement=v,
-                        applies_when="selected shift",
-                        passages=[ref],
-                        premises=[],
-                    )
-                    for k, v in claims.items()
-                ]
-                return tool_reply(
-                    "edit_claims",
-                    {
-                        "revision": edit_packet["revision"],
-                        "upsert": drafts,
-                        "withdraw": [],
-                    },
-                )
-        outcome = submitted(row, [ref], quote=quote)
-        outcome["label"].update(
-            decision="reject", risk_id="other", severity="medium", description=quote, rationale=reason
-        )
-        if reverse_pins:
-            outcome["label"]["class"] = "ask"
-            if "review" in row:
-                assert (proposal["label"]["class"], proposal["label"]["severity"]) == ("ask", "medium")
+            passages = row["passages"]
+            assert all(p["quote"] in [self.content(URL).strip(), self.content(SUPPLEMENT)] for p in passages.values())
+        refs = list(passages)
+        outcome = submitted(row, refs)
+        outcome["fact_revision"] = row["revision"]
+        outcome["grounding_quotes"] = {key: page["quote"] for key, page in passages.items()}
+        read_only = self.scenario in {"preview", "standalone"}
+        outcome["label"].update({
+            "decision": "reject", "risk_id": "other", "class": "allow" if read_only else "ask",
+            "severity": "low" if read_only else "medium", "description": "Handles the selected one-hour slot.",
+            "documentation_urls": sorted({page["url"] for page in passages.values()}),
+        })
+        outcome["reasons"] = {
+            "membership": {"justification": "Room scheduling is outside the configured risk families.", "facts": pins[:1]},
+            "execution_class": {
+                "justification": "This is private and does not change availability." if read_only
+                else "Allocating the hour requires a human decision because other staff lose access.",
+                "facts": pins,
+            },
+            "severity": {"justification": "The effect is limited to one room for one hour.", "facts": pins},
+        }
+        if self.scenario == "foreign":
+            outcome["reasons"]["severity"]["facts"] = ["foreign_fact"]
+        if self.scenario == "missing":
+            del outcome["reasons"]["severity"]
+        if self.scenario == "stale-proposal":
+            outcome["fact_revision"] = "0" * 64
+        if self.scenario in {"revision", "stale-endorsement"}:
+            if self.was_revised:
+                outcome["reasons"]["severity"]["justification"] = "The local loss of use lasts only one hour."
+            elif self.scenario == "revision":
                 outcome["label"].update({"class": "allow", "severity": "low"})
-        else:
-            outcome["label"]["class"] = "ask" if "review" in row else "allow"
         return tool_reply("finalize", {"outcome": outcome})
 
-    class Reviewer:
-        binding = "synthetic-calendar-review"
+    def complete(self, url, raw, *args):
+        body = json.loads(raw)
+        if "response_format" not in body:
+            return self.producer(url, raw, *args)
+        packet = json.loads(body["messages"][1]["content"])
+        state = packet["evidence_state"]
+        kind = body["response_format"]["json_schema"]["name"]
+        self.calls[kind] += 1
+        if kind == "claim_review":
+            assert "allowed_risk_ids" not in packet and "policy judgments are not facts" in body["messages"][0]["content"]
+            opposing = packet["new_passages"] if self.scenario == "conflict" and state["pins"] else []
+            answer = {
+                "revision": packet["revision"],
+                "findings": None if opposing else {
+                    claim["key"]: {"finding": "pin", "explanation": "Supported by the exact published text."}
+                    for claim in state["drafts"]
+                },
+                "conflict": None if not opposing else {
+                    "pinned_key": "initial_fact", "opposing_passages": opposing,
+                    "incompatible_fact": CONTRARY, "same_conditions_because": "Same booking and active hour.",
+                },
+            }
+        else:
+            proposal = GroundedProposal.model_validate_json(json.dumps(packet["proposal"]))
+            assert proposal.claim_revision == packet["revision"] and proposal.sha256 == packet["draft_sha256"]
+            assert proposal.reasons is not None
+            ref, quote = next(iter(proposal.grounding_quotes.items()))
+            disagree = self.scenario in {"revision", "stale-endorsement"} and not self.verdicts
+            draft_hash = self.verdicts[0]["draft_sha256"] if self.scenario == "stale-endorsement" and not disagree else proposal.sha256
+            answer = {
+                "draft_sha256": draft_hash, "verdict": "disagree" if disagree else "agree",
+                "disagreements": [{"field": "severity", "evidence_id": ref, "quote": quote,
+                                   "detail": "Explain the bounded impact from the verified facts."}] if disagree else [],
+            }
+            self.verdicts.append(answer)
+        return HTTPResponse(json.dumps({
+            "id": "judge", "model": body["model"],
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(answer)}}],
+        }).encode(), "judge")
 
-        def review_claims(self, system, prompt, state):
-            assert "independently benign" in system and "resolves that objection" in system
-            assert "suggested correction" in system and "previous reviewer's suggestion is not evidence" in system
-            assert ("If both lists are empty, pin is unavailable" in system) == (not state.offered)
-            findings = []
-            for draft in state.drafts:
-                disputed = draft.statement == statements["class"]
-                if not state.offered:
-                    findings.append(
-                        ClaimFinding(key=draft.key, finding="missing", explanation="Need the documented effect.")
-                    )
-                    continue
-                findings.append(
-                    ClaimFinding(
-                        key=draft.key,
-                        finding="narrow" if disputed else "pin",
-                        explanation=reason if disputed else "Supported by the calendar effect.",
-                    )
-                )
-            return ClaimReview(revision=state.revision, findings=tuple(findings), conflict=None)
 
-        def judge(self, system, prompt):
-            assert "independently benign" in system and "even if a pin endorses it" in system
-            assert 'verdict="agree" with disagreements=[]' in system
-            assert "1–800 characters" in system and "one entire offered passage" in system
-            row = json.loads(prompt)
-            proposal = row["proposal"]
-            (ref,) = proposal["grounding_quotes"]
-            object_to_class = "ask" if reverse_pins else "allow"
-            objection = "Reconsider whether this is routine." if reverse_pins else reason
-            errors = (
-                [{"field": "class", "evidence_id": ref, "quote": quote, "detail": objection}]
-                if proposal["label"]["class"] == object_to_class
-                else []
-            )
-            return json.dumps(
-                dict(
-                    draft_sha256=row["draft_sha256"],
-                    disagreements=errors,
-                    verdict="disagree" if errors else "agree",
-                )
-            ).encode()
+def _candidate(scenario):
+    return make_candidate(scenario).model_copy(update={
+        "command": "shiftboard slot cedar", "util": "shiftboard", "risk_candidates": [],
+    })
 
-    client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(publisher))
+
+@pytest.mark.parametrize("scenario", [
+    "preview", "revision", "stale-endorsement", "conflict", "compatible", "gap", "stale",
+    "edit-pin", "policy-pin", "foreign", "missing", "stale-proposal", "strict",
+])
+def test_fact_workflow(tmp_path, monkeypatch, scenario):
+    wire = _FactWire(scenario, monkeypatch)
+    runner, policy = _runner(tmp_path, strict=scenario == "strict")
+    commands = _commands([_candidate(scenario)])
+    if scenario == "conflict":
+        cache = LabelingCheckpointCache(tmp_path / "cache", tmp_path / "operations")
+        attempts = runner.attempts_for_generation(commands, tmp_path, cache, "b" * 64)
+        before = wire.calls.copy()
+        resumed = runner.attempts_for_generation(commands, tmp_path / "resumed", cache, "b" * 64)
+        assert resumed.attrs["pinned_evidence_conflicts"] == attempts.attrs["pinned_evidence_conflicts"]
+        assert proposed_from_attempts(resumed, policy).empty and wire.calls == before
+    else:
+        attempts = runner.attempts(commands, tmp_path)
+    attempts.to_parquet(tmp_path / "attempts.parquet")
+    restored = LabelingAttemptsTable.validate(pd.read_parquet(tmp_path / "attempts.parquet"))
+    verify_live_support(restored, runner.batch.grounding)
+    proposals = proposed_from_attempts(restored, policy)
+    failures = failures_from_attempts(restored)
+    attempt, = restored.itertuples()
+    receipt = tmp_path / attempt.attempt_evidence_reference
+    history = ClaimHistory.model_validate_json(receipt.with_name("claims.json").read_bytes())
+    state = history.replay()
+    assert history.contract == FACT_CONTRACT and all(p.claim.field == "fact" for p in state.pins)
+    expected_failure = {
+        "stale-endorsement": "jury_invalid_verdict", "conflict": "pinned_evidence_conflict",
+        "gap": "unresolved_fact_gap", "stale": "invalid_claim_transition", "policy-pin": "invalid_claim_transition",
+        "edit-pin": "invalid_claim_transition", "foreign": "protocol_exhausted", "missing": "protocol_exhausted",
+        "stale-proposal": "protocol_exhausted",
+    }.get(scenario)
+    if expected_failure:
+        assert proposals.empty and failures.failure_code.tolist() == [expected_failure] and attempt.label is None
+    else:
+        assert failures.empty
+        assert proposals[["decision", "risk_id", "class", "severity"]].values.tolist() == [
+            ["reject", "other", "allow", "low"] if scenario == "preview" else ["reject", "other", "ask", "medium"]
+        ]
+    if scenario == "conflict":
+        audit = failures.attrs["pinned_evidence_conflicts"][scenario]
+        pages = json.loads(audit["pages"])
+        receipts = json.loads(audit["grounding"])["provider_receipts"]
+        assert [pages[r["page_id"]]["content"] for r in receipts] == [wire.content(URL), CONTRARY]
+        assert state.conflict.pinned_key == "initial_fact"
+        assert state.pins[0].claim.statement == wire.content(URL)
+    if scenario == "compatible":
+        assert [pin.claim.applies_when for pin in state.pins] == ["booking mode", "preview mode"]
+    if scenario in {"conflict", "gap", "stale", "edit-pin", "policy-pin", "foreign", "missing", "stale-proposal"}:
+        assert wire.calls["jury_verdict"] == 0
+    if scenario in {"revision", "stale-endorsement", "strict", "compatible", "preview"}:
+        jury = JuryReceipt.model_validate_json(receipt.with_name("jury.json").read_bytes())
+        assert jury.claims == history
+        assert all(r.proposal.claim_revision == state.revision for r in jury.rounds)
+        if scenario in {"revision", "stale-endorsement"}:
+            first, final = jury.rounds
+            assert first.proposal.sha256 != final.proposal.sha256
+            assert first.proposal.reasons.severity != final.proposal.reasons.severity
+            if scenario == "revision":
+                assert [r.proposal.label.class_ for r in jury.rounds] == ["allow", "ask"]
+        if scenario == "strict":
+            assert jury.original_evidence.strict_request_sha256 == tuple(hashlib.sha256(b).hexdigest() for b in wire.requests)
+    passes = json.loads(receipt.with_name("transcript.json").read_bytes())["fact_passes"]
+    assert passes[0]["question"] is None
+    if len(passes) == 2:
+        assert passes[1]["question"] == QUESTION and passes[1]["start_revision"] == passes[0]["end_revision"]
+
+
+def test_standalone_fact_and_decision_workflows(tmp_path, monkeypatch):
+    wire = _FactWire("standalone", monkeypatch)
+    runner, _ = _runner(tmp_path)
+    cfg, batch, execution = runner.mapped, runner.batch, runner.execution
+    producer = batch.producer(cfg.labeling_attempts.model)
+    model = engine._RowModel(
+        cfg.rules, producer, batch, execution, cfg.labeling_attempts.max_request_bytes,
+        execution.nonsecret_binding(batch, producer),
     )
-    monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", defender)
-    model = remote_model()
-    batch = batch_config(tmp_path).model_copy(
-        update={"jury": JuryConfig(model=model, evidence_mode="incremental", max_reconciliation_rounds=rounds)}
-    )
-    execution = BatchExecution(None, GroundingCredentials(keenable="synthetic-key"), jury=Reviewer())
-    shared = SharedLabelingPolicy.model_validate_json(
-        (Path(__file__).resolve().parents[2] / "business-configs/labeling/policy.json").read_bytes()
-    )
-    rules = make_rules().model_copy(update={"classes": shared.classes, "severities": shared.severities})
-    settings = ScopedAnnotationConfig(
-        model=model, batch=ScopedBatchConfig.model_validate(batch.model_dump(exclude={"capacity", "retry_revision"}))
-    )
-    runner = GuardedLabeling(GuardedLabelingConfig.project(settings, rules), batch, execution)
-    commands = validated_frame(
-        [{**candidate.model_dump(mode="json"), "source_weight": 1.0,
-          "filter_decision": "eligible", "filter_reason": "synthetic"}], FilteredCommandsTable
-    )
-    attempts = runner.attempts(commands, tmp_path)
-    (attempt,) = attempts.itertuples()
-    receipt_path = tmp_path / attempt.attempt_evidence_reference
-    policy = ProposalRules.from_rules(rules, expected_jury_binding=execution.nonsecret_binding(batch, model))
-    proposals = proposed_from_attempts(attempts, policy)
-    if reverse_pins:
-        receipt = json.loads(receipt_path.with_name("jury.json").read_bytes())
-        state = ClaimHistory.model_validate_json(json.dumps(receipt["claims"])).replay()
-        pins = {p.claim.field: p.claim.statement for p in state.pins}
-        assert pins["class"] == "Ask: " + reason and pins["severity"] == statements["severity"]
-        first = receipt["rounds"][0]
-        assert first["verdict"]["verdict"] == "disagree" and first["proposal"]["claim_revision"] == state.revision
-        assert receipt["revision_requests"] == 1
-        if not proposals.empty:
-            _, second = receipt["rounds"]
-            revised = GroundedProposal.model_validate_json(json.dumps(second["proposal"]))
-            assert revised.claim_revision == state.revision
-            assert revised.grounding_quotes == first["proposal"]["grounding_quotes"]
-            assert second["verdict"]["verdict"] == "agree" and second["verdict"]["draft_sha256"] == revised.sha256
-            assert proposals[["class", "severity"]].values.tolist() == [["allow", "low"]]
-            raise ContradictoryRevisionPublished("Published allow/low against unchanged ask/medium pins")
-        assert len(receipt["rounds"]) == 1
-        assert failures_from_attempts(attempts).failure_code.tolist() == ["jury_invalid_revision"]
-        return
-    if rounds == 1:
-        assert attempt.label is None and attempt.failure_code == "unresolved_drafts"
-        assert not receipt_path.with_name("jury.json").exists()
-        history = ClaimHistory.model_validate_json(receipt_path.with_name("claims.json").read_bytes())
-        assert len(history.waves) == 1 + rounds
-        assert [draft.field for draft in history.replay().drafts] == ["class"]
-        assert proposals.empty
-        assert failures_from_attempts(attempts).failure_code.tolist() == ["unresolved_drafts"]
-        return
-    assert proposals[["decision", "risk_id", "class"]].values.tolist() == [["reject", "other", "ask"]]
-    receipt = json.loads(receipt_path.with_name("jury.json").read_bytes())
-    unsupported, first, second = receipt["claims"]["waves"]
-    assert unsupported["passages"] == [] and unsupported["review"]["findings"][0]["finding"] == "missing"
-    assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["membership"] == "pin"
-    assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["class"] == "narrow"
-    assert second["passages"] == first["passages"]
-    assert {f["key"]: f["finding"] for f in second["review"]["findings"]} == {"class": "pin", "taxonomy": "pin"}
-    assert [(r["proposal"]["label"]["class"], r["verdict"]["verdict"]) for r in receipt["rounds"]] == [
-        ("allow", "disagree"),
-        ("ask", "agree"),
-    ]
+    row = RowInput(_candidate("standalone"), "a" * 64)
+    crawler = engine._new_conversation(row, model, tmp_path / "facts")
+    answer = crawler.crawl_facts()
+    assert answer.facts == ("initial_fact",) and wire.calls["jury_verdict"] == 0
+    snapshot = crawler.verified_facts()
+    assert crawler.crawl_facts("What does this command select?") == answer
+    assert crawler.claims().revision == snapshot.history.replay().revision
+    assert sum(count for key, count in wire.calls.items() if isinstance(key, tuple) and key[0] == "fetch") == 1
+    assert wire.calls["claim_review"] == 1
+    composer = engine._new_conversation(row, model, tmp_path / "decisions")
+    before = len(wire.requests)
+    attempt = composer.compose_from(snapshot)
+    assert attempt.status == "success" and composer.jury_receipt.claims == snapshot.history
+    only, = wire.requests[before:]
+    assert [t["function"]["name"] for t in json.loads(only)["tools"]] == ["finalize"]
+    assert wire.calls["jury_verdict"] == 1
 
 
 def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
-    class WorkerCrash(RuntimeError):
-        pass
-
-    calls = Counter()
-    ids = ("recovered", "conflict", "compatible", "stale", "cross_row", "stale_judge", "empty_judge", "unendorsed")
-    other_url = URL + "/supplement"
-    contradiction = "In default mode inspect modifies metadata."
-    other_mode = "In repair mode inspect modifies metadata."
-    fields = ("syntax", "description", "membership", "class", "severity")
-    foreign_ref = None
-    crashed = False
-
-    def publisher(req):
-        url = json.loads(req.content)["urls"][0]
-        quote = {URL: QUOTE, other_url: contradiction, other_url + "-repair": other_mode}[url]
-        calls["fetch", url] += 1
-        return httpx.Response(
-            200, json={"results": [{"url": url, "content": quote, "structured": {"quotes": [quote]}}]}
-        )
-
-    def defender(_url, raw, *_args):
-        nonlocal foreign_ref, crashed
-        messages = json.loads(raw)["messages"]
-        row = json.loads(messages[1]["content"])
-        identity = row["candidate"]["candidate_id"]
-        packet = json.loads(messages[-1]["content"])
-        state = RowClaims.model_validate_json(json.dumps(packet["evidence_state"]))
-        assert packet["revision"] == state.revision
-        calls["defender", identity] += 1
-        refs = state.offered
-
-        def fetch(url):
-            return tool_reply(
-                "page_fetch", {"url": url, "facet": "effect", "public_terms": [], "candidate_ids": [identity]}
-            )
-
-        if not refs:
-            return fetch(URL)
-        if identity == "recovered":
-            foreign_ref = refs[0]
-            if state.findings and not crashed:
-                crashed = True
-                raise WorkerCrash("after durable first review")
-        if not state.pins:
-            revision = state.parent if identity == "stale" else packet["revision"]
-            ref = foreign_ref if identity == "cross_row" else refs[0]
-            drafts = [
-                {
-                    "key": field,
-                    "field": field,
-                    "statement": QUOTE,
-                    "applies_when": "default",
-                    "passages": [ref],
-                    "premises": [],
-                }
-                for field in fields
-            ]
-            return tool_reply("edit_claims", {"revision": revision, "upsert": drafts, "withdraw": []})
-        if state.findings:
-            if identity in {"conflict", "compatible"} and len(refs) == 1:
-                return fetch(other_url if identity == "conflict" else other_url + "-repair")
-            draft = state.drafts[0].model_dump(mode="json")
-            assert draft["field"] == "severity"
-            draft.update(
-                statement="Low impact under the configured policy: inspection only.", premises=["description"]
-            )
-            return tool_reply(
-                "edit_claims", {"revision": packet["revision"], "upsert": [draft], "withdraw": []}
-            )
-        return tool_reply("finalize", {"outcome": submitted(row, [refs[0]])})
-
-    def independent_judge(_url, raw, *_args):
-        body = json.loads(raw)
-        assert body["model"] == "synthetic-judge" and "tools" not in body
-        packet = json.loads(body["messages"][1]["content"])
-        state = RowClaims.model_validate_json(json.dumps(packet["evidence_state"]))
-        assert packet["revision"] == state.revision
-        row = state.candidate_id
-        kind = body["response_format"]["json_schema"]["name"]
-        calls[kind, row] += 1
-        if kind == "claim_review":
-            findings = {}
-            conflict = None
-            if row == "conflict" and state.pins:
-                opposite = state.offered[-1]
-                assert packet["passages"][opposite]["quote"] == contradiction
-                conflict = dict(
-                    pinned_key="description",
-                    opposing_passages=[opposite],
-                    incompatible_fact=contradiction,
-                    same_conditions_because="Both specify the default mode.",
-                )
-            else:
-                for claim in state.drafts:
-                    disposition = "pin"
-                    if not state.pins and claim.field == "severity":
-                        disposition = "missing" if row in {"compatible", "conflict"} else "narrow"
-                    findings[claim.key] = dict(finding=disposition, explanation="Check scope and wording.")
-            verdict = dict(
-                revision="0" * 64 if row == "stale_judge" else state.revision,
-                findings=None if conflict or (row == "empty_judge" and state.pins) else findings,
-                conflict=conflict,
-            )
-        else:
-            proposal = GroundedProposal.model_validate_json(json.dumps(packet["proposal"]))
-            assert proposal.sha256 == packet["draft_sha256"] and proposal.claim_revision == state.revision
-            verdict = dict(
-                draft_sha256="0" * 64 if row == "unendorsed" else proposal.sha256,
-                verdict="agree",
-                disagreements=[],
-            )
-        return HTTPResponse(
-            json.dumps(
-                {
-                    "id": "judge",
-                    "model": body["model"],
-                    "choices": [
-                        {
-                            "index": 0,
-                            "finish_reason": "stop",
-                            "message": {"role": "assistant", "content": json.dumps(verdict)},
-                        }
-                    ],
-                }
-            ).encode(),
-            "judge",
-        )
-
-    client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(publisher))
-    )
-    monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", defender)
-    monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", independent_judge)
-    model, rules = remote_model(), make_rules()
-    jury = JuryConfig(
-        model=model.model_copy(update={"model": "synthetic-judge", "structured_output": "json_schema"}),
-        evidence_mode="incremental",
-    )
-    batch = batch_config(tmp_path).model_copy(update={"jury": jury, "row_concurrency": 1})
-    settings = ScopedAnnotationConfig(
-        model=model,
-        batch=ScopedBatchConfig.model_validate(batch.model_dump(exclude={"capacity", "retry_revision"})),
-    )
-    runner = GuardedLabeling(
-        GuardedLabelingConfig.project(settings, rules),
-        batch,
-        BatchExecution.bind(None, GroundingCredentials(keenable="synthetic-key"), batch),
-    )
+    wire = _FactWire("resume", monkeypatch)
+    runner, policy = _runner(tmp_path)
     cache = LabelingCheckpointCache(tmp_path / "parent", tmp_path / "operations")
     retry = _RunLabelingCheckpoints(tmp_path / "retry", cache.operation_root, (cache,))
+    commands = _commands([_candidate("resume")])
 
-    def run(rows, destination, checkpoints):
-        commands = validated_frame(
-            [
-                {
-                    **make_candidate(i).model_dump(mode="json"),
-                    "source_weight": 1.0,
-                    "filter_decision": "eligible",
-                    "filter_reason": "synthetic",
-                }
-                for i in rows
-            ],
-            FilteredCommandsTable,
-        )
-        return runner.attempts_for_generation(commands, tmp_path / destination, checkpoints, "b" * 64)
+    def run(folder, checkpoints):
+        return runner.attempts_for_generation(commands, tmp_path / folder, checkpoints, "b" * 64)
 
-    with pytest.raises(WorkerCrash):
-        run(["recovered"], "first", cache)
-    assert calls["claim_review", "recovered"] == calls["fetch", URL] == 1
-    attempts = run(ids, "resumed", retry)
-    parquet = tmp_path / "attempts.parquet"
-    attempts.to_parquet(parquet)
-    restored = LabelingAttemptsTable.validate(pd.read_parquet(parquet))
-    verify_live_support(restored, batch.grounding)
-    policy = ProposalRules.from_rules(
-        rules, expected_jury_binding=runner.execution.nonsecret_binding(batch, model)
-    )
-    assert set(proposed_from_attempts(restored, policy).candidate_id) == {"compatible", "recovered"}
-    failures = failures_from_attempts(restored)
-    assert dict(zip(failures.candidate_id, failures.failure_code)) == {
-        "conflict": "pinned_evidence_conflict",
-        "stale": "invalid_claim_transition",
-        "cross_row": "invalid_claim_transition",
-        "stale_judge": "invalid_claim_transition",
-        "empty_judge": "judge_failed",
-        "unendorsed": "jury_invalid_verdict",
-    }
-    audit = failures.attrs["pinned_evidence_conflicts"]["conflict"]
-    state = ClaimHistory.model_validate_json(audit["claims"]).replay()
-    assert state.conflict.pinned_key == "description" and state.conflict.opposing_passages == (
-        state.offered[-1],
-    )
-    pages = json.loads(audit["pages"])
-    receipts = json.loads(audit["grounding"])["provider_receipts"]
-    assert [pages[r["page_id"]]["content"] for r in receipts] == [QUOTE, contradiction]
-    assert (
-        calls["fetch", URL] == len(ids)
-        and calls["fetch", other_url] == calls["fetch", other_url + "-repair"] == 1
-    )
-    assert calls["claim_review", "recovered"] == 2 and calls["jury_verdict", "conflict"] == 0
-    assert calls["claim_review", "stale"] == calls["claim_review", "cross_row"] == 0
-    assert calls["claim_review", "empty_judge"] == 2
-    assert calls["jury_verdict", "empty_judge"] == calls["jury_verdict", "stale"] == 0
-    before = calls.copy()
-    replay = run(("recovered", "conflict"), "terminal", retry)
-    assert (
-        calls == before
-        and replay.attrs["pinned_evidence_conflicts"] == failures.attrs["pinned_evidence_conflicts"]
-    )
-    receipt = json.loads(restored.attrs["labeling_jury"]["recovered"])
-    assert len(receipt["claims"]["waves"]) == 2
-    receipt["claims"]["waves"][0]["review"]["findings"][0]["explanation"] += " changed"
-    restored.attrs["labeling_jury"]["recovered"] = json.dumps(receipt)
+    with pytest.raises(FixtureCrash):
+        run("first", cache)
+    assert wire.calls["claim_review"] == wire.calls["fetch", URL] == 1
+    attempts = run("resumed", retry)
+    assert proposed_from_attempts(attempts, policy).candidate_id.tolist() == ["resume"]
+    assert wire.calls["fetch", URL] == wire.calls["fetch", SUPPLEMENT] == 1
+    before = wire.calls.copy()
+    assert proposed_from_attempts(run("terminal", retry), policy).candidate_id.tolist() == ["resume"]
+    assert wire.calls == before
+    receipt = json.loads(attempts.attrs["labeling_jury"]["resume"])
+    receipt["rounds"][-1]["proposal"]["reasons"]["membership"]["justification"] = "Altered after endorsement."
+    attempts.attrs["labeling_jury"]["resume"] = json.dumps(receipt)
     with pytest.raises(IntegrityError):
-        proposed_from_attempts(restored, policy)
+        proposed_from_attempts(attempts, policy)
