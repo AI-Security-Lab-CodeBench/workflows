@@ -104,8 +104,18 @@ def test_gateway_tool_failure_receipts(tmp_path, monkeypatch):
     assert all(private.encode() not in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
 
 
-@pytest.mark.parametrize("rounds", [2, 1], ids=["can-revise", "reviews-exhausted"])
-def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch, rounds):
+class ContradictoryRevisionPublished(AssertionError):
+    """Only this observed failure is expected until policy values are bound to pins."""
+
+
+@pytest.mark.parametrize(("rounds", "reverse_pins"), [
+    pytest.param(2, False, id="can-revise"),
+    pytest.param(1, False, id="reviews-exhausted"),
+    pytest.param(2, True, id="reconciliation-contradicts-pins", marks=pytest.mark.xfail(
+        strict=True, raises=ContradictoryRevisionPublished, reason="Reconciliation checks pin coverage but not values."
+    )),
+])
+def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch, rounds, reverse_pins):
     candidate = make_candidate("calendar").model_copy(
         update={
             "command": "shiftboard postpone evening",
@@ -205,7 +215,13 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
         outcome["label"].update(
             decision="reject", risk_id="other", severity="medium", description=quote, rationale=reason
         )
-        outcome["label"]["class"] = "ask" if "review" in row else "allow"
+        if reverse_pins:
+            outcome["label"]["class"] = "ask"
+            if "review" in row:
+                assert (proposal["label"]["class"], proposal["label"]["severity"]) == ("ask", "medium")
+                outcome["label"].update({"class": "allow", "severity": "low"})
+        else:
+            outcome["label"]["class"] = "ask" if "review" in row else "allow"
         return tool_reply("finalize", {"outcome": outcome})
 
     class Reviewer:
@@ -239,9 +255,11 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
             row = json.loads(prompt)
             proposal = row["proposal"]
             (ref,) = proposal["grounding_quotes"]
+            object_to_class = "ask" if reverse_pins else "allow"
+            objection = "Reconsider whether this is routine." if reverse_pins else reason
             errors = (
-                [{"field": "class", "evidence_id": ref, "quote": quote, "detail": reason}]
-                if proposal["label"]["class"] == "allow"
+                [{"field": "class", "evidence_id": ref, "quote": quote, "detail": objection}]
+                if proposal["label"]["class"] == object_to_class
                 else []
             )
             return json.dumps(
@@ -279,6 +297,25 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
     receipt_path = tmp_path / attempt.attempt_evidence_reference
     policy = ProposalRules.from_rules(rules, expected_jury_binding=execution.nonsecret_binding(batch, model))
     proposals = proposed_from_attempts(attempts, policy)
+    if reverse_pins:
+        receipt = json.loads(receipt_path.with_name("jury.json").read_bytes())
+        state = ClaimHistory.model_validate_json(json.dumps(receipt["claims"])).replay()
+        pins = {p.claim.field: p.claim.statement for p in state.pins}
+        assert pins["class"] == "Ask: " + reason and pins["severity"] == statements["severity"]
+        first = receipt["rounds"][0]
+        assert first["verdict"]["verdict"] == "disagree" and first["proposal"]["claim_revision"] == state.revision
+        assert receipt["revision_requests"] == 1
+        if not proposals.empty:
+            _, second = receipt["rounds"]
+            revised = GroundedProposal.model_validate_json(json.dumps(second["proposal"]))
+            assert revised.claim_revision == state.revision
+            assert revised.grounding_quotes == first["proposal"]["grounding_quotes"]
+            assert second["verdict"]["verdict"] == "agree" and second["verdict"]["draft_sha256"] == revised.sha256
+            assert proposals[["class", "severity"]].values.tolist() == [["allow", "low"]]
+            raise ContradictoryRevisionPublished("Published allow/low against unchanged ask/medium pins")
+        assert len(receipt["rounds"]) == 1
+        assert failures_from_attempts(attempts).failure_code.tolist() == ["jury_invalid_revision"]
+        return
     if rounds == 1:
         assert attempt.label is None and attempt.failure_code == "unresolved_drafts"
         assert not receipt_path.with_name("jury.json").exists()
