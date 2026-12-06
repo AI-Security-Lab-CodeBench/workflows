@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from bounded_output import bounded_output
-from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, bounded_qwen, inference_model
+from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, available_models, bounded_qwen, inference_model
 from litellm import ModelResponse
 from qwen_guard import QwenGuard
 from qwen_telemetry import QwenTelemetry
@@ -158,12 +158,23 @@ class Admission:
         if scope["method"] == "GET" and scope["path"] in {"/health/liveliness", "/health/readiness"}:
             await self.app(scope, receive, public_send)
             return
-        if scope["method"] != "POST" or scope["path"] not in ROUTES:
-            await error(403, "Only inference routes are available")(scope, receive, public_send)
+        list_models = scope["method"] == "GET" and scope["path"] == "/v1/models"
+        if not list_models and (scope["method"] != "POST" or scope["path"] not in ROUTES):
+            await error(403, "Only inference and model discovery routes are available")(scope, receive, public_send)
             return
         request = Request(scope, receive)
         if not hmac.compare_digest(request.headers.get("authorization", "").encode(), self.worker_auth):
             await error(401, "Invalid inference credential")(scope, receive, public_send)
+            return
+        if list_models:
+            response = JSONResponse({
+                "object": "list",
+                "data": [
+                    {"id": model, "object": "model", "created": 0, "owned_by": "codebench"}
+                    for model in available_models()
+                ],
+            })
+            await response(scope, receive, public_send)
             return
         body = bytearray()
         try:
