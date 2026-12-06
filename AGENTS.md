@@ -142,18 +142,21 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
 Run these steps in the active session, without delegating to subagents:
 
 1. **Tune.** Use the [tuning skill](.agents/skills/tuning/SKILL.md) to review
-   the whole capture architecture before choosing a prompt edit. If the
-   evidence suggests bottlenecks, present **all of them to the human at once**
-   in one prioritized batch, including suspected causes and open questions.
-   Do this in the current round, before another experiment. If redesign is
-   needed, stop and wait for explicit approval. Prompt-only changes that
-   generalize within the existing design need no approval.
+   the whole capture architecture before choosing a prompt or tool API edit. If the
+   evidence suggests bottlenecks, track **all of them together** and finish
+   evaluating the current architecture. Wait for explicit approval before
+   trialing or implementing a redesign. Generalizable prompt and tool API
+   tuning need no approval when stages, loop and workflow roles stay the same.
+   Changes to the human communication API still require approval.
 2. **Measure.** Collect the candidate's development metrics with the
    [revision checker](docs/architecture/pipeline.md#pattern-capture-tuning).
    Compare the same pinned inputs and rubric as the baseline.
 3. **Judge.** Use the [judging skill](.agents/skills/judging/SKILL.md) to
    interpret those metrics, verify coverage and review the trace. Record the
    verdict, regressions, and evidence-backed feedback for the next tuning step.
+   Deliver one prioritized batch of architectural findings and decisions,
+   separating demonstrated limits from suspected causes. A suspected limit
+   does not justify leaving an executable evaluation unfinished.
 
 ## Pattern discovery belongs to the capturer
 
