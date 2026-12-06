@@ -13,6 +13,7 @@ from codebench_pipeline.labeling_strict_schema import OBJECT
 _ASCII: Final = r"[!#-;=?-\[\]-~]"
 _ASCII_PROSE: Final = r"[ !#-;=?-\[\]-~]"
 _PROSE: Final = r"[ !#-;=?-\[\]-~А-Яа-яЁё]"
+_NONSPACE_PROSE: Final = r"[!#-;=?-\[\]-~А-Яа-яЁё]"
 _COMPLETE_SENTENCE: Final = frozenset({
     "justification", "detail", "description", "rationale", "grounding_rationale", "failure_detail",
 })
@@ -95,6 +96,11 @@ def finite_schema(
                     size = _TEXT_BYTES[field]
                     if field in _COMPLETE_SENTENCE:
                         pattern = f"^(?:{_ASCII_PROSE}{{1,{size - 1}}}|{_PROSE}{{1,{size // 2 - 1}}})[.!?]$"
+                    elif field == "gap" and minimum:
+                        pattern = (
+                            f"^(?:{_ASCII}{_ASCII_PROSE}{{{minimum - 1},{size - 1}}}|"
+                            f"{_NONSPACE_PROSE}{_PROSE}{{{minimum - 1},{size // 2 - 1}}})$"
+                        )
                     else:
                         pattern = f"^(?:{_ASCII_PROSE}{{{minimum},{size}}}|{_PROSE}{{{minimum},{size // 2}}})$"
                     return {"type": "string", "pattern": pattern}, size + 2

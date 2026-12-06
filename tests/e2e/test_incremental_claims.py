@@ -13,6 +13,7 @@ import pytest
 from dagster import AssetKey
 from guarded_labeling_fixture import LabelingFixture
 from httpx import AsyncClient
+from jsonschema import Draft202012Validator
 from native_dataset_cycle import NativeDatasetCycle
 from test_batch_labeling import (
     URL,
@@ -198,6 +199,17 @@ class _FactWire:
                 json.loads(m["content"])["grounding_question"] for m in reversed(messages[:-1])
                 if m["role"] == "user" and isinstance(m["content"], str) and '"grounding_question"' in m["content"]
             )
+            if bounded and "finish_facts" in tools:
+                schema = next(t["function"]["parameters"] for t in request["tools"]
+                              if t["function"]["name"] == "finish_facts")
+                validator = Draft202012Validator(schema)
+                gap = "Booking access is not established."
+                assert validator.is_valid({"facts": [], "gap": gap})
+                assert not validator.is_valid({"facts": [], "gap": " "})
+                if state["pins"]:
+                    facts = [state["pins"][0]["claim"]["key"]]
+                    assert validator.is_valid({"facts": facts, "gap": ""})
+                    assert validator.is_valid({"facts": facts, "gap": gap}) == (question is None)
             target = URL if question is None else SUPPLEMENT
             self.calls["crawl", question] += 1
             if self.scenario == "resume" and state["pins"] and not self.crashed:

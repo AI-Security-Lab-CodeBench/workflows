@@ -60,6 +60,24 @@ class FactAnswer(_Record):
     facts: tuple[ClaimKey, ...] = Field(max_length=16)
     gap: str = Field(max_length=800)
 
+    @classmethod
+    def bounded_schema(cls, keys: list[JsonValue], *, targeted: bool) -> dict[str, JsonValue]:
+        fields = _OBJECT.validate_python(cls.model_json_schema()["properties"])
+        facts = _OBJECT.validate_python(fields["facts"])
+        gap = _OBJECT.validate_python(fields["gap"])
+        missing: dict[str, JsonValue] = {
+            "type": "object", "properties": {"facts": {**facts, "maxItems": 0}, "gap": {**gap, "minLength": 1}},
+        }
+        if not keys:
+            return missing
+        answered: dict[str, JsonValue] = {
+            "type": "object", "properties": {
+                "facts": {**facts, "minItems": 1, "items": {"enum": keys}},
+                "gap": {"const": ""} if targeted else gap,
+            },
+        }
+        return {"anyOf": [answered, missing]}
+
     def verify(self, state: "RowClaims", *, targeted: bool) -> None:
         keys = {p.claim.key for p in state.pins if p.claim.field == "fact"}
         if len(set(self.facts)) != len(self.facts) or not set(self.facts) <= keys:
