@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -61,12 +61,8 @@ class Review(Reply):
     form_requirement_ids: list[list[str]]
 
 
-class Proposal(Reply):
-    batch: int
-    span_id: str
-    hypothesis: str = Field(min_length=1)
-    change: str = Field(min_length=1)
-    prediction: str = Field(min_length=1)
+class AwaitingJudgment(TrialError):
+    """The active session must answer the current phase before scoring."""
 
 
 def command(args: list[str], payload: str = "", *, timeout: int = 300) -> str:
@@ -85,23 +81,30 @@ def write(path: Path, value: Any) -> None:
     os.replace(out.name, path)
 
 
-def agent[T: Reply](
-    name: Literal["judge", "tuner"], phase: str, packet: dict[str, Any], reply: type[T], path: Path,
-) -> T:
-    if path.exists():
-        return reply.model_validate_json(path.read_bytes())
-    prompt = json.dumps({"phase": phase, "input": packet, "response_schema": reply.model_json_schema()})
-    raw = command(["opencode", "run", "--archived", "--agent", name, "--model", "openai/gpt-6.2-astra#high",
-                   "--format", "json",
-                   "Use the supplied JSON packet. Return only the specified JSON object."], prompt)
-    events = [json.loads(line) for line in raw.splitlines() if line.strip()]
-    write(path.with_suffix(".events.json"), events)
-    if not events or events[-1]["type"] != "step_finish" or events[-1]["part"]["reason"] != "stop":
-        raise ValueError(f"{name} did not finish normally")
-    text = "\n".join(e["part"]["text"] for e in events if e["type"] == "text")
-    validated = reply.model_validate_json(text)
-    write(path, validated.model_dump())
-    return validated
+def judging_replies[T: Reply](
+    directory: Path, phase: str, packets: list[dict[str, Any]], reply: type[T],
+) -> list[T]:
+    responses: list[T] = []
+    for packet in packets:
+        stem = f"{phase}-{packet['batch']}"
+        packet_path = directory / f"{stem}.packet.json"
+        request = {
+            "phase": phase, "input": packet, "response_schema": reply.model_json_schema(),
+        }
+        path = directory / f"{stem}.json"
+        if path.exists():
+            if not packet_path.exists() or json.loads(packet_path.read_bytes()) != request:
+                raise TrialError(f"Evidence changed. Move {path} aside and rerun to judge the updated packet.")
+            try:
+                responses.append(reply.model_validate_json(path.read_bytes()))
+            except ValueError:
+                raise TrialError(f"Reply does not match the packet schema: {path}") from None
+        else:
+            write(packet_path, request)
+    if len(responses) != len(packets):
+        raise AwaitingJudgment(f"Use the judging skill on {directory}/{phase}-*.packet.json; "
+                               "save each reply without .packet in its name and rerun.")
+    return responses
 
 
 def join_batches(data: dict[str, Any], trace: dict[str, Any]) -> list[dict[str, Any]]:
@@ -221,7 +224,7 @@ def run_trial(args: argparse.Namespace, directory: Path) -> dict[str, Any]:
     prior = json.loads(manifest_path.read_bytes()) if manifest_path.exists() else None
     run_id = str(UUID(args.run_id)) if args.run_id else prior["run_id"] if prior else str(uuid4())
     sources = [Path(__file__), HERE / "pattern_trial_worker.py", HERE / "pattern_trial_trace.py",
-               *(ROOT / ".opencode" / "agents" / f"{name}.md" for name in ("judge", "tuner"))]
+               ROOT / ".agents" / "skills" / "judging" / "SKILL.md"]
     checker = hashlib.sha256(b"".join(hashlib.sha256(p.read_bytes()).digest() for p in sources)).hexdigest()
     manifest = {"revision": revision, "run_id": run_id, "category": args.category, "launch": launch,
                 "checker_digest": checker}
@@ -275,42 +278,44 @@ with dataset_instance(DEFAULT_HOME) as instance:
     batches = join_batches(data, trace)
     if {r["model"] for r in data["capture"]["runs"]} != {args.model}:
         raise TrialError("Capture requests do not match the fixed model")
-    searches: list[dict[str, Any]] = []
-    for batch in batches:
-        number = batch["batch"]
-        search = agent("judge", "search", {
-            "batch": number, "rows": batch["rows"], "search_schema": data["search_schema"],
-        }, Search, directory / f"search-{number}.json")
-        if search.batch != number:
+    metrics = [{
+        "batch": b["batch"], "patterns": len(b["requirements"]),
+        "model_calls": sum(c["name"].startswith("LLM: ") for c in b["calls"]),
+        "tool_calls": sum(c["name"].startswith("Tool: ") for c in b["calls"]),
+    } for b in batches]
+    write(directory / "metrics.json", {**manifest, "train_digest": data["capture"]["train_digest"], "batches": metrics})
+    searches = judging_replies(directory, "search", [
+        {"batch": b["batch"], "rows": b["rows"], "search_schema": data["search_schema"]} for b in batches
+    ], Search)
+    for batch, search in zip(batches, searches, strict=True):
+        if search.batch != batch["batch"]:
             raise ValueError("Judge searched the wrong batch")
-        searches.append(search.model_dump())
-    pages = json.loads(command(read, json.dumps({"run_id": run_id, "searches": searches})))
+    pages = json.loads(command(read, json.dumps({"run_id": run_id, "searches": [s.model_dump() for s in searches]})))
     candidates: list[dict[str, Any]] = []
     forms_by_batch: dict[int, list[BusinessForm]] = {}
+    packets: list[dict[str, Any]] = []
+    row_refs: dict[int, dict[str, str]] = {}
     for batch in batches:
         number = batch["batch"]
         available = [*batch["rows"], *(r for page in pages[str(number)] for r in page["rows"])]
         unique = {r["id"]: r for r in available}
         refs = {f"r{i}": rid for i, rid in enumerate(unique, 1)}
-        packet: dict[str, Any] = {
+        row_refs[number] = refs
+        packets.append({
             "batch": number, "rows": [{**unique[rid], "id": ref} for ref, rid in refs.items()],
             "spec_schema": data["schema"],
             "constraints": "Use the supplied verifier schema and a bounded whole-command scope for allow. "
                            "A prefix contains a program and literal option selectors, never example operands. "
                            "A program name alone is not a bounded operation. For every witness, variant row "
                            "and contrast, copy only a supplied row ID (e.g. r1), never prose or a command.",
-        }
-        for attempt in range(1, 4):
-            try:
-                raw_path = directory / f"raw-discovery-{number}-{attempt}.json"
-                reply = agent("judge", "discovery", packet, Discovery, raw_path)
-                discovery = resolve_discovery(reply, number, refs)
-                break
-            except ValueError:
-                packet["correction"] = "Return the exact schema. Use each supplied ID once per form, only in its proper group."
-        else:
-            raise TrialError(f"Invalid discovery evidence for batch {number} after three attempts")
-        write(directory / f"discovery-{number}.json", discovery.model_dump())
+        })
+    discoveries = judging_replies(directory, "discovery", packets, Discovery)
+    for batch, reply in zip(batches, discoveries, strict=True):
+        number = batch["batch"]
+        try:
+            discovery = resolve_discovery(reply, number, row_refs[number])
+        except ValueError as exc:
+            raise TrialError(f"Correct discovery-{number}.json: {exc}") from None
         forms_by_batch[number] = discovery.forms
         candidates.extend({"batch": number, **p.model_dump()} for p in discovery.proposals)
     checks = json.loads(command(read, json.dumps({"run_id": run_id, "proposals": candidates})))["checks"]
@@ -319,13 +324,15 @@ with dataset_instance(DEFAULT_HOME) as instance:
     requirements = data["capture"]["requirements"]
     catalog = {r["id"]: r["requirement_text"] for r in requirements}
     receipts = {r["id"]: r["receipt"] for r in requirements}
-    for batch in batches:
+    reviews = judging_replies(directory, "review", [
+        {**b, "independent_checks": [c for c in checks if c["batch"] == b["batch"]],
+         "category_requirements": catalog, "forms": [f.model_dump() for f in forms_by_batch[b["batch"]]],
+         "search_pages": pages[str(b["batch"])]} for b in batches
+    ], Review)
+    for batch, review, measured in zip(batches, reviews, metrics, strict=True):
         number = batch["batch"]
         own = [c for c in checks if c["batch"] == number]
         forms = forms_by_batch[number]
-        review = agent("judge", "review", {**batch, "independent_checks": own, "category_requirements": catalog,
-                       "forms": [f.model_dump() for f in forms], "search_pages": pages[str(number)]},
-                       Review, directory / f"review-{number}.json")
         check_citation(batch, review.batch, review.span_id)
         ids = [r["id"] for r in batch["requirements"]]
         if set(review.unreadable_ids) - set(ids):
@@ -335,18 +342,11 @@ with dataset_instance(DEFAULT_HOME) as instance:
                     for form, linked in zip(forms, review.form_requirement_ids, strict=True)]
         coverage_gap = any(f["status"] == "observed_gap" for f in coverage)
         results.append({
-            **review.model_dump(), "patterns": len(ids), "confirmed_misses": misses,
+            **measured, **review.model_dump(), "confirmed_misses": misses,
             "form_coverage": coverage, "needs_more_patterns": not ids or bool(misses) or coverage_gap,
-            "model_calls": sum(c["name"].startswith("LLM: ") for c in batch["calls"]),
-            "tool_calls": sum(c["name"].startswith("Tool: ") for c in batch["calls"]),
             "independent_proposals": len(own),
             "passes": bool(ids) and not review.unreadable_ids and not misses and not coverage_gap,
         })
-    proposal = agent("tuner", "experiment", {"batches": batches, "results": results}, Proposal,
-                     directory / "proposal.json")
-    if not 1 <= proposal.batch <= len(batches):
-        raise ValueError("Tuner cited an unknown batch")
-    check_citation(batches[proposal.batch - 1], proposal.batch, proposal.span_id)
     capture = data["capture"]
     batch_digest = hashlib.sha256(json.dumps([[r["id"] for r in b["rows"]] for b in batches]).encode()).hexdigest()
     report = {
@@ -356,7 +356,7 @@ with dataset_instance(DEFAULT_HOME) as instance:
         "backend_revision": sorted({r["backend_revision"] for r in capture["runs"]}),
         "temperature": data["temperature"], "inference_digest": capture["inference_digest"],
         "batch_digest": batch_digest, "batches": results, "score": sum(r["passes"] for r in results) / len(results),
-        "pass": all(r["passes"] for r in results), "proposal": proposal.model_dump(),
+        "pass": all(r["passes"] for r in results),
     }
     if args.incumbent:
         incumbent = json.loads(Path(args.incumbent).read_bytes())
@@ -383,6 +383,9 @@ if __name__ == "__main__":
         parser.error("Expected CAT-N")
     try:
         result = inspect(arguments)
+    except AwaitingJudgment as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(3)
     except TrialError as exc:
         print(f"Incomplete trial: {exc}", file=sys.stderr)
         sys.exit(2)
