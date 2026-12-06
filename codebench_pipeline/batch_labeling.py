@@ -128,6 +128,7 @@ _OBJECT = TypeAdapter(dict[str, JsonValue])
 _ARRAY = TypeAdapter(list[JsonValue])
 _TOOLS_PER_TURN: Final = 5
 _MAX_SCORE_CHECKPOINT_BYTES: Final = 16 * 1024 * 1024
+_DISCOVERED_FETCH: Final = "fetch_discovered"
 type BatchRules = CategoryRules | LabelingRules
 type RetrievalTool = Literal["query", "page_fetch"]
 
@@ -617,6 +618,14 @@ class _Conversation:
     def grounding_open(self) -> bool:
         return self.phase != "compose" and self.retrieval_turns_left
 
+    def discovered_fetch_urls(self) -> tuple[str, ...]:
+        if self.budget is None:
+            return ()
+        return tuple(dict.fromkeys(
+            hit.url for receipt in self.broker.history for hit in receipt.discovery
+            if hit.url.isascii() and len(hit.url) <= 256
+        ))
+
     @property
     def retrieval_turns_left(self) -> bool:
         return len(self.tool_wave_sizes) < self.model.config.maximum_grounding_turns
@@ -774,6 +783,14 @@ class _Conversation:
                     ),
                 ]
             )
+            if urls := self.discovered_fetch_urls():
+                fields = _OBJECT.validate_python(fetch_schema["properties"]).copy()
+                fields["url"] = {"type": "string", "enum": list[JsonValue](urls)}
+                tools.append(tool_schema(
+                    _DISCOVERED_FETCH,
+                    "Fetch a relevant page from the query results. Choose its exact offered URL.",
+                    {**fetch_schema, "properties": fields},
+                ))
         if tree is not None:
             tools.append(self.row.score_tree_tool(
                 tree, self.composition_passages() if self.phase == "compose" else self.offered_passages
@@ -920,8 +937,13 @@ class _Conversation:
         )
         retrievals: dict[str, tuple[RetrievalTool, str]] = {}
         if grounding_open:
+            discovered_urls = self.discovered_fetch_urls()
             for call in calls:
                 name = call.function.name
+                if name == _DISCOVERED_FETCH:
+                    if _OBJECT.validate_json(call.function.arguments).get("url") not in discovered_urls:
+                        return self.stop("invalid_bounded_output", "Choose a discovered URL offered for this turn.")
+                    name = "page_fetch"
                 if name == "query" or name == "page_fetch":
                     arguments = call.function.arguments
                     if self.budget is not None:

@@ -56,6 +56,11 @@ exact offsets in the same returned Markdown. The first verification and up to
 The grounding turn and provider call budgets also apply across all crawls
 for the row.
 
+In bounded mode, `fetch_discovered` offers exact URLs from that row's
+discovery results. It uses the same broker, public-term checks, and
+same-fetch passage verification as `page_fetch`, which remains available
+for direct trusted URLs. Discovery results themselves are not evidence.
+
 Composition takes a frozen fact revision and policy. Membership/risk,
 execution class, and severity each need a written justification and keys of
 supporting pins. Final citations are the exact union of passages behind those
