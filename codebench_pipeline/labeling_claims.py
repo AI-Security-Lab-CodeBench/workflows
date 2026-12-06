@@ -9,7 +9,8 @@ from codebench_pipeline.storage import IntegrityError, fingerprint
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 ClaimKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
 ClaimText = Annotated[str, Field(min_length=1, max_length=800)]
-type ClaimField = Literal["syntax", "description", "membership", "class", "severity"]
+FACT_CONTRACT = "incremental-facts-v2"
+type ClaimField = Literal["syntax", "description", "membership", "class", "severity", "fact"]
 type Finding = Literal["pin", "narrow", "missing"]
 
 
@@ -24,6 +25,48 @@ class ClaimDraft(_Record):
     applies_when: ClaimText
     passages: tuple[Digest, ...] = Field(max_length=16)
     premises: tuple[ClaimKey, ...] = Field(max_length=16)
+
+
+class FactBasis(_Record):
+    justification: ClaimText
+    facts: tuple[ClaimKey, ...] = Field(min_length=1, max_length=16)
+
+    @model_validator(mode="after")
+    def verify_basis(self) -> Self:
+        if not self.justification.strip() or len(set(self.facts)) != len(self.facts):
+            raise ValueError("Provide a written justification and distinct fact keys")
+        return self
+
+
+class DecisionReasons(_Record):
+    membership: FactBasis
+    execution_class: FactBasis
+    severity: FactBasis
+
+    def references(self, state: "RowClaims") -> set[str]:
+        pins = {pin.claim.key: pin.claim.passages for pin in state.pins if pin.claim.field == "fact"}
+        cited = set((*self.membership.facts, *self.execution_class.facts, *self.severity.facts))
+        if not cited <= pins.keys():
+            raise IntegrityError("Every decision must reference verified facts from this command pass")
+        return {ref for key in cited for ref in pins[key]}
+
+
+class FactQuestion(_Record):
+    question: ClaimText
+
+
+class FactAnswer(_Record):
+    facts: tuple[ClaimKey, ...] = Field(max_length=16)
+    gap: str = Field(max_length=800)
+
+    def verify(self, state: "RowClaims", *, targeted: bool) -> None:
+        keys = {p.claim.key for p in state.pins if p.claim.field == "fact"}
+        if len(set(self.facts)) != len(self.facts) or not set(self.facts) <= keys:
+            raise IntegrityError("Report only distinct keys of verified facts from this pass")
+        if not self.facts and not self.gap.strip():
+            raise IntegrityError("Report the missing fact when no pins answer the crawl")
+        if targeted and self.facts and self.gap.strip():
+            raise IntegrityError("Answer the question with verified facts or report a gap")
 
 
 class DraftChange(_Record):
@@ -103,7 +146,7 @@ class RowClaims(_Record):
         properties: dict[str, JsonValue] = {}
         for draft in self.drafts:
             assessment = _Assessment.model_json_schema()
-            if not (draft.passages or draft.premises):
+            if not draft.passages and (draft.field == "fact" or not draft.premises):
                 assessment["properties"]["finding"]["enum"] = ["missing", "narrow"]
             properties[draft.key] = assessment
         # Null is allowed only alongside a concrete conflict, which ends all further review.
@@ -118,10 +161,12 @@ class RowClaims(_Record):
             schema["properties"]["conflict"] = {"type": "null"}
         return TypeAdapter(dict[str, JsonValue]).validate_python(schema)
 
-    def edit_schema(self) -> dict[str, JsonValue]:
+    def edit_schema(self, *, facts_only: bool = False) -> dict[str, JsonValue]:
         schema = DraftChange.model_json_schema()
         schema["properties"]["revision"] = {"type": "string", "enum": [self.revision]}
         draft = schema["$defs"]["ClaimDraft"]["properties"]
+        if facts_only:
+            draft["field"] = {"type": "string", "enum": ["fact"]}
         pins = [pin.claim.key for pin in self.pins]
         for field, offered in (("premises", pins), ("passages", list(self.offered))):
             if offered:
@@ -244,18 +289,20 @@ class RowClaims(_Record):
         if references != {ref for pin in self.pins for ref in pin.claim.passages}:
             raise IntegrityError("Final citations differ from the pinned passages")
 
+    def require_fact_basis(self, reasons: DecisionReasons, references: set[str]) -> None:
+        if self.conflict:
+            raise IntegrityError("Cannot compose decisions after a pinned evidence conflict")
+        if references != reasons.references(self):
+            raise IntegrityError("Final citations must match the passages behind the cited facts")
+
 
 class ClaimWave(_Record):
     passages: tuple[Digest, ...]
     edit: DraftChange
     review: ClaimReview
 
-    def apply(self, state: RowClaims) -> RowClaims:
-        return state.offer(self.passages).edit(self.edit).review(self.review)
-
-
 class ClaimHistory(_Record):
-    contract: Literal["incremental-claims-v1"] = "incremental-claims-v1"
+    contract: Literal["incremental-claims-v1", "incremental-facts-v2"] = "incremental-claims-v1"
     candidate_id: str
     row_input_fingerprint: Digest
     waves: tuple[ClaimWave, ...] = ()
@@ -263,5 +310,22 @@ class ClaimHistory(_Record):
     def replay(self) -> RowClaims:
         state = RowClaims(candidate_id=self.candidate_id, row_input_fingerprint=self.row_input_fingerprint)
         for wave in self.waves:
-            state = wave.apply(state)
+            edited = self.edit(state.offer(wave.passages), wave.edit)
+            state = self.review(edited, wave.review, set(state.offered))
         return state
+
+    def edit(self, state: RowClaims, change: DraftChange) -> RowClaims:
+        if self.contract == FACT_CONTRACT and any(
+            claim.field != "fact" for claim in change.upsert
+        ):
+            raise IntegrityError("Only command facts can be drafted or pinned")
+        return state.edit(change)
+
+    def review(self, state: RowClaims, verdict: ClaimReview, previously_offered: set[str]) -> RowClaims:
+        if self.contract == FACT_CONTRACT:
+            pinned = {finding.key for finding in verdict.findings if finding.finding == "pin"}
+            if any(not draft.passages for draft in state.drafts if draft.key in pinned):
+                raise IntegrityError("A fact pin needs a direct publisher passage")
+            if verdict.conflict and not set(verdict.conflict.opposing_passages) - previously_offered:
+                raise IntegrityError("A new conflict must cite an opposing passage from this review")
+        return state.review(verdict)

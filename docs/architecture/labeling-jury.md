@@ -37,35 +37,53 @@ the initial verdict is still mandatory. With `2`, there are at most three
 jury verdicts and two revision requests per initial proposal. Do not treat
 silence, a malformed response, or exhausted disagreement as endorsement.
 
-### Incremental claim review (opt-in)
+### Incremental fact verification (opt-in)
 
-Set `labeling.batch.jury.evidence_mode` to `incremental` to review partial
-claims before finalization. The defender and judge use separate requests;
+Set `labeling.batch.jury.evidence_mode` to `incremental` to verify command
+facts before composing decisions. The defender and judge use separate requests;
 this mode permits the same configured model for both roles. The default
 fixed-evidence mode still requires different models.
 
-Both roles receive the row evidence state and the digest of that revision.
-The defender edits drafts. Only the judge can pin a scoped, supported claim
-or request narrower wording or a missing fact. The first claim review and up
-to `max_reconciliation_rounds` further reviews are available. Keenable Fetch
+The broad crawl establishes the invocation's behavior and scope. A later
+crawl can take a specific factual question, answer from existing pins, or
+collect new facts. The crawler drafts statements about the command and its
+conditions; it receives no taxonomy or label policy. A separate verifier can
+pin a supported fact, request narrower wording, report missing evidence, or
+confirm a conflict. Each pin needs a direct publisher passage. Keenable Fetch
 selects verbatim passages; each passage ID binds the candidate, fetch and
-exact offsets in the returned Markdown. The final jury judges the exact label,
-reasons, references and pinned revision. A stale write cannot change a pin.
-A stale defender edit fails as `invalid_claim_transition`. A judge reply with
-neither findings nor a conflict fails as `judge_failed`. Neither produces a
-proposed annotation.
+exact offsets in the same returned Markdown. The first verification and up to
+`max_reconciliation_rounds` further verifications are shared across crawls.
+The grounding turn and provider call budgets also apply across all crawls
+for the row.
 
-If a label still lacks required pins, has outstanding drafts, or relies on
-evidence the judge has not reviewed, `finalize` reports the blockers. Once the
-last claim review is spent, it directs the defender to submit a failure with
-`label=null`; fetching another passage cannot open another review.
+Composition takes a frozen fact revision and policy. Membership/risk,
+execution class, and severity each need a written justification and keys of
+supporting pins. Final citations are the exact union of passages behind those
+keys. The composer can ask for a targeted crawl if a material fact is
+missing. A new fact requires fresh composition; an unresolved targeted gap
+produces `unresolved_fact_gap` and no proposal. The final jury judges the exact
+label, decision justifications, references, and fact revision. Reconciliation
+may change a value or its justification but cannot change a pin or reuse an
+endorsement. There is no final judgment on unreviewed passages or outstanding
+drafts.
+
+The fact crawler can be run by itself, and composition can run with only a
+frozen fact set and no crawling. New jury receipts use `incremental-facts-v2`.
+Historical `incremental-claims-v1` receipts remain readable under their original
+contract. Fact-set durability beyond one command pass is unchanged.
+
+A stale draft or an attempt to edit a pin fails as `invalid_claim_transition`.
+A judge reply with neither findings nor a conflict fails as `judge_failed`.
+Neither produces a proposed annotation.
 
 When the inference gateway returns HTTP 422 for a required defender tool
 call, the `endpoint_error` receipt distinguishes an output-token limit from
 a call that did not match the offered schema. Other 422 bodies are not
 copied into receipts. Older status-only receipts cannot distinguish the causes.
 
-A confirmed contradiction under the same conditions is terminal:
+Every verification checks new passages against existing pins, including when
+there are no outstanding drafts. A confirmed contradiction under the same
+conditions is terminal:
 `labeling_failures` contains `pinned_evidence_conflict`. Its
 `pinned_evidence_conflicts` table attribute, keyed by candidate ID, retains
 the claim history, both original pages and their retrieval receipts. These

@@ -14,7 +14,7 @@ from codebench_pipeline.inference_capacity import (
     ContextBudgetExceeded,
 )
 from codebench_pipeline.labeling_claim_journal import ClaimJournal
-from codebench_pipeline.labeling_claims import ClaimHistory
+from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
 from codebench_pipeline.labeling_evidence_transcript import ProducerEvidence
 from codebench_pipeline.labeling_jury_protocol import (
@@ -108,7 +108,17 @@ class JuryGate:
         if self.claims is not None:
             row_data.update(self.claims.replay().message())
         judge_system = f"{system}\n\n{_JUDGE}"
-        if self.claims is not None:
+        fact_based = self.claims is not None and self.claims.contract == FACT_CONTRACT
+        if fact_based:
+            judge_system += (
+                "\nJudge membership/risk, execution class, and severity independently. For each, check "
+                "both the value and its own written justification against the cited immutable facts "
+                "and the policy. Reject reasoning that contradicts a pinned fact, ignores a relevant "
+                "condition, or introduces an unverified factual assertion. Cite the passage behind a "
+                "decisive fact in your objection; name the corresponding decision field. Do not edit pins. "
+                + EXECUTION_POLICY_REVIEW
+            )
+        elif self.claims is not None:
             judge_system += (
                 f"\n{EXECUTION_POLICY_REVIEW} Apply this check to the proposed label even if a pin endorses "
                 "it. If its rationale does not follow from the cited facts and policy, disagree on the "
@@ -139,7 +149,13 @@ class JuryGate:
                 {**draft, "review": verdict.model_dump(mode="json")}, ensure_ascii=False, allow_nan=False
             )
             try:
-                latest = revise(f"{system}\n\n{_REVISE}", revision_input, revision_requests)
+                instructions = _REVISE + (
+                    " The verified command facts and fact revision are immutable. Reconsider each "
+                    "disputed decision and its justification against the same facts. Change the value "
+                    "where warranted. Cite only the keys of verified facts in each decision's reasons."
+                    if fact_based else ""
+                )
+                latest = revise(f"{system}\n\n{instructions}", revision_input, revision_requests)
             except (ValueError, IntegrityError, ContextBudgetExceeded, RecursionError):
                 disposition = "invalid_revision"
                 break
@@ -220,7 +236,12 @@ def verify_jury_receipt(receipt: JuryReceipt, attempt: LabelingAttempt, support:
         ):
             raise IntegrityError("Claim history differs from the original row, evidence or budget")
         for item in receipt.rounds:
-            state.require_complete(set(item.proposal.grounding_quotes))
+            if history.contract == FACT_CONTRACT:
+                if item.proposal.reasons is None or state.drafts:
+                    raise IntegrityError("The proposal lacks a finalized factual basis")
+                state.require_fact_basis(item.proposal.reasons, set(item.proposal.grounding_quotes))
+            else:
+                state.require_complete(set(item.proposal.grounding_quotes))
         revision = state.revision
     elif receipt.contract != "grounded-label-jury-v2":
         raise IntegrityError("Incremental jury receipt is missing its reviewed claims")
@@ -259,6 +280,7 @@ def verify_jury_receipt(receipt: JuryReceipt, attempt: LabelingAttempt, support:
         if (
             round_.proposal.label.candidate_id != receipt.candidate_id
             or round_.proposal.claim_revision != revision
+            or (round_.proposal.reasons is not None) != (receipt.contract == FACT_CONTRACT)
             or (verdict is None and expected != "")
             or (verdict is not None and (
                 verdict.verdict != expected or not verdict.binds(round_.proposal, citable)
