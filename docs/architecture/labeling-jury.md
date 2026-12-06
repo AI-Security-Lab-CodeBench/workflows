@@ -124,8 +124,11 @@ requires fresh assessment and composition. The defender's exact proposal
 is then reviewed against those facts and the independent assessment.
 Agreement on values does not endorse the proposal's explanations. An
 endorsement departing from the assessment needs a policy and pin explanation
-for every changed axis. Every revision requires a new endorsement; the
-receipt binds that endorsement to both the assessment and exact proposal.
+for every changed axis. The bounded judge schema requires an adjustment
+key for each changed axis on agreement, and no adjustment keys on disagreement.
+The host converts those keys into the existing receipt format. Every revision
+requires a new endorsement; the receipt binds that endorsement to both the
+assessment and exact proposal.
 
 A stale draft or an attempt to edit a pin fails as `invalid_claim_transition`.
 A judge reply with neither findings nor a conflict fails as `judge_failed`.

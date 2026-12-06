@@ -216,12 +216,18 @@ class JuryGate:
             row_data["independent_assessment"] = assessment.model_dump(mode="json")
             if self.bounded:
                 row_data["pin_keys"] = [pin.claim.key for pin in state.pins if pin.claim.field == "fact"]
-            judge_system += (
-                "\nCompare the recorded independent assessment with the proposal. If endorsing a "
-                "different decision value, explain every changed axis in adjustments and cite the "
-                "decisive pins and policy. Otherwise return an empty adjustments array. "
-                "Echo assessment_sha256 to bind this exact comparison."
-            )
+                judge_system += (
+                    "\nCompare the recorded independent assessment with the proposal. On agreement, "
+                    "justify every offered key in adjustments using the relevant policy and a decisive pin. "
+                    "On disagreement, return an empty adjustments object."
+                )
+            else:
+                judge_system += (
+                    "\nCompare the recorded independent assessment with the proposal. If endorsing a "
+                    "different decision value, explain every changed axis in adjustments and cite the "
+                    "decisive pins and policy. Otherwise return an empty adjustments array. "
+                    "Echo assessment_sha256 to bind this exact comparison."
+                )
         if self.bounded:
             judge_system += (
                 "\nUse the exact original passages in bounded_passages. In objections give only the "

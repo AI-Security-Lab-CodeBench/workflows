@@ -13,10 +13,11 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from codebench_pipeline.agent_events import InferenceError, parse_json
 from codebench_pipeline.batch_labeling_protocol import Completion
+from codebench_pipeline.dataset_records import LabelDecision
 from codebench_pipeline.labeling_bounded_schema import finite_schema
 from codebench_pipeline.labeling_budget import ASSESS, ENDORSE, VERIFY, CallBudget, RowBudget
 from codebench_pipeline.labeling_claims import ClaimReview, ReviewAnswers, RowClaims
-from codebench_pipeline.labeling_jury_protocol import AssessmentAnswer, JuryVerdict
+from codebench_pipeline.labeling_jury_protocol import AssessmentAnswer, IndependentAssessment, JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.openai_transport import (
@@ -212,7 +213,14 @@ class TypedJury:
                               "items": {"$ref": "#/$defs/GroundedDisagreement"}},
         }
         if comparison:
-            disagree["adjustments"] = {"type": "array", "maxItems": 0}
+            assessment = IndependentAssessment.model_validate_json(OBJECT.dump_json(offer["independent_assessment"]))
+            proposal = OBJECT.validate_python(offer["proposal"])
+            label = LabelDecision.model_validate(proposal["label"])
+            axes = sorted(assessment.decisions.differences(label))
+            agree["adjustments"] = {
+                "type": "object", "properties": {axis: {"$ref": "#/$defs/FactBasis"} for axis in axes},
+            }
+            disagree["adjustments"] = {"type": "object", "properties": {}}
         return self._review(
             system, prompt, name, JuryVerdict, ENDORSE,
             {"$defs": definitions, "anyOf": [
@@ -300,6 +308,11 @@ class TypedJury:
             _validator(schema).validate(fields)
             if receipt_fields is not None and passages is not None:
                 fields.update(receipt_fields)
+                if "assessment_sha256" in receipt_fields:
+                    fields["adjustments"] = [
+                        {"axis": axis, "basis": basis}
+                        for axis, basis in OBJECT.validate_python(fields["adjustments"]).items()
+                    ]
                 objections = fields.get("disagreements")
                 if isinstance(objections, list):
                     for item in objections:
