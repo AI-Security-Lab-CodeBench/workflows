@@ -4,6 +4,8 @@ Production Compose runs one LiteLLM process serving `qwen4-35b-a3b-fp8`.
 The backend serves Qwen4-35B-A3B-FP8 in text-only mode with vLLM tensor
 parallelism across two H100s. Webserver and daemon use `http://litellm:4000/v1`.
 Host clients use `http://<docker-host>:4000/v1` and the scoped inference key.
+`GET /v1/models` uses the same bearer key and lists the configured client
+model IDs without contacting the upstream.
 Labeling, discovery, rules, synthetic pilot subprocesses and
 evaluation use the same Qwen pool. The gateway rejects other models,
 request-level credentials and URL overrides. It serves nonstreaming Chat

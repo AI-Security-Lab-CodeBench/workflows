@@ -237,6 +237,7 @@ class ProxyTest(unittest.TestCase):
                 with failure.exception as response:
                     self.assertEqual(response.status, 503)
                 print("Qwen stayed fenced after process replacement")
+                self.assert_models(key, [MODEL])
                 with self.assertRaises(HTTPError) as rejected:
                     urlopen(Request(
                         "http://127.0.0.1:4000/v1/responses",
@@ -278,6 +279,18 @@ class ProxyTest(unittest.TestCase):
                 time.sleep(0.1)
         self.fail(f"LiteLLM not ready: {proxy.poll()}")
 
+    def assert_models(self, key: str, models: list[str]) -> None:
+        request = Request("http://127.0.0.1:4000/v1/models", headers={"Authorization": f"Bearer {key}"})
+        with urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.load(response), {
+                "object": "list",
+                "data": [
+                    {"id": model, "object": "model", "created": 0, "owned_by": "codebench"}
+                    for model in models
+                ],
+            })
+
     def exercise(self, key: str, backend_url: str, state: Path) -> None:
         endpoint = "http://127.0.0.1:4000"
 
@@ -307,6 +320,14 @@ class ProxyTest(unittest.TestCase):
                 assert isinstance(status, int)
                 return status, json.loads(result)
 
+        models_url = endpoint + "/v1/models"
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            with self.assertRaises(HTTPError) as rejected:
+                urlopen(Request(models_url, headers=headers), timeout=5)
+            with rejected.exception as response:
+                self.assertEqual(response.status, 401)
+        self.assert_models(key, [MODEL, "gpt-6-luna"])
+        self.assertEqual(call("blocked", path="/v1/models")[0], 403)
         self.assertEqual(call("blocked", bearer="wrong")[0], 401)
         self.assertEqual(call("blocked", api_base="http://example.invalid")[0], 400)
         self.assertEqual(call("blocked", path="/key/generate")[0], 403)
