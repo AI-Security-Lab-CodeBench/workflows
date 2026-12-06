@@ -423,7 +423,8 @@ class RowInput:
                 return advice.kind, _OBJECT.validate_python(advice.model_dump(mode="json", exclude_none=True))
 
     def finalize_tool(
-        self, rules: LabelPolicy, evidence: dict[str, OfferedPassages], *, fact_revision: str | None = None
+        self, rules: LabelPolicy, evidence: dict[str, OfferedPassages], *, fact_revision: str | None = None,
+        fact_keys: tuple[str, ...] | None = None,
     ) -> dict[str, JsonValue]:
         contract = SubmittedLabel if fact_revision is None else FactBasedLabel
         outcome_type = SubmittedOutcome if fact_revision is None else FactBasedOutcome
@@ -448,6 +449,8 @@ class RowInput:
             if urls
             else {"type": "array", "items": {"type": "string"}, "maxItems": 0}
         )
+        if fact_keys is not None:
+            del properties["documentation_urls"]
         label["properties"] = properties
         label["required"] = [
             field for field in _OUTCOMES.validate_python(label["required"]) if field in properties
@@ -473,7 +476,36 @@ class RowInput:
                 for identity, page in evidence.items()
             },
         }
+        if fact_keys is not None:
+            for name in ("grounding_quotes", "evidence_ids", "candidate_id", "row_input_fingerprint", "fact_revision"):
+                del fields[name]
+            outcome["required"] = list[JsonValue](fields)
+            basis = _OBJECT.validate_python(definitions["FactBasis"])
+            basis_fields = _OBJECT.validate_python(basis["properties"])
+            if fact_keys:
+                facts = _OBJECT.validate_python(basis_fields["facts"])
+                facts["items"] = {"enum": list[JsonValue](fact_keys)}
+                basis_fields["facts"] = facts
+                definitions["FactBasis"] = {**basis, "properties": basis_fields}
+            else:
+                fields["label"] = fields["reasons"] = {"type": "null"}
         outcome["properties"] = fields
+        if fact_keys is not None:
+            empty: dict[str, JsonValue] = {"const": ""}
+            null: dict[str, JsonValue] = {"type": "null"}
+            failure: dict[str, JsonValue] = {**fields, "label": null, "reasons": null, "grounding_rationale": empty}
+            paths: list[JsonValue] = [{**outcome, "properties": failure}]
+            if fact_keys:
+                success: dict[str, JsonValue] = {**fields, "failure_code": empty, "failure_detail": empty}
+                for name in ("label", "reasons"):
+                    choice = _OBJECT.validate_python(success[name])
+                    success[name] = next(
+                        option for option in _OUTCOMES.validate_python(choice["anyOf"])
+                        if _OBJECT.validate_python(option).get("type") != "null"
+                    )
+                paths.insert(0, {**outcome, "properties": success})
+            outcome.clear()
+            outcome["anyOf"] = paths
         definitions[outcome_type.__name__] = outcome
         schema["$defs"] = definitions
         return tool_schema("finalize", "Submit the candidate judgment or explicit failure.", schema)

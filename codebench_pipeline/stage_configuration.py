@@ -118,6 +118,10 @@ class ScopedAnnotationConfig(ConfigArtifact):
     def expected_jury_binding(self) -> str | None:
         return labeling_role_binding(self.batch, self.model) if self.batch.jury is not None else None
 
+    @property
+    def require_independent_assessment(self) -> bool:
+        return self.batch.jury is not None and self.batch.jury.decision_review == "independent"
+
 
 def labeling_settings(config: AnnotationConfig) -> ScopedAnnotationConfig:
     batch = require_declared_annotation(config)
@@ -232,9 +236,11 @@ class DeclaredGlobalConfig(ConfigArtifact):
         return self.project_proposal(self.rules)
 
     def project_proposal(self, rules: CategoryRules) -> ProposalRules:
+        scoped = self.scopes.labeling_attempts.labeling_attempts
         return ProposalRules.from_rules(
             rules,
-            expected_jury_binding=self.scopes.labeling_attempts.labeling_attempts.expected_jury_binding,
+            expected_jury_binding=scoped.expected_jury_binding,
+            require_independent_assessment=scoped.require_independent_assessment,
         )
 
     def eligibility_config(self) -> CategoryEligibilityConfig:
@@ -298,6 +304,7 @@ def dataset_release_settings(registered: DeclaredGlobalConfig, rules: CategoryRu
         collection=LabelingSources.from_collection(labeling.collection),
         grounding=ReleaseGroundingConfig.from_grounding(labeling.labeling_attempts.batch.grounding),
         expected_jury_binding=labeling.labeling_attempts.expected_jury_binding,
+        require_independent_assessment=labeling.labeling_attempts.require_independent_assessment,
     )
 
 

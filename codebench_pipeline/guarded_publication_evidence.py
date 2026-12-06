@@ -100,7 +100,10 @@ class ReleaseExecution:
         if settings.digest != authorization.mapping_digest:
             raise HumanReviewError("stale", "Release mapping differs from the authorized configuration")
         attempts = inputs.attempts()
-        verify_jury_support(attempts, expected_binding=settings.expected_jury_binding)
+        verify_jury_support(
+            attempts, expected_binding=settings.expected_jury_binding,
+            require_independent_assessment=settings.require_independent_assessment,
+        )
         merged = inputs.frame("merged_command_candidates")
         counts = reconciled_counts(inputs, attempts, merged)
         candidates = model_records(inputs.resolved.reviewed, CandidateRecord)

@@ -101,7 +101,10 @@ def proposed_from_attempts(
     attempts: DataFrame[LabelingAttemptsTable],
     rules: ProposalRules,
 ) -> DataFrame[ProposedAnnotationsTable]:
-    verify_jury_support(attempts, expected_binding=rules.expected_jury_binding)
+    verify_jury_support(
+        attempts, expected_binding=rules.expected_jury_binding,
+        require_independent_assessment=rules.require_independent_assessment,
+    )
     outcomes = model_records(attempts, LabelingAttempt)
     candidates = model_records(attempts, CandidateRecord)
     validate_attempts(candidates, outcomes, rules)

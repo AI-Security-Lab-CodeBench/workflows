@@ -9,12 +9,14 @@ from urllib.error import HTTPError
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as SchemaValidationError
 from jsonschema.protocols import Validator
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from codebench_pipeline.agent_events import InferenceError, parse_json
 from codebench_pipeline.batch_labeling_protocol import Completion
+from codebench_pipeline.labeling_bounded_schema import finite_schema
+from codebench_pipeline.labeling_budget import ASSESS, ENDORSE, VERIFY, CallBudget, RowBudget
 from codebench_pipeline.labeling_claims import ClaimReview, ReviewAnswers, RowClaims
-from codebench_pipeline.labeling_jury_protocol import JuryVerdict
+from codebench_pipeline.labeling_jury_protocol import AssessmentAnswer, JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.openai_transport import (
@@ -25,6 +27,8 @@ from codebench_pipeline.openai_transport import (
     strict_schema,
 )
 from codebench_pipeline.storage import fingerprint
+
+_OBJECTS = TypeAdapter(list[dict[str, JsonValue]])
 
 
 class _Wire(BaseModel):
@@ -125,39 +129,166 @@ class StrictHTTP:
 @dataclass(frozen=True, slots=True)
 class TypedJury:
     transport: StrictHTTP
+    budget: RowBudget | None = None
+    reserve: int = 0
 
     @property
     def binding(self) -> str:
         return fingerprint(["strict-chat-jury-v2", self.transport.model.model_dump(mode="json")])
 
     def judge(self, system: str, prompt: str) -> bytes:
-        return self._review(system, prompt, "jury_verdict", JuryVerdict).model_dump_json().encode()
+        schema = OBJECT.validate_python(JuryVerdict.model_json_schema())
+        properties = OBJECT.validate_python(schema["properties"])
+        properties.pop("adjustments")
+        properties.pop("assessment_sha256")
+        definitions = OBJECT.validate_python(schema["$defs"])
+        schema["$defs"] = {name: definitions[name] for name in ("GroundedDisagreement", "ProposalField")}
+        schema["properties"] = properties
+        return self._verdict(system, prompt, "jury_verdict", schema)
+
+    def assess(self, system: str, prompt: str) -> AssessmentAnswer:
+        schema = OBJECT.validate_python(AssessmentAnswer.model_json_schema())
+        if self.budget is not None:
+            offer = OBJECT.validate_json(prompt)
+            definitions = OBJECT.validate_python(schema["$defs"])
+            pins = [pin["key"] for pin in _OBJECTS.validate_python(offer["pins"])]
+            basis = OBJECT.validate_python(definitions["FactBasis"])
+            basis_fields = OBJECT.validate_python(basis["properties"])
+            facts = OBJECT.validate_python(basis_fields["facts"])
+            basis_fields["facts"] = {**facts, "items": {"enum": pins}}
+            definitions["FactBasis"] = {**basis, "properties": basis_fields}
+            decisions = OBJECT.validate_python(definitions["PolicyDecisions"])
+            properties = OBJECT.validate_python(decisions["properties"])
+            properties["risk_id"] = {"enum": offer["allowed_risk_ids"]}
+            definitions["PolicyDecisions"] = {**decisions, "properties": properties}
+            variants: list[JsonValue] = [{
+                "type": "object", "properties": {
+                    "decisions": {"type": "null"}, "missing": {"$ref": "#/$defs/FactQuestion"},
+                },
+            }]
+            if pins:
+                variants.insert(0, {
+                    "type": "object", "properties": {
+                        "decisions": {"$ref": "#/$defs/PolicyDecisions"}, "missing": {"type": "null"},
+                    },
+                })
+            schema = OBJECT.validate_python({
+                "$defs": definitions,
+                "anyOf": variants,
+            })
+        return self._review(system, prompt, "policy_assessment", AssessmentAnswer, ASSESS, schema)
+
+    def compare(self, system: str, prompt: str) -> bytes:
+        return self._verdict(system, prompt, "policy_comparison", OBJECT.validate_python(JuryVerdict.model_json_schema()))
+
+    def _verdict(self, system: str, prompt: str, name: str, schema: dict[str, JsonValue]) -> bytes:
+        if self.budget is None:
+            return self._review(system, prompt, name, JuryVerdict, ENDORSE, schema).model_dump_json().encode()
+        offer = OBJECT.validate_json(prompt)
+        passages = OBJECT.validate_python(offer["bounded_passages"])
+        properties = OBJECT.validate_python(schema["properties"])
+        definitions = OBJECT.validate_python(schema["$defs"])
+        disagreement = OBJECT.validate_python(definitions["GroundedDisagreement"])
+        objection = OBJECT.validate_python(disagreement["properties"])
+        del objection["quote"]
+        objection["evidence_id"] = {"enum": list[JsonValue](passages)}
+        definitions["GroundedDisagreement"] = {**disagreement, "properties": objection}
+        del properties["draft_sha256"]
+        comparison = "assessment_sha256" in properties
+        if comparison:
+            del properties["assessment_sha256"]
+            basis = OBJECT.validate_python(definitions["FactBasis"])
+            basis_fields = OBJECT.validate_python(basis["properties"])
+            facts = OBJECT.validate_python(basis_fields["facts"])
+            basis_fields["facts"] = {**facts, "maxItems": 1, "items": {"enum": offer["pin_keys"]}}
+            definitions["FactBasis"] = {**basis, "properties": basis_fields}
+        agree: dict[str, JsonValue] = {
+            **properties, "verdict": {"enum": ["agree"]},
+            "disagreements": {"type": "array", "maxItems": 0},
+        }
+        disagree: dict[str, JsonValue] = {
+            **properties, "verdict": {"enum": ["disagree"]},
+            "disagreements": {"type": "array", "minItems": 1, "maxItems": 2,
+                              "items": {"$ref": "#/$defs/GroundedDisagreement"}},
+        }
+        if comparison:
+            disagree["adjustments"] = {"type": "array", "maxItems": 0}
+        return self._review(
+            system, prompt, name, JuryVerdict, ENDORSE,
+            {"$defs": definitions, "anyOf": [
+                {"type": "object", "properties": agree},
+                {"type": "object", "properties": disagree},
+            ]},
+            receipt_fields={"draft_sha256": offer["draft_sha256"],
+                            **({"assessment_sha256": offer["assessment_sha256"]} if comparison else {})},
+            passages=passages,
+        ).model_dump_json().encode()
 
     def review_claims(self, system: str, prompt: str, state: RowClaims) -> ClaimReview:
-        answers = self._review(system, prompt, "claim_review", ReviewAnswers, state.review_schema())
+        schema = state.review_schema()
+        if self.budget is not None:
+            offer = OBJECT.validate_json(prompt)
+            slots = OBJECT.validate_python(schema["properties"])
+            definitions = OBJECT.validate_python(schema["$defs"])
+            revision: dict[str, JsonValue] = {"enum": [state.revision]}
+            findings = OBJECT.validate_python(slots["findings"])
+            if isinstance(alternatives := findings.get("anyOf"), list):
+                findings = OBJECT.validate_python(alternatives[0])
+            variants: list[JsonValue] = [{
+                "type": "object", "properties": {
+                    "revision": revision, "findings": findings, "conflict": {"type": "null"},
+                },
+            }]
+            if state.pins and offer["new_passages"]:
+                conflict = OBJECT.validate_python(definitions["PinConflict"])
+                properties = OBJECT.validate_python(conflict["properties"])
+                properties["pinned_key"] = {"enum": [pin.claim.key for pin in state.pins]}
+                opposing = OBJECT.validate_python(properties["opposing_passages"])
+                properties["opposing_passages"] = {**opposing, "items": {"enum": offer["new_passages"]}}
+                definitions["PinConflict"] = {**conflict, "properties": properties}
+                variants.append({
+                    "type": "object", "properties": {
+                        "revision": revision, "findings": {"type": "null"},
+                        "conflict": {"$ref": "#/$defs/PinConflict"},
+                    },
+                })
+            schema = OBJECT.validate_python({"$defs": definitions, "anyOf": variants})
+        answers = self._review(system, prompt, "claim_review", ReviewAnswers, VERIFY, schema)
         try:
             return answers.verdict()
         except ValueError as error:
             raise InferenceError("Strict jury response did not supply a valid claim review") from error
 
     def _review[T: BaseModel](self, system: str, prompt: str, name: str, contract: type[T],
-                              wire_schema: dict[str, JsonValue] | None = None) -> T:
+                              profile: CallBudget,
+                              wire_schema: dict[str, JsonValue] | None = None,
+                              *, receipt_fields: dict[str, JsonValue] | None = None,
+                              passages: dict[str, JsonValue] | None = None) -> T:
         model = self.transport.model
         schema = OBJECT.validate_python(strict_schema(wire_schema or OBJECT.validate_python(contract.model_json_schema())))
+        if self.budget is not None:
+            schema = finite_schema(schema, visible=profile.visible)
         body: dict[str, JsonValue] = {
             "model": model.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": name, "strict": True, "schema": provider_schema(schema)},
+                "json_schema": {"name": name, "strict": True,
+                                "schema": schema if self.budget is not None else provider_schema(schema)},
             },
             "max_completion_tokens": model.max_output_tokens,
             "stream": False,
         }
         if model.temperature is not None:
             body["temperature"] = model.temperature
+        if self.budget is not None:
+            profile.configure(body)
+
+        def send() -> bytes:
+            return self.transport.send(OBJECT.dump_json(body))
+
         with inference_agent("labeling"):
-            raw = self.transport.send(OBJECT.dump_json(body))
+            raw = self.budget.generate(profile, self.reserve, send) if self.budget is not None else send()
         try:
             completion = parse_completion(raw.decode())
             if completion.model != model.model:
@@ -165,8 +296,16 @@ class TypedJury:
             text = completion.text()
             if self.transport.key and self.transport.key in text:
                 raise InferenceError("Strict jury response contained sensitive data")
-            _validator(schema).validate(parse_json(text))
-            verdict = contract.model_validate_json(text)
+            fields = OBJECT.validate_python(parse_json(text))
+            _validator(schema).validate(fields)
+            if receipt_fields is not None and passages is not None:
+                fields.update(receipt_fields)
+                objections = fields.get("disagreements")
+                if isinstance(objections, list):
+                    for item in objections:
+                        if isinstance(item, dict) and isinstance(identity := item.get("evidence_id"), str):
+                            item["quote"] = OBJECT.validate_python(passages[identity])["quote"]
+            verdict = contract.model_validate_json(OBJECT.dump_json(fields))
         except (SchemaValidationError, ValueError, RecursionError):
             raise InferenceError("Strict jury response did not match its schema") from None
         return verdict
@@ -180,7 +319,7 @@ class StrictSolo:
     def binding(self) -> str:
         return fingerprint(["strict-chat-tools-v2", self.model.model_dump(mode="json")])
 
-    def prepare(self, body: bytes) -> SoloTurn:
+    def prepare(self, body: bytes, profile: CallBudget | None = None) -> SoloTurn:
         _ = _require_strict_http(self.model)
         try:
             request = _ActionRequest.model_validate_json(body)
@@ -188,10 +327,17 @@ class StrictSolo:
                 raise InferenceError("Request model differs from configured alternate labeler")
             tools = {tool.function.name: tool.function for tool in request.tools}
             terminators = set(tools) & {"finalize", "finish_facts"}
-            if (len(tools) != len(request.tools) or len(terminators) != 1
+            editing = profile is not None and not terminators and "edit_claims" in tools
+            if (len(tools) != len(request.tools) or (len(terminators) != 1 and not editing)
                 or (isinstance(request.tool_choice, _Forced) and set(tools) != {request.tool_choice.function.name})):
                 raise InferenceError("Invalid tool selection for alternate labeler")
-            schemas = {name: strict_tool_parameters(name, function.parameters) for name, function in tools.items()}
+            schemas = {
+                name: (
+                    finite_schema(function.parameters, visible=profile.visible, tool_name=name)
+                    if profile is not None else strict_tool_parameters(name, function.parameters)
+                )
+                for name, function in tools.items()
+            }
             outgoing = OBJECT.validate_python(parse_json(body.decode()))
             outgoing.pop("chat_template_kwargs", None)
             outgoing["tools"] = [
@@ -201,12 +347,14 @@ class StrictSolo:
                         "name": name,
                         "description": function.description,
                         "strict": True,
-                        "parameters": provider_schema(schemas[name]),
+                        "parameters": schemas[name] if profile is not None else provider_schema(schemas[name]),
                     },
                 }
                 for name, function in tools.items()
             ]
             outgoing["parallel_tool_calls"] = False
+            if profile is not None:
+                profile.configure(outgoing)
             return SoloTurn(OBJECT.dump_json(outgoing), self.model.model, schemas, isinstance(request.tool_choice, _Forced))
         except (ValueError, KeyError, RecursionError):
             raise InferenceError("Invalid strict alternate-labeler request schema") from None

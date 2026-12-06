@@ -73,12 +73,13 @@ def verify_live_support(
 
 
 def verify_jury_support(
-    frame: DataFrame[LabelingAttemptsTable], *, expected_binding: str | None = None
+    frame: DataFrame[LabelingAttemptsTable], *, expected_binding: str | None = None,
+    require_independent_assessment: bool = False,
 ) -> None:
     """Verify exact success coverage and bind every final proposal to its consensus."""
     binding = frame.attrs.get(JURY_BINDING_ATTR)
     raw = frame.attrs.get(JURY_ATTR)
-    if binding is None and raw is None and expected_binding is None:
+    if binding is None and raw is None and expected_binding is None and not require_independent_assessment:
         return
     if not isinstance(binding, str) or (expected_binding is not None and binding != expected_binding):
         raise IntegrityError("Labeling frame lacks the expected jury role binding")
@@ -93,6 +94,8 @@ def verify_jury_support(
         receipt = JuryReceipt.model_validate_json(receipts[identity])
         if receipt.binding != binding:
             raise IntegrityError("Labeling frame contains a mismatched jury role binding")
+        if require_independent_assessment and receipt.review_mode != "independent":
+            raise IntegrityError("Labeling frame lacks the required independent policy assessment")
         verify_jury_consensus(receipt, attempt, LiveSupport.model_validate_json(supports[identity]))
 
 
@@ -177,6 +180,7 @@ class GuardedLabeling:
             settings.max_request_bytes,
             execution=self.execution,
             ranks=ranks,
+            generation=generation,
         )
 
         def run_packet(packet: list[CandidateRecord], path: Path) -> list[LabelingAttempt]:
@@ -198,6 +202,7 @@ class GuardedLabeling:
                 self.execution,
                 settings.max_request_bytes,
                 generation,
+                screen_root=ranked.screen_root,
             )
 
         outcomes, quota = ranked.run_packets(candidates, weights, [], run_packet)
@@ -233,7 +238,9 @@ class GuardedLabeling:
                 for attempt in outcomes
                 if attempt.status == "success"
             }
-            verify_jury_support(frame, expected_binding=role_binding)
+            verify_jury_support(
+                frame, expected_binding=role_binding, require_independent_assessment=settings.require_independent_assessment,
+            )
             conflicts = {
                 attempt.candidate_id: {
                     "claims": ranked.row_evidence(attempt, "claims.json"),

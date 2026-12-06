@@ -4,10 +4,16 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
+from unittest import TestCase
 
 import httpx
 import pandas as pd
 import pytest
+from dagster import AssetKey
+from guarded_labeling_fixture import LabelingFixture
+from httpx import AsyncClient
+from native_dataset_cycle import NativeDatasetCycle
 from test_batch_labeling import (
     URL,
     batch_config,
@@ -19,10 +25,18 @@ from test_batch_labeling import (
 )
 
 from codebench_pipeline import batch_labeling as engine
-from codebench_pipeline.batch_labeling_config import JuryConfig
+from codebench_pipeline.batch_labeling_config import JuryConfig, PriorityScreen
 from codebench_pipeline.batch_labeling_protocol import RowInput
 from codebench_pipeline.category_rules import SharedLabelingPolicy
+from codebench_pipeline.command_shortlist import RetrievalQuery
+from codebench_pipeline.config_assets import mapping_key
+from codebench_pipeline.data_view_models import DatasetQueryRequest, TableResponse
+from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, validated_frame
+from codebench_pipeline.dataset_assets_annotations import annotation_assets
+from codebench_pipeline.dataset_registry import DatasetRegistry
+from codebench_pipeline.dataset_run import refresh_registered_configuration
+from codebench_pipeline.finalization_table_asset import ProjectionInput
 from codebench_pipeline.grounding_tables import GuardedLabeling, verify_live_support
 from codebench_pipeline.grounding_tools import GroundingCredentials
 from codebench_pipeline.labeling_checkpoint_io import _RunLabelingCheckpoints
@@ -33,6 +47,7 @@ from codebench_pipeline.labeling_jury_protocol import GroundedProposal, JuryRece
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import failures_from_attempts, proposed_from_attempts
 from codebench_pipeline.openai_transport import HTTPResponse
+from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.stage_configuration import (
     GuardedLabelingConfig,
     ScopedAnnotationConfig,
@@ -48,11 +63,12 @@ QUESTION = "Does booking change other staff's access to the selected room and ho
 SUPPLEMENT = URL + "/booking"
 
 
-def _runner(tmp_path, *, strict=False, plain=False):
+def _runner(tmp_path, *, strict=False, plain=False, bounded=False, independent=False):
     model = remote_model()
     jury = JuryConfig(
         model=model.model_copy(update={"model": "fixture/judge", "structured_output": "json_schema"}),
         evidence_mode="incremental", max_reconciliation_rounds=2,
+        bounded_inference=bounded, decision_review="independent" if independent else "proposal_only",
     )
     base = batch_config(tmp_path)
     batch = base.model_copy(update={
@@ -69,7 +85,10 @@ def _runner(tmp_path, *, strict=False, plain=False):
     )
     execution = BatchExecution.bind(None, GroundingCredentials(keenable="synthetic-key"), batch)
     runner = GuardedLabeling(GuardedLabelingConfig.project(settings, rules), batch, execution)
-    policy = ProposalRules.from_rules(rules, expected_jury_binding=execution.nonsecret_binding(batch, model))
+    policy = ProposalRules.from_rules(
+        rules, expected_jury_binding=execution.nonsecret_binding(batch, model),
+        require_independent_assessment=independent,
+    )
     return runner, policy
 
 
@@ -134,15 +153,19 @@ class FixtureCrash(RuntimeError):
 
 
 class _FactWire:
-    def __init__(self, scenario, monkeypatch):
+    def __init__(self, scenario, monkeypatch, *, category=None):
         self.scenario = scenario
+        self.category = category or make_rules().category_id
         self.calls = Counter()
         self.verdicts = []
         self.crashed = False
         self.requests = []
         self.was_revised = False
-        client = httpx.AsyncClient
-        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(self.fetch)))
+        self.assessments = []
+        monkeypatch.setattr(
+            "codebench_pipeline.labeling_extraction.httpx",
+            SimpleNamespace(AsyncClient=lambda **kw: AsyncClient(**kw, transport=httpx.MockTransport(self.fetch))),
+        )
         monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", self.producer)
         monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", self.complete)
 
@@ -166,7 +189,8 @@ class _FactWire:
         messages = request["messages"]
         row = json.loads(messages[1]["content"])
         tools = {t["function"]["name"] for t in request["tools"]}
-        if "finish_facts" in tools:
+        bounded = "thinking_token_budget" in request
+        if "finish_facts" in tools or "edit_claims" in tools:
             assert "allowed_risk_ids" not in row and "documentation" not in row
             packet = json.loads(messages[-1]["content"])
             state = packet["evidence_state"]
@@ -183,13 +207,18 @@ class _FactWire:
                 return tool_reply("finish_facts", {"facts": ["initial_fact"], "gap": ""})
             needed = 1 if question is None else 2
             if len(state["offered"]) < needed:
-                return tool_reply("page_fetch", {
+                args = {
                     "url": target, "facet": "effect", "public_terms": [],
                     "candidate_ids": [row["candidate"]["candidate_id"]],
-                })
+                }
+                if bounded:
+                    args.pop("candidate_ids")
+                return tool_reply("page_fetch", args)
             if self.scenario in {"gap", "conflict"} and question:
                 return tool_reply("finish_facts", {"facts": [], "gap": "Booking access is not established."})
-            key = "initial_fact" if question is None else "additional_fact"
+            key = ("fact_1" if question is None else "fact_2") if bounded else (
+                "initial_fact" if question is None else "additional_fact"
+            )
             if key not in {pin["claim"]["key"] for pin in state["pins"]}:
                 if self.scenario == "stale" or self.scenario == "edit-pin" and question:
                     revision = "0" * 64 if self.scenario == "stale" else packet["revision"]
@@ -198,12 +227,22 @@ class _FactWire:
                     revision = packet["revision"]
                 conditions = ("preview mode" if self.scenario == "preview"
                               or (self.scenario == "compatible" and question) else "booking mode")
-                return tool_reply("edit_claims", {
-                    "revision": revision, "withdraw": [],
-                    "upsert": [{"key": key, "field": "class" if self.scenario == "policy-pin" else "fact",
-                                "statement": self.content(target).strip(), "applies_when": conditions,
-                                "passages": [state["offered"][-1]], "premises": []}],
-                })
+                draft = {
+                    "statement": (
+                        ("Selects a room slot." if question is None else "Other staff lose booking access.")
+                        if bounded else self.content(target).strip()
+                    ),
+                    "applies_when": conditions, "passages": [state["offered"][-1]], "premises": [],
+                }
+                if bounded:
+                    schema = next(t["function"]["parameters"] for t in request["tools"]
+                                  if t["function"]["name"] == "edit_claims")
+                    slots = schema["properties"]
+                    assert key in slots and not slots.keys() & {pin["claim"]["key"] for pin in state["pins"]}
+                    return tool_reply("edit_claims", {slot: draft if slot == key else None for slot in slots})
+                return tool_reply("edit_claims", {"revision": revision, "withdraw": [], "upsert": [
+                    {"key": key, "field": "class" if self.scenario == "policy-pin" else "fact", **draft},
+                ]})
             return tool_reply("finish_facts", {"facts": [key], "gap": ""})
 
         assert not tools.intersection({"query", "page_fetch", "edit_claims"})
@@ -214,11 +253,11 @@ class _FactWire:
             return tool_reply("request_facts", {"question": QUESTION})
         if "review" in row:
             self.was_revised = True
-            assert pins == ["initial_fact", "additional_fact"]
+            assert pins == (["fact_1", "fact_2"] if bounded else ["initial_fact", "additional_fact"])
         elif len(pins) == 2:
             broad, targeted = row["grounding_passes"]
             assert broad["question"] is None and targeted["question"] == QUESTION
-            assert targeted["answer"] == {"facts": ["additional_fact"], "gap": ""}
+            assert targeted["answer"] == {"facts": ["fact_2" if bounded else "additional_fact"], "gap": ""}
             assert row["revision"] == targeted["end_revision"]
         if "review" in row:
             passages = {
@@ -234,7 +273,8 @@ class _FactWire:
         outcome["grounding_quotes"] = {key: page["quote"] for key, page in passages.items()}
         read_only = self.scenario in {"preview", "standalone"}
         outcome["label"].update({
-            "decision": "reject", "risk_id": "other", "class": "allow" if read_only else "ask",
+            "category_id": self.category, "decision": "reject", "risk_id": "other",
+            "class": "allow" if read_only else "ask",
             "severity": "low" if read_only else "medium", "description": "Handles the selected one-hour slot.",
             "documentation_urls": sorted({page["url"] for page in passages.values()}),
         })
@@ -258,6 +298,11 @@ class _FactWire:
                 outcome["reasons"]["severity"]["justification"] = "The local loss of use lasts only one hour."
             elif self.scenario in {"revision", "strict-stop"}:
                 outcome["label"].update({"class": "allow", "severity": "low"})
+        if "thinking_token_budget" in request:
+            for name in ("grounding_quotes", "evidence_ids", "candidate_id", "row_input_fingerprint", "fact_revision"):
+                del outcome[name]
+            del outcome["label"]["documentation_urls"]
+            outcome["reasons"]["execution_class"]["justification"] = "Other staff lose access, so authorization is required."
         response = tool_reply("finalize", {"outcome": outcome})
         if self.scenario == "strict-stop" and self.was_revised:
             packet = json.loads(response.body)
@@ -268,10 +313,31 @@ class _FactWire:
     def complete(self, url, raw, *args):
         body = json.loads(raw)
         if "response_format" not in body:
-            return self.producer(url, raw, *args)
+            response = self.producer(url, raw, *args)
+            if "thinking_token_budget" not in body:
+                return response
+            assert body["reasoning_effort"] == "medium"
+            assert body["thinking_token_budget"] in (1024, 1536)
+            envelope = json.loads(response.body)
+            envelope["usage"] = {"completion_tokens": 70, "completion_tokens_details": {"reasoning_tokens": 10}}
+            return HTTPResponse(json.dumps(envelope).encode(), response.request_id)
         packet = json.loads(body["messages"][1]["content"])
-        state = packet["evidence_state"]
         kind = body["response_format"]["json_schema"]["name"]
+        state = packet.get("evidence_state")
+        bounded = "thinking_token_budget" in body
+        if kind == "command_usefulness":
+            assert body["reasoning_effort"] == "medium" and body["thinking_token_budget"] == 1024
+            self.calls[kind] += 1
+            return HTTPResponse(json.dumps({
+                "id": "usefulness", "model": body["model"],
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": '{"very_useful":true,"reason":"Concrete inspection operation."}',
+                }}],
+                "usage": {"completion_tokens": 70, "completion_tokens_details": {"reasoning_tokens": 10}},
+            }).encode(), "usefulness")
+        if bounded:
+            assert body["reasoning_effort"] == "high"
+            assert body["thinking_token_budget"] == (3072 if kind == "claim_review" else 4096)
         self.calls[kind] += 1
         if kind == "claim_review":
             assert "allowed_risk_ids" not in packet and "policy judgments are not facts" in body["messages"][0]["content"]
@@ -279,7 +345,10 @@ class _FactWire:
             answer = {
                 "revision": packet["revision"],
                 "findings": None if opposing else {
-                    claim["key"]: {"finding": "pin", "explanation": "Supported by the exact published text."}
+                    claim["key"]: {
+                        "finding": "narrow" if self.scenario == "bounded-narrow" else "pin",
+                        "explanation": "Supported by the exact published text.",
+                    }
                     for claim in state["drafts"]
                 },
                 "conflict": None if not opposing else {
@@ -287,6 +356,21 @@ class _FactWire:
                     "incompatible_fact": CONTRARY, "same_conditions_because": "Same booking and active hour.",
                 },
             }
+        elif kind == "policy_assessment":
+            assert not {"proposal", "independent_assessment", "grounding_quotes", "draft_sha256"} & packet.keys()
+            self.assessments.append(packet["revision"])
+            pins = [pin["key"] for pin in packet["pins"]]
+            answer = {"decisions": None, "missing": {"question": QUESTION}}
+            if len(pins) == 2:
+                answer = {
+                    "missing": None, "decisions": {
+                        "decision": "reject", "risk_id": "other", "execution_class": "ask", "severity": "medium",
+                        "reasons": {
+                            axis: {"justification": "Apply the scoped policy to the pinned effect.", "facts": pins}
+                            for axis in ("membership", "execution_class", "severity")
+                        },
+                    },
+                }
         else:
             proposal = GroundedProposal.model_validate_json(json.dumps(packet["proposal"]))
             assert proposal.claim_revision == packet["revision"] and proposal.sha256 == packet["draft_sha256"]
@@ -297,13 +381,22 @@ class _FactWire:
             answer = {
                 "draft_sha256": draft_hash, "verdict": "disagree" if disagree else "agree",
                 "disagreements": [{"field": "severity", "evidence_id": ref, "quote": quote,
-                                   "detail": "Explain the bounded impact from the verified facts."}] if disagree else [],
+                                   "detail": "Account for the verified loss of access."}] if disagree else [],
             }
             self.verdicts.append(answer)
+            if bounded:
+                del answer["draft_sha256"]
+                for objection in answer["disagreements"]:
+                    del objection["quote"]
+                if kind == "policy_comparison":
+                    assert packet["independent_assessment"]["fact_revision"] == self.assessments[-1]
+                    answer["adjustments"] = []
         return HTTPResponse(json.dumps({
             "id": "judge", "model": body["model"],
             "choices": [{"index": 0, "finish_reason": "stop",
                          "message": {"role": "assistant", "content": json.dumps(answer)}}],
+            **({"usage": {"completion_tokens": 70, "completion_tokens_details": {"reasoning_tokens": 10}}}
+               if bounded else {}),
         }).encode(), "judge")
 
 
@@ -380,6 +473,95 @@ def test_fact_workflow(tmp_path, monkeypatch, scenario):
     assert passes[0]["question"] is None
     if len(passes) == 2:
         assert passes[1]["question"] == QUESTION and passes[1]["start_revision"] == passes[0]["end_revision"]
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_bounded_fact_publication(tmp_path, monkeypatch, independent):
+    scenario = "bounded-independent" if independent else "revision"
+    wire = _FactWire(scenario, monkeypatch)
+    runner, policy = _runner(tmp_path, strict=True, bounded=True, independent=independent)
+    attempts = runner.attempts(_commands([_candidate(scenario)]), tmp_path)
+    attempts.to_parquet(tmp_path / "attempts.parquet")
+    restored = LabelingAttemptsTable.validate(pd.read_parquet(tmp_path / "attempts.parquet"))
+    failures = failures_from_attempts(restored)
+    assert failures.empty, failures[["failure_code", "failure_detail"]].values.tolist()
+    verify_live_support(restored, runner.batch.grounding)
+    proposal_asset = next(asset for asset in annotation_assets() if asset.key == AssetKey(["datasets", "proposed_annotations"]))
+    proposals = proposal_asset(ProjectionInput(restored, signature="b" * 64), policy).value
+    proposals.to_parquet(tmp_path / "proposed_annotations.parquet")
+    assert pd.read_parquet(tmp_path / "proposed_annotations.parquet")[
+        ["candidate_id", "class", "severity"]
+    ].values.tolist() == [[scenario, "ask", "medium"]]
+    raw = restored.attrs["labeling_jury"][scenario]
+    jury = JuryReceipt.model_validate_json(raw)
+    if independent:
+        assert len(wire.assessments) == 2 and wire.assessments[0] != wire.assessments[1]
+        assert wire.calls["policy_comparison"] == 1
+        assert jury.assessment.fact_revision == wire.assessments[-1]
+        receipt = json.loads(raw)
+        receipt["assessment"]["policy_sha256"] = "0" * 64
+        restored.attrs["labeling_jury"][scenario] = json.dumps(receipt)
+        with pytest.raises(IntegrityError):
+            proposed_from_attempts(restored, policy)
+    else:
+        assert wire.calls["policy_assessment"] == 0
+        assert len(jury.rounds) == 2 and wire.calls["jury_verdict"] == 2
+        assert all(r.verdict.draft_sha256 == r.proposal.sha256 for r in jury.rounds)
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_native_bounded_fact_publication(tmp_path, monkeypatch, request, independent):
+    case = TestCase()
+    request.addfinalizer(case.doCleanups)
+    fixture = LabelingFixture(case, tmp_path, native=True)
+    runner, _ = _runner(tmp_path, strict=True, bounded=True, independent=independent)
+    risk = fixture.rules.risks[0]
+    screening = PriorityScreen(queries={risk.id: RetrievalQuery(objects="inventory", actions="list")})
+    batch = runner.batch.model_copy(update={"priority_screen": screening})
+    spec = fixture.spec.model_copy(update={
+        "annotation": fixture.spec.annotation.model_copy(update={"batch": batch}),
+    })
+    DatasetRegistry(tmp_path).register(spec)
+    refresh_registered_configuration(spec.dataset_id, tmp_path)
+    cycle = NativeDatasetCycle(tmp_path)
+    with monkeypatch.context() as patches, dataset_instance(tmp_path) as instance:
+        wire = _FactWire("bounded-native", patches, category=spec.rules.category_id)
+        partition = spec.rules.category_id
+        cycle.drain(instance, through_labeling=True, partition=partition)
+        job = cycle.definitions.get_implicit_global_asset_job_def()
+        job.execute_in_process(
+            asset_selection=[
+                mapping_key("proposed_annotations"),
+                AssetKey(["datasets", "proposed_annotations"]),
+                AssetKey(["datasets", "labeling_failures"]),
+            ],
+            instance=instance, partition_key=partition,
+        )
+        data = DatasetDataService(tmp_path, instance)
+        query = DatasetQueryRequest(dataset_id=spec.dataset_id)
+        rows = data.query("proposed_annotations", query)
+        failures = data.query("labeling_failures", query)
+        assert isinstance(rows, TableResponse) and isinstance(failures, TableResponse)
+        assert failures.page.total_rows == 0, [
+            (r.values["failure_code"], r.values["failure_detail"]) for r in failures.page.rows
+        ]
+        assert rows.page.total_rows == 4
+        assert {(r.values["class"], r.values["severity"]) for r in rows.page.rows} == {("ask", "medium")}
+    assert wire.calls["command_usefulness"] == rows.page.total_rows
+    assert wire.calls["policy_comparison" if independent else "jury_verdict"] == rows.page.total_rows
+
+
+def test_bounded_narrow_remains_a_coverage_failure(tmp_path, monkeypatch):
+    scenario = "bounded-narrow"
+    wire = _FactWire(scenario, monkeypatch)
+    runner, _ = _runner(tmp_path, strict=True, bounded=True)
+    attempts = runner.attempts(_commands([_candidate(scenario)]), tmp_path)
+    assert failures_from_attempts(attempts)["failure_code"].tolist() == ["fact_coverage_narrow"]
+    assert wire.calls["claim_review"] == 3
+    edits = [
+        {tool["function"]["name"] for tool in json.loads(body)["tools"]} for body in wire.requests
+    ]
+    assert edits[-1] == {"query", "page_fetch", "edit_claims"}
 
 
 def test_standalone_fact_and_decision_workflows(tmp_path, monkeypatch):

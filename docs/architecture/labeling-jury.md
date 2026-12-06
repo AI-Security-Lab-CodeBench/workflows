@@ -72,6 +72,53 @@ frozen fact set and no crawling. New jury receipts use `incremental-facts-v2`.
 Historical `incremental-claims-v1` receipts remain readable under their original
 contract. Fact-set durability beyond one command pass is unchanged.
 
+#### Bounded inference and independent policy assessment
+
+On the Qwen4 gateway, opt in with `labeling.batch.jury.bounded_inference: true`
+and a strict alternate labeler in `plain` mode. Leave `decision_review`
+unset for the budget-only arm, or set it to `independent` for the combined
+arm. Independent assessment requires both incremental facts and bounded
+inference.
+
+| Call | Effort | Thinking tokens | Visible tokens |
+| --- | --- | ---: | ---: |
+| Defender lightweight | Medium | 1,024 | 512 |
+| Defender usefulness screen, when enabled | Medium | 1,024 | 512 |
+| Defender fact editing | Medium | 1,024 | 2,048 |
+| Defender proposal or revision | Medium | 1,536 | 2,048 |
+| Judge fact verification | High | 3,072 | 2,048 |
+| Judge independent assessment | High | 4,096 | 1,536 |
+| Judge exact endorsement | High | 4,096 | 1,024 |
+
+When a call offers several tools, the reservation covers its largest legal
+response. The row can spend at most 40,960 generated tokens and reserves
+mandatory calls before offering optional work. The budget journal charges
+reported completion tokens or the reservation when no usage is available.
+Resuming a journal counts completed calls once and retains charges for
+attempts whose usage was never recorded. See the attempt transcript for
+`generated_tokens_charged`, which includes the usefulness screen when one ran.
+The scorer is advisory; a scoring tree whose complete response cannot fit
+the proposal profile is omitted as a whole.
+
+The bounded format uses finite schemas for prose, references, collections
+and response variants. The host resolves exact citations and proposal
+digests; the model does not retype quotations. Fact edits use host-offered
+slots for new or unresolved drafts. Pins never appear in the edit schema.
+The inference gateway checks
+the rendered input plus reserved completion against the serving tokenizer
+and does not retry a bounded request. A row failing the request, schema or
+usage checks cannot publish from that generation.
+
+In independent mode the judge first sees the invocation, policy, verified
+pins and exact passages. It returns the three decisions and their bases,
+or one material fact question. A targeted crawl that changes the facts
+requires fresh assessment and composition. The defender's exact proposal
+is then reviewed against those facts and the independent assessment.
+Agreement on values does not endorse the proposal's explanations. An
+endorsement departing from the assessment needs a policy and pin explanation
+for every changed axis. Every revision requires a new endorsement; the
+receipt binds that endorsement to both the assessment and exact proposal.
+
 A stale draft or an attempt to edit a pin fails as `invalid_claim_transition`.
 A judge reply with neither findings nor a conflict fails as `judge_failed`.
 Neither produces a proposed annotation.
