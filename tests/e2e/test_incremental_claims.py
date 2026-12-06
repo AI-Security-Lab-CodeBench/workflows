@@ -207,13 +207,6 @@ class _FactWire:
         row = json.loads(messages[1]["content"])
         tools = {t["function"]["name"] for t in request["tools"]}
         bounded = "thinking_token_budget" in request
-        if "query" in tools:
-            query = next(t["function"] for t in request["tools"] if t["function"]["name"] == "query")
-            if bounded:
-                assert query["description"].endswith("approved publisher domains: example.org.")
-                assert query["parameters"]["required"] == ["query"]
-            else:
-                assert "site:<domain>" not in query["description"]
         if "finish_facts" in tools or "edit_claims" in tools:
             assert "allowed_risk_ids" not in row and "documentation" not in row
             packet = json.loads(messages[-1]["content"])

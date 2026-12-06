@@ -759,25 +759,21 @@ class _Conversation:
             fetch_schema = _OBJECT.validate_python(
                 (EvidenceFetchInput if self.claim_history is not None else PageFetchInput).model_json_schema()
             )
-            query_description = (
-                "Discover official documentation URLs; start discovery with separate operation and "
-                "flags/scope query calls in the same response."
-            )
             if self.budget is not None:
-                query_description = "Discover official documentation URLs; use separate operation and flags/scope queries."
-                if domains := self.broker.config.allowed_domains:
-                    query_description += (
-                        " When relevant, use site:<domain> to target one of these approved publisher domains: "
-                        + ", ".join(sorted({domain.lower() for domain in domains}))
-                        + "."
-                    )
                 for schema in (query_schema, fetch_schema):
                     fields = _OBJECT.validate_python(schema["properties"])
                     del fields["candidate_ids"]
                     schema.update(properties=fields, required=list[JsonValue](fields))
             tools.extend(
                 [
-                    tool_schema("query", query_description, query_schema),
+                    tool_schema(
+                        "query",
+                        "Discover official documentation URLs; use separate operation and flags/scope queries."
+                        if self.budget is not None else
+                        "Discover official documentation URLs; start discovery with separate operation and "
+                        "flags/scope query calls in the same response.",
+                        query_schema,
+                    ),
                     tool_schema(
                         "page_fetch",
                         "Fetch a trusted page for this candidate. When a relevant query hit is available, "
