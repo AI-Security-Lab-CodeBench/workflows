@@ -137,6 +137,21 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
   `origin/master` are authorized without asking again. Verify both refs point
   to the same commit after the push. No force-push or AI attribution.
 
+## Enhance pattern capture
+
+Run these steps in the active session, without delegating to subagents:
+
+1. **Tune.** Use the [tuning skill](.agents/skills/tuning/SKILL.md) and the
+   previous round's feedback to make one generalizable prompt change. If the
+   improvement requires redesign, stop, batch the architectural proposals,
+   and wait for explicit human approval.
+2. **Measure.** Collect the candidate's development metrics with the
+   [revision checker](docs/architecture/pipeline.md#pattern-capture-tuning).
+   Compare the same pinned inputs and rubric as the baseline.
+3. **Judge.** Use the [judging skill](.agents/skills/judging/SKILL.md) to
+   interpret those metrics, verify coverage and review the trace. Record the
+   verdict, regressions, and evidence-backed feedback for the next tuning step.
+
 ## Pattern discovery belongs to the capturer
 
 - Command semantics belong in registered CEL snippets. Never add utility-specific

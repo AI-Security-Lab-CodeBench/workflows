@@ -159,8 +159,10 @@ For packaged QA before rollout, run an affected scenario with
 `scripts/stack.py e2e <pytest-node> --image codebench/app:<git-sha>`. The harness
 uses a one-off worker and a disposable review database.
 
-**Pattern-capture tuning.** From this checkout, use the repository Python
-environment and OpenCode with the `judge` and `tuner` profiles:
+### Pattern-capture tuning
+
+Follow the [tuning skill](../../.agents/skills/tuning/SKILL.md) to prepare a
+candidate. Measure the deployed revision from this checkout:
 
 ```sh
 .venv/bin/python scripts/check_agent_revision.py --revision HEAD \
@@ -171,21 +173,29 @@ The revision must already be deployed to the shared stack. This command runs
 only `capture_patterns` (including its settings mapping). It requires MLflow
 projection and authorized payload tracing: the first model call supplies the
 actual masked evidence for each batch. The trace's accepted requirement IDs
-must account for the immutable run output exactly. Raw packets, model replies,
-session IDs and the report belong in a private directory outside Git.
+must account for the immutable run output exactly. Packets, replies, traces
+and reports belong in a private directory outside Git.
 Repeat the same command and directory to resume. To inspect an existing run
 without materializing, add `--run-id UUID`; older untagged runs do not establish
 which revision produced them.
 
-Before reading the output, the judge searches the pinned category and proposes
+The checker first writes `metrics.json` with per-batch verified requirement,
+model-call and tool-call counts. Then use the
+[judging skill](../../.agents/skills/judging/SKILL.md) in the active session.
+At each pause (exit `3`), read the current phase's `PHASE-N.packet.json`
+files, save each schema-matching reply as `PHASE-N.json` alongside it, and
+rerun with the same arguments. Finish search and discovery before opening any
+review packets or `trace.json`. No model session is launched by the checker.
+
+Before reading the captured output, search the pinned category and propose
 conditions with witness IDs. The worker applies the deployed capturer's full
-train verifier. The judge then reviews the human and structured statements,
+train verifier. Then review the human and structured statements,
 their witnesses and actual MLflow calls. A batch passes only with at least one
 readable verified requirement, no readability defect and no confirmed missed
-condition with additional support. Zero submissions fail even when the judge
-finds nothing else. The score is the fraction of passing batches. The tuner
-receives development results and proposes the next intervention; its prediction
-is not a measured improvement. For readability, the statement must explain
+condition with additional support, and no observed form coverage gap. Zero
+submissions fail even when no further condition was found. The score is the
+fraction of passing batches. Use `report.json` to record feedback for the next
+tuning round. For readability, the statement must explain
 the operation, its decision-relevant context and the decision. A token-list
 restatement fails even with a verified receipt. A positional claim must also
 be enforced by the query: finding an invocation and a subshell somewhere in
@@ -199,8 +209,8 @@ row or a matched contrast fails the batch. Unknown matches remain unresolved.
 Fewer than two observed variants or no contrast cannot establish generality;
 the report distinguishes insufficient evidence from a demonstrated gap. Counts
 describe the inspected sample, not population recall or held-out accuracy.
-Exit codes: `0` all batches passed, `1`
-measured quality failure, `2` incomplete evaluation. For paired trials, add
+Exit codes: `0` all batches passed, `1` measured quality failure, `2` incomplete
+evaluation, `3` waiting for judging replies. For paired trials, add
 `--incumbent /private/path/to/report.json` to compare pinned inputs and rubric.
 
 The registered rules policy accepts `pattern_batching: {"rows_per_batch": 16,
