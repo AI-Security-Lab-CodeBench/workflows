@@ -767,7 +767,9 @@ class _Conversation:
                     ),
                     tool_schema(
                         "page_fetch",
-                        "Fetch a trusted page for this candidate.",
+                        "Fetch a trusted page for this candidate. When a relevant query hit is available, "
+                        "copy its exact URL instead of constructing a URL."
+                        if self.budget is not None else "Fetch a trusted page for this candidate.",
                         fetch_schema,
                     ),
                 ]
