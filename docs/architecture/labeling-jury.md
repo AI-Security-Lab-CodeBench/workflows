@@ -105,6 +105,9 @@ and response variants. The host resolves exact citations and proposal
 digests; the model does not retype quotations. Fact edits use host-offered
 slots for new or unresolved drafts. Pins never appear in the edit schema.
 Descriptions, rationales and decision justifications must end with sentence punctuation.
+The gateway frames each XML tool parameter exactly so the native parser
+cannot turn separator whitespace into part of a bounded string. Nested JSON
+and standalone judge responses allow bounded separator whitespace.
 The inference gateway checks
 the rendered input plus reserved completion against the serving tokenizer
 and does not retry a bounded request. A row failing the request, schema or
