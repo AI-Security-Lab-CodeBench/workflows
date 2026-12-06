@@ -767,8 +767,8 @@ class _Conversation:
                     ),
                     tool_schema(
                         "page_fetch",
-                        "Fetch a trusted page for this candidate. Put the relevant query hit's ref in url "
-                        "(such as hit-0-1). If no relevant hit is available, use a known trusted URL."
+                        "Fetch a trusted page for this candidate. When a relevant query hit is available, "
+                        "copy its exact URL instead of constructing a URL."
                         if self.budget is not None else "Fetch a trusted page for this candidate.",
                         fetch_schema,
                     ),
@@ -1104,18 +1104,9 @@ class _Conversation:
                 ]
             result["page"] = page_result
         if result.get("discovery"):
-            if self.broker.discovery_refs:
-                result["discovery"] = [
-                    {"ref": ref, "url": hit.url, "snippet": hit.snippet}
-                    for ref, hit in receipt.discovery_refs().items()
-                ]
-                result["note"] = "Use a relevant hit's ref as page_fetch.url. Search hits are not evidence."
-            else:
-                result["note"] = "Search hits are discovery only. Fetch actual page text before citing."
+            result["note"] = "Search hits are discovery only. Fetch actual page text before citing."
         if receipt.error == "unverified_public_extraction_terms":
             result["note"] = "None of those terms was verified public. Reuse the trusted URL with public_terms=[]."
-        if receipt.error == "unknown_discovery_ref":
-            result["note"] = "Use a ref from a query result already shown for this row."
         if self.claim_history is not None and not self.offered_passages:
             result["evidence_status"] = "No citable passage yet. Discover or fetch evidence; do not propose a pin."
         result["remaining_grounding_calls"] = self.broker.limit - len(self.broker.history)
@@ -1500,19 +1491,16 @@ def _new_conversation(row: RowInput, model: _RowModel, out: Path, *, checkpoint_
     grounding_turns = model.config.maximum_grounding_turns
     capture = _ScoreCapture() if checkpoint_scoring else None
     grounding = out / "grounding"
-    jury = model.config.jury
-    bounded = jury is not None and jury.bounded_inference
     broker = LiveGrounding(
         model.config.grounding,
         model.execution.grounding,
         _ScoreGroundingFiles(grounding, capture) if capture is not None else GroundingFiles(grounding),
         grounding_turns * (1 if model.execution.solo is not None else _TOOLS_PER_TURN),
         trace_calls=True,
-        structured_fetch=jury is not None and jury.evidence_mode == "incremental",
-        discovery_refs=bounded,
+        structured_fetch=model.config.jury is not None and model.config.jury.evidence_mode == "incremental",
     )
     budget = None
-    if bounded:
+    if model.config.jury is not None and model.config.jury.bounded_inference:
         directories = journal.directories if journal else (out / "budget",)
         budget = RowBudget(directories[0], (*directories[1:], *prior_budget))
     conversation = _Conversation(model, row, out, broker, capture, journal, budget)
