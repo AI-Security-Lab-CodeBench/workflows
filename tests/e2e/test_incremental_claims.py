@@ -208,7 +208,7 @@ def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
         pass
 
     calls = Counter()
-    ids = ("recovered", "conflict", "compatible", "stale", "cross_row", "stale_judge", "unendorsed")
+    ids = ("recovered", "conflict", "compatible", "stale", "cross_row", "stale_judge", "empty_judge", "unendorsed")
     other_url = URL + "/supplement"
     contradiction = "In default mode inspect modifies metadata."
     other_mode = "In repair mode inspect modifies metadata."
@@ -304,7 +304,7 @@ def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
                     findings[claim.key] = dict(finding=disposition, explanation="Check scope and wording.")
             verdict = dict(
                 revision="0" * 64 if row == "stale_judge" else state.revision,
-                findings=None if conflict else findings,
+                findings=None if conflict or (row == "empty_judge" and state.pins) else findings,
                 conflict=conflict,
             )
         else:
@@ -389,6 +389,7 @@ def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
         "stale": "invalid_claim_transition",
         "cross_row": "invalid_claim_transition",
         "stale_judge": "invalid_claim_transition",
+        "empty_judge": "judge_failed",
         "unendorsed": "jury_invalid_verdict",
     }
     audit = failures.attrs["pinned_evidence_conflicts"]["conflict"]
@@ -405,6 +406,8 @@ def test_review_resume_audit_and_publication(tmp_path, monkeypatch):
     )
     assert calls["claim_review", "recovered"] == 2 and calls["jury_verdict", "conflict"] == 0
     assert calls["claim_review", "stale"] == calls["claim_review", "cross_row"] == 0
+    assert calls["claim_review", "empty_judge"] == 2
+    assert calls["jury_verdict", "empty_judge"] == calls["jury_verdict", "stale"] == 0
     before = calls.copy()
     replay = run(("recovered", "conflict"), "terminal", retry)
     assert (

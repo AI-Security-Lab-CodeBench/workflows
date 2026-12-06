@@ -51,6 +51,9 @@ to `max_reconciliation_rounds` further reviews are available. Keenable Fetch
 selects verbatim passages; each passage ID binds the candidate, fetch and
 exact offsets in the returned Markdown. The final jury judges the exact label,
 reasons, references and pinned revision. A stale write cannot change a pin.
+A stale defender edit fails as `invalid_claim_transition`. A judge reply with
+neither findings nor a conflict fails as `judge_failed`. Neither produces a
+proposed annotation.
 
 A confirmed contradiction under the same conditions is terminal:
 `labeling_failures` contains `pinned_evidence_conflict`. Its
