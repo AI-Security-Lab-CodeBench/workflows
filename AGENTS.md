@@ -137,7 +137,34 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
   `origin/master` are authorized without asking again. Verify both refs point
   to the same commit after the push. No force-push or AI attribution.
 
-## Enhance pattern capture
+## Tune labeling and rules separately
+
+One `/tune-pass` goal owns **either labeling or rules**, throughout every pass.
+Use `/tune-pass labeling` or `/tune-pass rules`, optionally followed by a focus.
+With no selector, use the single workload in the agreed plan. If both are
+requested without an order, ask which to run first. Keep other-workload inputs
+frozen: a questionable upstream label in a rules run is a finding to report,
+not permission to relabel. A labeling run never rebuilds or scores rules.
+
+- **Labeling:** implement and evaluate the labeler and its review flow on the
+  pinned labeling development cohort (`codebench_pipeline.labeling_eval
+  --split development` for the cohort evaluator). Follow the [labeling evaluation
+  contract](docs/architecture/labeling-jury.md#full-agent-comparison). Report
+  valid-label coverage and route accuracy separately, wrong automatic accepts,
+  false exclusions and producer/reviewer failures. Keep all cohort IDs in the
+  denominator. Don't use pattern-capture packets or their pass score.
+- **Rules:** keep reviewed labels and train inputs fixed. Evaluate the rule
+  stage named in the plan with its own evaluator. For pattern capture, use
+  the steps below; labeler or jury metrics cannot establish rule quality.
+
+For either workload, use the tuning and judging skills in the active session.
+Repeat tune → measure → judge while a concrete in-scope test could resolve an
+open question about the current architecture. Record each pass against the
+workload's own baseline. Stop with evidence of correct behavior or a
+demonstrated limit, or state why further authorized evaluation cannot resolve
+the question. A pass count or a missed threshold is not a stopping rule.
+
+### Enhance pattern capture
 
 Run these steps in the active session, without delegating to subagents:
 

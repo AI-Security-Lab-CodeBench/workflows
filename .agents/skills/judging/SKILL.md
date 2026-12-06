@@ -1,8 +1,25 @@
 ---
 name: judging
-description: Judge a pattern-capture revision using pinned development metrics, masked train evidence, verified receipts and MLflow traces. Use after measurement and before the next tuning step.
+description: Judge one labeling or rules revision using that workload's development metrics and receipts. Identify what the evidence establishes and what a further pass could test.
 ---
 # Judge a measured revision
+
+Judge only the workload selected for this goal. Record its revision, baseline,
+inputs, denominators, deltas and regressions. Use each verdict to decide whether
+another pass on the same architecture can resolve a concrete uncertainty.
+Keep scores, findings and proposed changes separate across workloads.
+
+**Labeling:** follow the [labeling evaluation contract](../../../docs/architecture/labeling-jury.md#full-agent-comparison).
+Use the labeling cohort, per-row attempts, reference decisions and review
+receipts. Count missing or invalid outputs; separate valid-label coverage from
+route accuracy and producer failures from reviewer failures. Cite the row or
+turn supporting the diagnosis. End the review here; the capture packets,
+requirements and pass score below do not apply.
+
+**Rules:** use the evaluator for the selected rules stage with reviewed labels
+held fixed. For pattern capture, use the following rubric.
+
+## Rules: pattern capture only
 
 Start with `metrics.json` in the private trial directory. Follow the
 [revision checker instructions](../../../docs/architecture/pipeline.md#pattern-capture-tuning)

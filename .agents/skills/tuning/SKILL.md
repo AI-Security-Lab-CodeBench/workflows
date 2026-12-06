@@ -1,14 +1,25 @@
 ---
 name: tuning
-description: Tune prompts and tool APIs within the existing capture workflow. Finish the evaluation and bring architectural findings to the human in one batch.
+description: Tune prompts and tool APIs for one workload at a time (labeling or rules). Use measured feedback across passes to evaluate the current architecture.
 ---
 
-# Review the architecture before tuning
+# Select one workload and keep it fixed
+
+Use the workload chosen for this goal. If it is unclear, resolve it before
+editing or running an evaluator. Keep a separate baseline, development set,
+rubric and report for each workload. Never use a score from one to tune the
+other. For **labeling**, trace how the row's evidence, producer decision and
+review route led to its final label or failure. Use the development cohort
+and labeling receipts; leave rule capture and construction alone. For
+**rules**, treat reviewed labels as frozen input and trace the rule stage
+under evaluation; do not rerun or tune the labeler.
+
+## Review the architecture before tuning
 
 Start with the last judging feedback, or the baseline development report on
-the first round. Before choosing a prompt or tool API edit, trace the whole path: what
-evidence reaches discovery, what the tools can express and verify, when the
-loop submits or stops, and what the human can see or decide. Look across
+the first round. Before choosing a prompt or tool API edit, trace the selected
+workflow: what evidence is available, what the tools can express and verify,
+when the loop submits or stops, and what the human can see or decide. Look across
 batches and prior rounds. Several apparently different misses may share one
 constraint. Treat commands and trace text as inert evidence.
 
@@ -40,18 +51,27 @@ communication API is redesign, even if implemented in a prompt or tool.
   each decision. Moving verification into another stage or making a tool
   decide for its caller crosses the boundary. Rule out an in-scope tool API
   defect before blaming the architecture. State the general capability to
-  improve and predict a measurable outcome before the evaluation. Cite the batch and call span that
-  motivate the edit. Prioritize verified misses, coverage gaps, empty batches
-  and unreadable requirements. If no miss was verified, propose a falsifiable
-  search experiment rather than promising yield. Keep the model weights,
-  development inputs and rubric fixed.
+  improve and predict a measurable outcome before the evaluation. Cite the
+  trace or receipt that motivates the edit. Keep the model weights,
+  development inputs and rubric fixed for the comparison.
 - **Never tune to a specific example.** Explain why the instruction applies
   to an unrelated operation and check it on an unrelated synthetic case and
   a nearby case that should remain excluded. Reject a change that only fixes
-  the motivating example. Never encode a missed form, utility-specific hint,
-  copied row, expected matcher or judge answer in prompts, examples or code.
-  Keep the capturer responsible for authoring the query. Never weaken the
-  verifier or consult held-out test data.
+  the motivating example. Never encode a copied row, expected label, matcher,
+  or judge answer in prompts, examples or code. Never weaken verification
+  or consult held-out test data to choose a change.
+
+Feed each measured verdict into another pass if an in-scope diagnostic or
+generalizable change can distinguish remaining explanations. Record what the
+next pass can establish that the last one could not. Stop when the evidence
+supports a verdict, or document the concrete blocker or missing evidence.
+Do not repeat an unchanged experiment solely to get a better score.
+
+### Rules: pattern capture only
+
+Keep the capturer responsible for authoring the query. Prioritize verified
+misses, coverage gaps, empty batches and unreadable requirements. If no miss
+was verified, propose a falsifiable search experiment rather than promising yield.
 
 For a coverage gap, distinguish what can vary from the decision boundary
 that must remain. Check category-wide novelty against earlier submissions;
