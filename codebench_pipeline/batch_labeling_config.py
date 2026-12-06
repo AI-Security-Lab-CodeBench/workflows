@@ -24,6 +24,18 @@ class JuryConfig(TypedConfig):
     evidence_mode: Literal["fixed", "incremental"] = Field(
         default="fixed", exclude_if=lambda value: value == "fixed"
     )
+    decision_review: Literal["proposal_only", "independent"] = Field(
+        default="proposal_only", exclude_if=lambda value: value == "proposal_only"
+    )
+    bounded_inference: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def incremental_options(self) -> "JuryConfig":
+        if self.evidence_mode != "incremental" and (self.bounded_inference or self.decision_review == "independent"):
+            raise ValueError("Bounded inference and independent policy review require incremental facts")
+        if self.decision_review == "independent" and not self.bounded_inference:
+            raise ValueError("Independent policy review requires bounded inference")
+        return self
 
 
 class ClusterSample(ConfigArtifact):
@@ -63,6 +75,8 @@ class BatchLabelingConfig(BatchPromptConfig):
 
     @model_validator(mode="after")
     def guarded_requires_capacity(self) -> "BatchLabelingConfig":
+        if self.jury is not None and self.jury.bounded_inference and self.labeler_model is None:
+            raise ValueError("Bounded inference requires a strict alternate labeler")
         if self.labeler_model is not None and self.inference_mode != "plain":
             raise PydanticCustomError("strict_producer_transport", "An alternate labeler requires plain inference")
         if self.uses_guarded_transport and self.capacity is None:

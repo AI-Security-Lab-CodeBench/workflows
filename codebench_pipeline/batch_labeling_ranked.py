@@ -7,7 +7,12 @@ from typing import Final, Literal
 
 from pydantic import JsonValue, TypeAdapter
 
-from codebench_pipeline.batch_labeling import BatchExecution, annotate_batches_bound, screen_quality_packet
+from codebench_pipeline.batch_labeling import (
+    BatchExecution,
+    LabelingGeneration,
+    annotate_batches_bound,
+    screen_quality_packet,
+)
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.command_shortlist import RankedCommand
 from codebench_pipeline.dataset_finalization import normalized_command
@@ -71,6 +76,11 @@ class RankedLabeling:
     maximum_context_characters: int
     execution: BatchExecution = BatchExecution(None)
     ranks: list[RankedCommand] | None = None
+    generation: LabelingGeneration | None = None
+
+    @property
+    def screen_root(self) -> Path:
+        return self.out / "screen"
 
     def _commit_packet_evidence(self, packet_path: Path) -> None:
         root = self.out.resolve()
@@ -120,6 +130,7 @@ class RankedLabeling:
                 path,
                 maximum_context_characters=self.maximum_context_characters,
                 execution=self.execution,
+                screen_root=self.screen_root,
             )
 
         return self.run_packets(candidates, weights, source_failures, run_packet)
@@ -181,7 +192,7 @@ class RankedLabeling:
                 routable = [row for row in packet if routes[row.candidate_id]]
                 ratings = screen_quality_packet(
                     routable, self.rules, self.model, self.config, self.execution,
-                    self.maximum_context_characters, self.out / "screen",
+                    self.maximum_context_characters, self.screen_root, self.generation,
                 )
                 screened += len(ratings)
                 for row, rating in zip(routable, ratings, strict=True):

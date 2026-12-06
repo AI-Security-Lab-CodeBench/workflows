@@ -102,6 +102,7 @@ class DatasetReleaseConfig(ConfigArtifact):
     collection: LabelingSources
     grounding: ReleaseGroundingConfig
     expected_jury_binding: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    require_independent_assessment: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property
     def digest(self) -> Digest:

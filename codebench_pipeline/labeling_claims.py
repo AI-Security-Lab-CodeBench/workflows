@@ -12,6 +12,7 @@ ClaimText = Annotated[str, Field(min_length=1, max_length=800)]
 FACT_CONTRACT = "incremental-facts-v2"
 type ClaimField = Literal["syntax", "description", "membership", "class", "severity", "fact"]
 type Finding = Literal["pin", "narrow", "missing"]
+_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class _Record(BaseModel):
@@ -177,6 +178,41 @@ class RowClaims(_Record):
             "Previously pinned claim keys only. Use [] in the first wave or when citing a passage directly."
         )
         return TypeAdapter(dict[str, JsonValue]).validate_python(schema)
+
+    def bounded_edit_schema(self) -> dict[str, JsonValue]:
+        existing = {draft.key for draft in self.drafts}
+        occupied = existing | {pin.claim.key for pin in self.pins}
+        keys = sorted(existing) if existing else [
+            f"fact_{index}" for index in range(1, len(occupied) + 3) if f"fact_{index}" not in occupied
+        ][:2]
+        definitions = _OBJECT.validate_python(self.edit_schema(facts_only=True)["$defs"])
+        draft = _OBJECT.validate_python(definitions["ClaimDraft"])
+        fields = _OBJECT.validate_python(draft["properties"])
+        del fields["key"], fields["field"]
+        alternatives: list[JsonValue] = [
+            {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False},
+            {"type": "null"},
+        ]
+        if existing:
+            alternatives.append({"const": "withdraw"})
+        return _OBJECT.validate_python({
+            "type": "object",
+            "properties": {key: {"anyOf": alternatives} for key in keys},
+            "required": keys,
+            "additionalProperties": False,
+        })
+
+    def bounded_edit(self, arguments: dict[str, JsonValue]) -> DraftChange:
+        return DraftChange(
+            revision=self.revision,
+            upsert=tuple(
+                ClaimDraft.model_validate_json(
+                    _OBJECT.dump_json({**value, "key": key, "field": "fact"})
+                )
+                for key, value in arguments.items() if isinstance(value, dict)
+            ),
+            withdraw=tuple(key for key, value in arguments.items() if value == "withdraw"),
+        )
 
     @model_validator(mode="after")
     def verify_state(self) -> Self:

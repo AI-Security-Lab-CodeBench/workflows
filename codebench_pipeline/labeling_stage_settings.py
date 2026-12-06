@@ -52,15 +52,20 @@ class ProposalRules(ConfigArtifact):
     classes: Annotated[tuple[ClassName, ...], Field(min_length=1)]
     severities: Annotated[tuple[SeverityName, ...], Field(min_length=1)]
     expected_jury_binding: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    require_independent_assessment: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @classmethod
-    def from_rules(cls, rules: CategoryRules, *, expected_jury_binding: str | None = None) -> Self:
+    def from_rules(
+        cls, rules: CategoryRules, *, expected_jury_binding: str | None = None,
+        require_independent_assessment: bool = False,
+    ) -> Self:
         return cls(
             category_id=rules.category_id,
             risks=tuple(RiskRoute.from_rule(risk) for risk in rules.risks),
             classes=tuple(rule.name for rule in rules.classes),
             severities=tuple(rule.name for rule in rules.severities),
             expected_jury_binding=expected_jury_binding,
+            require_independent_assessment=require_independent_assessment,
         )
 
 

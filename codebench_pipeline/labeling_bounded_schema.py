@@ -1,0 +1,121 @@
+"""Finite wire schemas for Qwen4's bounded JSON and single-call XML grammars."""
+
+import json
+from typing import Final
+
+from pydantic import JsonValue
+
+from codebench_pipeline.agent_events import InferenceError
+from codebench_pipeline.labeling_strict_schema import OBJECT
+
+# Exclude control characters and JSON/XML string delimiters; printable ASCII
+# and Russian text cost at most two UTF-8 bytes per allowed code point.
+_ASCII: Final = r"[!#-;=?-\[\]-~]"
+_ASCII_PROSE: Final = r"[ !#-;=?-\[\]-~]"
+_PROSE: Final = r"[ !#-;=?-\[\]-~А-Яа-яЁё]"
+_COMPLETE_SENTENCE: Final = frozenset({"justification", "detail"})
+_TEXT_BYTES: Final = {
+    "statement": 96, "applies_when": 64, "justification": 128, "detail": 96,
+    "description": 256, "rationale": 192, "grounding_rationale": 192, "explanation": 96,
+    "question": 192, "gap": 192, "incompatible_fact": 96, "same_conditions_because": 96,
+    "failure_detail": 192, "reason": 96,
+}
+_ASCII_BYTES: Final = {"query": 180, "url": 256, "failure_code": 32, "public_terms": 24}
+_COUNTS: Final = {
+    "upsert": 2, "withdraw": 4, "passages": 2, "premises": 2, "facts": 2,
+    "opposing_passages": 2, "public_terms": 2, "disagreements": 2,
+}
+
+
+class OutputBoundExceeded(InferenceError):
+    """The offered response cannot fit its visible-output reservation."""
+
+
+def _literal_size(value: JsonValue) -> int:
+    return len(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode())
+
+
+def finite_schema(
+    schema: dict[str, JsonValue], *, visible: int, tool_name: str | None = None,
+) -> dict[str, JsonValue]:
+    """Prove a conservative visible-token upper bound before inference.
+
+    Qwen's byte-fallback vocabulary uses at least one byte per ordinary
+    output token. Explicit grammar permits at most one whitespace byte at
+    each separator. Include the XML wrapper, reasoning delimiter and EOS.
+    """
+    definitions = OBJECT.validate_python(schema.get("$defs", {}))
+
+    def limit(
+        node: dict[str, JsonValue], field: str, *, xml: bool = False,
+    ) -> tuple[dict[str, JsonValue], int]:
+        if isinstance(reference := node.get("$ref"), str):
+            return limit(OBJECT.validate_python(definitions[reference.removeprefix("#/$defs/")]), field, xml=xml)
+        if "const" in node:
+            return {"enum": [node["const"]]}, _literal_size(node["const"])
+        if isinstance(values := node.get("enum"), list) and values:
+            return {"enum": values}, max(map(_literal_size, values))
+        if isinstance(variants := node.get("anyOf"), list) and variants:
+            sizes = [limit(OBJECT.validate_python(item), field, xml=xml) for item in variants]
+            return {"anyOf": [item for item, _ in sizes]}, max(size for _, size in sizes)
+        match node.get("type"):
+            case "object":
+                properties = OBJECT.validate_python(node["properties"])
+                result: dict[str, JsonValue] = {}
+                size = 4
+                for name, child in properties.items():
+                    result[name], maximum = limit(OBJECT.validate_python(child), name)
+                    if xml:
+                        tag = f"<parameter={name}></parameter>"
+                        size += len(tag.encode()) + 3 + maximum
+                    else:
+                        size += _literal_size(name) + 6 + maximum
+                return {
+                    "type": "object", "properties": result,
+                    "required": list[JsonValue](result), "additionalProperties": False,
+                }, size
+            case "array":
+                count = node.get("maxItems")
+                if field in _COUNTS:
+                    count = min(count, _COUNTS[field]) if isinstance(count, int) else _COUNTS[field]
+                if not isinstance(count, int):
+                    raise InferenceError(f"No bounded collection limit for {field}")
+                if not count:
+                    return {"type": "array", "items": {"type": "null"}, "maxItems": 0}, 3
+                item, size = limit(OBJECT.validate_python(node["items"]), field)
+                return {
+                    "type": "array", "items": item, "minItems": node.get("minItems", 0), "maxItems": count,
+                }, 4 + count * (3 + size)
+            case "string":
+                minimum = node.get("minLength", 0)
+                minimum = minimum if isinstance(minimum, int) else 0
+                if field in _TEXT_BYTES:
+                    size = _TEXT_BYTES[field]
+                    if field in _COMPLETE_SENTENCE:
+                        pattern = f"^(?:{_ASCII_PROSE}{{1,{size - 1}}}|{_PROSE}{{1,{size // 2 - 1}}})[.!?]$"
+                    else:
+                        pattern = f"^(?:{_ASCII_PROSE}{{{minimum},{size}}}|{_PROSE}{{{minimum},{size // 2}}})$"
+                    return {"type": "string", "pattern": pattern}, size + 2
+                if field in _ASCII_BYTES:
+                    size = _ASCII_BYTES[field]
+                    alphabet = _PROSE if field == "query" else _ASCII
+                    maximum = size // 2 if field == "query" else size
+                    return {"type": "string", "pattern": f"^{alphabet}{{{minimum},{maximum}}}$"}, size + 2
+                if node.get("pattern") == r"^[a-f0-9]{64}$":
+                    return {"type": "string", "pattern": node["pattern"]}, 66
+                if node.get("pattern") == r"^[a-z][a-z0-9_]{0,47}$":
+                    return {"type": "string", "pattern": node["pattern"]}, 50
+                raise InferenceError(f"No bounded string limit for {field}")
+            case "boolean":
+                return {"type": "boolean"}, 5
+            case "null":
+                return {"type": "null"}, 4
+            case _:
+                raise InferenceError(f"No bounded representation for {field}")
+
+    wire, maximum = limit(schema, "output", xml=tool_name is not None)
+    if tool_name is not None:
+        maximum += len(tool_name) + 51
+    if maximum + 12 > visible:
+        raise OutputBoundExceeded(f"Finite {tool_name or 'JSON'} output requires {maximum + 12} tokens; reserved {visible}")
+    return wire

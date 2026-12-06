@@ -164,7 +164,10 @@ def annotation_assets() -> list[AssetsDefinition]:
         mapped_config: ProposalRules,
     ) -> Output[DataFrame[ProposedAnnotationsTable]]:
         if labeling_attempts.cached is not None:
-            verify_jury_support(labeling_attempts.attempts, expected_binding=mapped_config.expected_jury_binding)
+            verify_jury_support(
+                labeling_attempts.attempts, expected_binding=mapped_config.expected_jury_binding,
+                require_independent_assessment=mapped_config.require_independent_assessment,
+            )
             cached = model_records(labeling_attempts.cached, LabelDecision)
             if {label.candidate_id: label for label in cached} != attempted_machine_labels(
                 labeling_attempts.attempts
