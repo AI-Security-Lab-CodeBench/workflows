@@ -1,6 +1,8 @@
 import json
 from collections import Counter
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import httpx
 import pandas as pd
@@ -36,6 +38,71 @@ from codebench_pipeline.stage_configuration import (
     ScopedBatchConfig,
 )
 from codebench_pipeline.storage import IntegrityError
+
+
+def test_gateway_tool_failure_receipts(tmp_path, monkeypatch):
+    schema = "Required tool call did not match the offered function schema"
+    limit = "Required tool call exceeded its output token budget"
+    private = "synthetic-private-upstream-detail"
+    responses = {
+        "schema": {"error": {"code": "422", "message": schema}},
+        "limit": {"error": {"code": "422", "message": limit}},
+        "unknown": {"error": {"code": "422", "message": private}},
+        "extra": {"error": {"code": "422", "message": schema, "debug": private}},
+    }
+    calls = Counter()
+
+    class Gateway(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert self.path == "/v1/chat/completions" and body["tool_choice"] == "required"
+            row = json.loads(body["messages"][1]["content"])["candidate"]["candidate_id"]
+            calls[row] += 1
+            self.send_response(422)
+            self.end_headers()
+            self.wfile.write(json.dumps(responses[row]).encode())
+
+    model, rules = remote_model(), make_rules()
+    batch = batch_config(tmp_path).model_copy(update={
+        "inference_mode": "plain", "capacity": None,
+        "jury": JuryConfig(model=model.model_copy(update={"structured_output": "json_schema"}), evidence_mode="incremental"),
+    })
+    settings = ScopedAnnotationConfig(
+        model=model, batch=ScopedBatchConfig.model_validate(batch.model_dump(exclude={"retry_revision"}))
+    )
+    runner = GuardedLabeling(
+        GuardedLabelingConfig.project(settings, rules), batch,
+        BatchExecution.bind(None, GroundingCredentials(keenable="synthetic-key"), batch),
+    )
+    commands = validated_frame([
+        {**make_candidate(row).model_dump(mode="json"), "source_weight": 1.0,
+         "filter_decision": "eligible", "filter_reason": "synthetic"}
+        for row in responses
+    ], FilteredCommandsTable)
+    with HTTPServer(("127.0.0.1", 0), Gateway) as server:
+        monkeypatch.setenv("CODEBENCH_INFERENCE_GATEWAY", f"http://127.0.0.1:{server.server_port}/v1")
+        monkeypatch.setenv("CODEBENCH_LITELLM_API_KEY", "synthetic-gateway-key")
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            attempts = runner.attempts(commands, tmp_path)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert calls == dict.fromkeys(responses, 1)
+    policy = ProposalRules.from_rules(rules, expected_jury_binding=runner.execution.nonsecret_binding(batch, model))
+    assert proposed_from_attempts(attempts, policy).empty
+    failures = failures_from_attempts(attempts)
+    generic = "Model request failed: HTTPError (HTTP 422)."
+    expected = {"schema": f"Model request failed (HTTP 422): {schema}.",
+                "limit": f"Model request failed (HTTP 422): {limit}.", "unknown": generic, "extra": generic}
+    assert dict(zip(failures.candidate_id, failures.failure_detail, strict=True)) == expected
+    for row in failures.itertuples():
+        assert row.failure_code == "endpoint_error" and row.label is None
+        receipt = tmp_path / row.attempt_evidence_reference
+        for name in ("receipt.json", "response.json", "transcript.json"):
+            assert json.loads(receipt.with_name(name).read_bytes())["failure_detail"] == expected[row.candidate_id]
+    assert all(private.encode() not in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
 
 
 def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch):
