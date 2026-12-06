@@ -93,7 +93,19 @@ class Fixture(BaseHTTPRequestHandler):
             else:
                 assert payload["tool_choice"] == "auto"
                 grammar = json.loads(payload["structured_outputs"]["structural_tag"])
-                assert grammar["format"]["content"]["max_whitespace_cnt"] == 1
+                assert grammar["format"]["content"] == {"type": "sequence", "elements": [
+                    {
+                        "type": "tag", "begin": "<parameter=ok>", "end": "</parameter>\n",
+                        "content": {
+                            "type": "json_schema", "json_schema": {"type": "boolean"},
+                            "style": "json", "max_whitespace_cnt": 1,
+                        },
+                    },
+                    {
+                        "type": "tag", "begin": "<parameter=note>", "end": "</parameter>\n",
+                        "content": {"type": "regex", "pattern": "^[a-z]{1,8}$"},
+                    },
+                ]}
         with self.gate:
             self.starts.append(tag)
             if tag == "fail-always":
@@ -133,7 +145,11 @@ class Fixture(BaseHTTPRequestHandler):
                         "role": "assistant", "content": None,
                         "tool_calls": [{
                             "id": "call_1", "type": "function",
-                            "function": {"name": "submit", "arguments": '{"ok":true}'},
+                            "function": {
+                                "name": "submit", "arguments": json.dumps(
+                                    {"ok": True, "note": "complete"} if tag.startswith("bounded-") else {"ok": True},
+                                ),
+                            },
                         }],
                     }
                 if tag in {"length-always", "length-text", "length-auto", "bounded-length"} or (
@@ -304,7 +320,9 @@ class ProxyTest(unittest.TestCase):
             "tool_choice": "required", "tools": [{"type": "function", "function": {
                 "name": "submit", "strict": True,
                 "parameters": {
-                    "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
+                    "type": "object",
+                    "properties": {"ok": {"type": "boolean"}, "note": {"type": "string", "pattern": "^[a-z]{1,8}$"}},
+                    "required": ["ok", "note"],
                     "additionalProperties": False,
                 },
             }}],

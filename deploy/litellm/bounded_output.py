@@ -5,16 +5,56 @@ import re
 from typing import Any, cast
 
 
+def _literal(value: str) -> dict[str, object]:
+    return {"type": "const_string", "value": value}
+
+
+def _schema_format(schema: object) -> dict[str, object]:
+    return {"type": "json_schema", "json_schema": schema, "style": "json", "max_whitespace_cnt": 1}
+
+
+def _parameter_value(schema: dict[str, Any]) -> dict[str, object]:
+    if "anyOf" in schema:
+        return {"type": "or", "elements": [_parameter_value(branch) for branch in schema["anyOf"]]}
+    if "enum" in schema:
+        return {"type": "or", "elements": [
+            _literal(value if isinstance(value, str) else json.dumps(value, separators=(",", ":")))
+            for value in schema["enum"]
+        ]}
+    if schema.get("type") == "string":
+        pattern = schema.get("pattern")
+        if not isinstance(pattern, str):
+            raise ValueError("Bounded Qwen XML strings require a pattern")
+        return {"type": "regex", "pattern": pattern}
+    return _schema_format(schema)
+
+
+def _xml_parameters(schema: dict[str, Any]) -> dict[str, object]:
+    if "anyOf" in schema:
+        return {"type": "or", "elements": [_xml_parameters(branch) for branch in schema["anyOf"]]}
+    # The native XML schema format permits whitespace inside parameter tags.
+    # Qwen's parser can keep it as value data, invalidating raw strings.
+    # Frame each value exactly; only nested JSON needs separator whitespace.
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or set(properties) != set(schema.get("required", [])):
+        raise ValueError("Bounded Qwen XML requires a fixed set of parameters")
+    elements = [
+        {
+            "type": "tag", "begin": f"<parameter={name}>",
+            "content": _parameter_value(value), "end": "</parameter>\n",
+        }
+        for name, value in properties.items()
+    ]
+    return {"type": "sequence", "elements": elements} if elements else _literal("")
+
+
 def bounded_output(fields: dict[str, object]) -> tuple[dict[str, object], dict[str, object]]:
     """Return client fields plus the grammar sent in the trusted upstream body."""
     tools = fields.get("tools")
 
-    def schema_format(schema: object, style: str) -> dict[str, object]:
-        return {"type": "json_schema", "json_schema": schema, "style": style, "max_whitespace_cnt": 1}
-
     if not isinstance(tools, list):
         response = cast(dict[str, dict[str, object]], fields["response_format"])
-        tag = {"type": "structural_tag", "format": schema_format(response["json_schema"]["schema"], "json")}
+        tag = {"type": "structural_tag", "format": _schema_format(response["json_schema"]["schema"])}
         return {**fields, "response_format": tag}, {}
 
     offered = cast(list[dict[str, dict[str, Any]]], tools)
@@ -35,8 +75,8 @@ def bounded_output(fields: dict[str, object]) -> tuple[dict[str, object], dict[s
         if forced is None or name == forced:
             alternatives.append({
                 "type": "tag", "begin": f"<tool_call>\n<function={name}>\n",
-                "content": schema_format(function["parameters"], "qwen_xml"),
-                "end": "\n</function>\n</tool_call>",
+                "content": _xml_parameters(function["parameters"]),
+                "end": "</function>\n</tool_call>",
             })
     if not alternatives:
         raise ValueError("Unknown bounded Qwen forced tool")
