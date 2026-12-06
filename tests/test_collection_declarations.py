@@ -104,7 +104,7 @@ class CollectionDeclarationTests(TestCase):
 
         assert resolved.batch is not None
         self.assertEqual((resolved.batch.row_concurrency, resolved.batch.maximum_grounding_turns), (32, 5))
-        self.assertEqual(resolved.model.model, "qwen38-27b-fp8")
+        self.assertEqual(resolved.model.model, "qwen4-35b-a3b-fp8")
         self.assertEqual(resolved.model.base_url, "http://litellm:4000/v1")
         self.assertEqual(resolved.model.api_key_env, "CODEBENCH_LITELLM_API_KEY")
         self.assertEqual(resolved.batch.inference_mode, "plain")

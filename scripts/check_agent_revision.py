@@ -373,7 +373,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", default="HEAD")
     parser.add_argument("--category", required=True, type=str)
-    parser.add_argument("--model", default="qwen38-27b-fp8", help="Expected registered model, never a model override")
+    parser.add_argument("--model", default="qwen4-35b-a3b-fp8", help="Expected registered model, never a model override")
     parser.add_argument("--trial-dir", required=True)
     parser.add_argument("--run-id", help="Inspect a persisted run instead of materializing")
     parser.add_argument("--incumbent", help="Compare against a private report from the same frozen evaluation")

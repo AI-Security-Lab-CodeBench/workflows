@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import Final
 
 import httpx
-from gateway_auth import QWEN_MODEL
 from prometheus_client.parser import text_string_to_metric_families
 
 _RUNNING: Final = "vllm:num_requests_running"
@@ -30,7 +29,7 @@ class Load:
     observed_at: float
 
 
-def parse_load(text: str, started: float, cache_age: int) -> Load:
+def parse_load(text: str, started: float, cache_age: int, model_name: str) -> Load:
     values: dict[str, dict[str, float]] = {}
     oldest_age = float(cache_age)
     now = time.time()
@@ -40,7 +39,7 @@ def parse_load(text: str, started: float, cache_age: int) -> Load:
         if metric.type != "gauge":
             raise ValueError("Invalid scheduler gauge type")
         for sample in metric.samples:
-            if sample.labels.get("model_name") != QWEN_MODEL:
+            if sample.labels.get("model_name") != model_name:
                 continue
             engine = sample.labels.get("engine")
             value = sample.value
@@ -71,13 +70,14 @@ def parse_load(text: str, started: float, cache_age: int) -> Load:
 
 
 class QwenTelemetry:
-    def __init__(self, base: str, key: str | None, max_kv_percent: int) -> None:
+    def __init__(self, base: str, key: str | None, max_kv_percent: int, model_name: str) -> None:
         self.url = base.removesuffix("/v1") + "/metrics"
         self.tokenize_url = base.removesuffix("/v1") + "/tokenize"
         self.headers = {"Accept": "text/plain", "Cache-Control": "no-cache"}
         if key:
             self.headers["Authorization"] = f"Bearer {key}"
         self.max_kv = max_kv_percent / 100
+        self.model_name = model_name
         self.load: Load | None = None
 
     async def check_context(self, fields: dict[str, object], total: int) -> int:
@@ -133,7 +133,7 @@ class QwenTelemetry:
                     if len(body) + len(chunk) > _MAX_BYTES:
                         raise ValueError("Scheduler metrics are too large")
                     body.extend(chunk)
-        return parse_load(body.decode(), started, int(age))
+        return parse_load(body.decode(), started, int(age), self.model_name)
 
     async def monitor(self, wake: Callable[[], None]) -> None:
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:

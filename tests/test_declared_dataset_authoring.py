@@ -400,7 +400,7 @@ class DeclaredDatasetAuthoringTests(TestCase):
         restored = registry.get_snapshot(inherited.dataset_id)
         batch = require_declared_annotation(restored.annotation)
 
-        self.assertEqual(restored.annotation.model.model, "qwen38-27b-fp8")
+        self.assertEqual(restored.annotation.model.model, "qwen4-35b-a3b-fp8")
         self.assertEqual(restored.annotation.model.base_url, "http://litellm:4000/v1")
         self.assertEqual(restored.annotation.model.api_key_env, "CODEBENCH_LITELLM_API_KEY")
         self.assertEqual(

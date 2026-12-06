@@ -100,6 +100,8 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     dns:
       - ${CODEBENCH_DNS_SERVER:-1.1.1.1}
+    ports:
+      - "0.0.0.0:4000:4000"
     volumes:
       - litellm-data:/var/lib/codebench-litellm
     networks:

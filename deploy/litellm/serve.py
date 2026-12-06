@@ -47,7 +47,7 @@ def main() -> None:
     admin = os.environ["LITELLM_MASTER_KEY"]
     if len(worker) < 32 or len(admin) < 32 or worker == admin:
         raise SystemExit("Set distinct inference and LiteLLM administrator keys of at least 32 characters")
-    from gateway_auth import available_models
+    from gateway_auth import QWEN_MODEL, available_models
 
     models = available_models()
     config = cast(ProxyConfig, yaml.safe_load(_CONFIG.read_text(encoding="utf-8")))  # pyright: ignore[reportUnknownMemberType]
@@ -78,6 +78,7 @@ def main() -> None:
         telemetry=QwenTelemetry(
             backend.geturl(), os.environ.get("CODEBENCH_QWEN_API_KEY"),
             integer_setting("CODEBENCH_QWEN_MAX_KV_PERCENT", 50, "50"),
+            model_name=os.environ.get("CODEBENCH_QWEN_METRICS_MODEL") or QWEN_MODEL,
         ),
     )
     uvicorn.run(app, host="0.0.0.0", port=4000, workers=1, access_log=False, timeout_graceful_shutdown=890)

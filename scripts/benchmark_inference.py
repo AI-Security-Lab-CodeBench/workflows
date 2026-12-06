@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import httpx2
 
-MODEL = "qwen38-27b-fp8"
+MODEL = "qwen4-35b-a3b-fp8"
 WORDS = "alpha bronze cedar delta elm fern granite harbor iris jade kelp linen maple nickel olive".split()
 WORKLOAD = {
     "discovery": (400, 512),

@@ -79,8 +79,11 @@ loopback-only tunnel when the engine is remote. PostgreSQL, MinIO and the
 pipeline communicate over service DNS on an internal bridge. Webserver and daemon
 also have ordinary outbound bridge access. PostgreSQL and MinIO do not.
 Workers send inference to `http://litellm:4000/v1` on the internal bridge.
-The proxy publishes no host port. Only LiteLLM receives the real upstream
-address, port and credential through `CODEBENCH_LITELLM_ENV_FILE`. Configure
+LiteLLM also publishes TCP `4000` on all IPv4 interfaces of the Docker host.
+Use `http://<docker-host>:4000/v1` with model `qwen4-35b-a3b-fp8` and the
+inference bearer key. The listener uses plaintext HTTP; restrict network access
+to trusted clients. Only LiteLLM receives the upstream address, port and
+credential through `CODEBENCH_LITELLM_ENV_FILE`. Configure
 authentication or network access on the Qwen server itself to prevent direct
 access from network peers. External lookups use `CODEBENCH_DNS_SERVER`
 (default `1.1.1.1`). See [shared inference](docs/architecture/shared-inference.md)
