@@ -110,6 +110,8 @@ Descriptions, rationales and decision justifications must end with sentence punc
 The gateway frames each XML tool parameter exactly so the native parser
 cannot turn separator whitespace into part of a bounded string. Nested JSON
 and standalone judge responses allow bounded separator whitespace.
+For alternative XML branches, the gateway exposes the parameter types to the
+native parser while the decoder and validator still enforce the alternatives.
 The inference gateway checks
 the rendered input plus reserved completion against the serving tokenizer
 and does not retry a bounded request. A row failing the request, schema or

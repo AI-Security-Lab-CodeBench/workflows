@@ -48,6 +48,22 @@ def _xml_parameters(schema: dict[str, Any]) -> dict[str, object]:
     return {"type": "sequence", "elements": elements} if elements else _literal("")
 
 
+def _parser_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    if "anyOf" not in schema:
+        return schema
+    # The native parser reads field types from root properties only. Keep the
+    # original branches in the decoding grammar and the caller's validator.
+    fields: dict[str, list[dict[str, Any]]] = {}
+    for branch in schema["anyOf"]:
+        for name, value in _parser_schema(branch)["properties"].items():
+            values = fields.setdefault(name, [])
+            if value not in values:
+                values.append(value)
+    return {**schema, "properties": {
+        name: values[0] if len(values) == 1 else {"anyOf": values} for name, values in fields.items()
+    }}
+
+
 def bounded_output(fields: dict[str, object]) -> tuple[dict[str, object], dict[str, object]]:
     """Return client fields plus the grammar sent in the trusted upstream body."""
     tools = fields.get("tools")
@@ -71,13 +87,14 @@ def bounded_output(fields: dict[str, object]) -> tuple[dict[str, object], dict[s
         name = function["name"]
         if not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,47}", name) is None:
             raise ValueError("Invalid bounded Qwen tool name")
-        upstream.append({**tool, "function": {**function, "strict": False}})
+        schema = function["parameters"]
         if forced is None or name == forced:
             alternatives.append({
                 "type": "tag", "begin": f"<tool_call>\n<function={name}>\n",
-                "content": _xml_parameters(function["parameters"]),
+                "content": _xml_parameters(schema),
                 "end": "</function>\n</tool_call>",
             })
+        upstream.append({**tool, "function": {**function, "strict": False, "parameters": _parser_schema(schema)}})
     if not alternatives:
         raise ValueError("Unknown bounded Qwen forced tool")
     tag = {
