@@ -771,7 +771,9 @@ class _Conversation:
         if self.claim_history is not None:
             state = self.claim_history.replay()
             state.require_complete(
-                set(outcome.evidence_ids), latest_evidence_reviewed=set(state.offered) == self.offered_passages.keys()
+                set(outcome.evidence_ids),
+                latest_evidence_reviewed=set(state.offered) == self.offered_passages.keys(),
+                claim_review_open=self.claim_review_open,
             )
             pages = {k: pg for pg in pages.values() for k in extracted_passages(candidate, pg)}
         support, docs = row.support(outcome, pages, self.broker.config)

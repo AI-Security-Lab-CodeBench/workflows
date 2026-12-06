@@ -217,7 +217,9 @@ class RowClaims(_Record):
             }
         )
 
-    def require_complete(self, references: set[str], *, latest_evidence_reviewed: bool = True) -> None:
+    def require_complete(
+        self, references: set[str], *, latest_evidence_reviewed: bool = True, claim_review_open: bool = True
+    ) -> None:
         if self.conflict:
             raise IntegrityError("Cannot finalize a row with a pinned evidence conflict.")
         pinned = {pin.claim.field for pin in self.pins}
@@ -227,13 +229,17 @@ class RowClaims(_Record):
             blockers.append("Judge has not reviewed the latest evidence.")
         if missing:
             blockers.append(
-                f"Missing pin fields: {', '.join(missing)}. Coverage uses the pinned claim's field, not its key. "
-                "For each missing field, submit a supported draft with that field via edit_claims; "
-                "use a fresh key if the old key is already pinned."
+                f"Missing pin fields: {', '.join(missing)}. Coverage uses the pinned claim's field, not its key."
             )
+            if claim_review_open:
+                blockers.append("For each missing field, submit a supported draft with that field via edit_claims; "
+                                "use a fresh key if the old key is already pinned.")
         if self.drafts:
             blockers.append("Outstanding drafts must also be resolved before submitting a label.")
         if blockers:
+            if not claim_review_open:
+                blockers.append("No claim reviews remain. Use finalize with label=null, a failure_code and "
+                                "failure_detail, no evidence IDs and no supporting quotes.")
             raise IntegrityError(" ".join(blockers))
         if references != {ref for pin in self.pins for ref in pin.claim.passages}:
             raise IntegrityError("Final citations differ from the pinned passages")

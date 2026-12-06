@@ -18,7 +18,6 @@ from test_batch_labeling import (
     tool_reply,
 )
 
-from codebench_pipeline.batch_labeling import annotate_batches
 from codebench_pipeline.batch_labeling_config import JuryConfig
 from codebench_pipeline.category_rules import SharedLabelingPolicy
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, validated_frame
@@ -105,7 +104,8 @@ def test_gateway_tool_failure_receipts(tmp_path, monkeypatch):
     assert all(private.encode() not in path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
 
 
-def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rounds", [2, 1], ids=["can-revise", "reviews-exhausted"])
+def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkeypatch, rounds):
     candidate = make_candidate("calendar").model_copy(
         update={
             "command": "shiftboard postpone evening",
@@ -131,7 +131,8 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
         )
 
     def defender(_url, raw, *_args):
-        messages = json.loads(raw)["messages"]
+        request = json.loads(raw)
+        messages = request["messages"]
         row = json.loads(messages[1]["content"])
         if "review" in row:
             proposal = row["proposal"]
@@ -169,6 +170,17 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
                 if state["pins"]:
                     assert "Missing pin fields: membership, class." in last_result["error"]
                     assert "field, not its key" in last_result["error"]
+                    tools = {t["function"]["name"] for t in request["tools"]}
+                    if rounds == 1:
+                        assert "edit_claims" not in tools and "finalize" in tools
+                        error = last_result["error"]
+                        assert "Outstanding drafts" in error and "edit_claims" not in error
+                        assert "No claim reviews remain. Use finalize with label=null" in error
+                        outcome = submitted(row, [])
+                        outcome.update(label=None, grounding_rationale="", failure_code="unresolved_drafts",
+                                       failure_detail=error)
+                        return tool_reply("finalize", {"outcome": outcome})
+                    assert "edit_claims" in tools and "via edit_claims" in last_result["error"]
                     claims = {"taxonomy": statements["membership"], "class": "Ask: " + reason}
                 drafts = [
                     dict(
@@ -247,17 +259,37 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
     monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", defender)
     model = remote_model()
     batch = batch_config(tmp_path).model_copy(
-        update={"jury": JuryConfig(model=model, evidence_mode="incremental")}
+        update={"jury": JuryConfig(model=model, evidence_mode="incremental", max_reconciliation_rounds=rounds)}
     )
     execution = BatchExecution(None, GroundingCredentials(keenable="synthetic-key"), jury=Reviewer())
     shared = SharedLabelingPolicy.model_validate_json(
         (Path(__file__).resolve().parents[2] / "business-configs/labeling/policy.json").read_bytes()
     )
     rules = make_rules().model_copy(update={"classes": shared.classes, "severities": shared.severities})
-    (attempt,) = annotate_batches([candidate], rules, model, batch, tmp_path, execution=execution)
-    assert attempt.label is not None, attempt.failure_detail
-    assert (attempt.label.decision, attempt.label.risk_id, attempt.label.class_) == ("reject", "other", "ask")
-    receipt = json.loads((tmp_path / attempt.attempt_evidence_reference).with_name("jury.json").read_bytes())
+    settings = ScopedAnnotationConfig(
+        model=model, batch=ScopedBatchConfig.model_validate(batch.model_dump(exclude={"capacity", "retry_revision"}))
+    )
+    runner = GuardedLabeling(GuardedLabelingConfig.project(settings, rules), batch, execution)
+    commands = validated_frame(
+        [{**candidate.model_dump(mode="json"), "source_weight": 1.0,
+          "filter_decision": "eligible", "filter_reason": "synthetic"}], FilteredCommandsTable
+    )
+    attempts = runner.attempts(commands, tmp_path)
+    (attempt,) = attempts.itertuples()
+    receipt_path = tmp_path / attempt.attempt_evidence_reference
+    policy = ProposalRules.from_rules(rules, expected_jury_binding=execution.nonsecret_binding(batch, model))
+    proposals = proposed_from_attempts(attempts, policy)
+    if rounds == 1:
+        assert attempt.label is None and attempt.failure_code == "unresolved_drafts"
+        assert not receipt_path.with_name("jury.json").exists()
+        history = ClaimHistory.model_validate_json(receipt_path.with_name("claims.json").read_bytes())
+        assert len(history.waves) == 1 + rounds
+        assert [draft.field for draft in history.replay().drafts] == ["class"]
+        assert proposals.empty
+        assert failures_from_attempts(attempts).failure_code.tolist() == ["unresolved_drafts"]
+        return
+    assert proposals[["decision", "risk_id", "class"]].values.tolist() == [["reject", "other", "ask"]]
+    receipt = json.loads(receipt_path.with_name("jury.json").read_bytes())
     unsupported, first, second = receipt["claims"]["waves"]
     assert unsupported["passages"] == [] and unsupported["review"]["findings"][0]["finding"] == "missing"
     assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["membership"] == "pin"
