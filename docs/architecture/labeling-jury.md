@@ -104,6 +104,8 @@ The bounded format uses finite schemas for prose, references, collections
 and response variants. The host resolves exact citations and proposal
 digests; the model does not retype quotations. Fact edits use host-offered
 slots for new or unresolved drafts. Pins never appear in the edit schema.
+Targeted fact completion returns verified keys or a nonblank gap. The
+initial crawl can also report a gap alongside the verified keys.
 Descriptions, rationales and decision justifications must end with sentence punctuation.
 The gateway frames each XML tool parameter exactly so the native parser
 cannot turn separator whitespace into part of a bounded string. Nested JSON

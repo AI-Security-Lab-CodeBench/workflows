@@ -734,17 +734,14 @@ class _Conversation:
         final_turn = not (grounding_open or tree is not None or edit_open or request_open)
         terminator = "finish_facts" if self.phase == "crawl" else "finalize"
         if self.phase == "crawl":
-            fact_schema = _OBJECT.validate_python(FactAnswer.model_json_schema())
-            if self.budget is not None:
-                fields = _OBJECT.validate_python(fact_schema["properties"])
-                facts = _OBJECT.validate_python(fields["facts"])
-                keys: list[JsonValue] = [pin.claim.key for pin in self.claims().pins]
-                fields["facts"] = (
-                    {**facts, "items": {"enum": keys}} if keys else {**facts, "maxItems": 0}
-                )
-                fact_schema["properties"] = fields
             tools: list[dict[str, JsonValue]] = []
             if not pending_drafts:
+                fact_schema = (
+                    FactAnswer.bounded_schema([pin.claim.key for pin in self.claims().pins],
+                                              targeted=self.question is not None)
+                    if self.budget is not None
+                    else _OBJECT.validate_python(FactAnswer.model_json_schema())
+                )
                 tools.append(tool_schema("finish_facts", "Return the verified fact keys or unresolved gap.", fact_schema))
         else:
             tools = [self.finalize_tool()]
