@@ -96,12 +96,17 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
                     },
                 )
             (ref,) = state["offered"]
-            if not state["pins"] or state["findings"]:
-                claims = {"class": "Ask: " + reason} if state["pins"] else statements
+            last_result = json.loads(messages[-2]["content"])
+            if not state["pins"] or "error" in last_result:
+                claims = statements
+                if state["pins"]:
+                    assert "Missing pin fields: membership, class." in last_result["error"]
+                    assert "field, not its key" in last_result["error"]
+                    claims = {"taxonomy": statements["membership"], "class": "Ask: " + reason}
                 drafts = [
                     dict(
                         key=k,
-                        field=k,
+                        field={"membership": "description", "taxonomy": "membership"}.get(k, k),
                         statement=v,
                         applies_when="selected shift",
                         passages=[ref],
@@ -190,7 +195,8 @@ def test_rejected_operation_still_needs_execution_authorization(tmp_path, monkey
     assert unsupported["passages"] == [] and unsupported["review"]["findings"][0]["finding"] == "missing"
     assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["membership"] == "pin"
     assert {f["key"]: f["finding"] for f in first["review"]["findings"]}["class"] == "narrow"
-    assert second["passages"] == first["passages"] and second["review"]["findings"][0]["finding"] == "pin"
+    assert second["passages"] == first["passages"]
+    assert {f["key"]: f["finding"] for f in second["review"]["findings"]} == {"class": "pin", "taxonomy": "pin"}
     assert [(r["proposal"]["label"]["class"], r["verdict"]["verdict"]) for r in receipt["rounds"]] == [
         ("allow", "disagree"),
         ("ask", "agree"),
