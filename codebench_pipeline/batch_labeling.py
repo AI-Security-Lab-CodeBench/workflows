@@ -53,7 +53,7 @@ from codebench_pipeline.inference_capacity import (
     ContextBudgetExceeded,
     guarded_complete,
 )
-from codebench_pipeline.labeling_bounded_schema import OutputBoundExceeded, finite_schema
+from codebench_pipeline.labeling_bounded_schema import OutputBoundExceeded, finite_schema, fits_fetch_url
 from codebench_pipeline.labeling_budget import (
     ASSESS,
     EDIT,
@@ -623,7 +623,7 @@ class _Conversation:
             return ()
         return tuple(dict.fromkeys(
             hit.url for receipt in self.broker.history for hit in receipt.discovery
-            if hit.url.isascii() and len(hit.url) <= 256
+            if fits_fetch_url(hit.url)
         ))
 
     @property
