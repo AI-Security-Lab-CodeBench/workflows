@@ -12,7 +12,8 @@ _OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 _TEXT: Final = TypeAdapter(str, config=ConfigDict(strict=True))
 _MESSAGES: Final = TypeAdapter(list[dict[str, JsonValue]])
 _CALLS: Final = TypeAdapter(tuple[ToolCall, ...])
-_TOOLS: Final = frozenset({"query", "page_fetch", "score_tree"})
+_FETCH_TOOLS: Final = frozenset({"page_fetch", "fetch_discovered"})
+_TOOLS: Final = frozenset({"query", "score_tree"}) | _FETCH_TOOLS
 
 
 class _Frozen(BaseModel):
@@ -61,11 +62,11 @@ class ProducerEvidence(_Frozen):
             raise IntegrityError("Producer evidence transcript does not match its row binding or digest")
 
     def citable_passages(self) -> dict[str, OfferedPassages]:
-        """Only successful page_fetch results can authorize a citation."""
+        """Only successful page fetch results can authorize a citation."""
         pages: dict[str, OfferedPassages] = {}
         for delivery in self.deliveries:
             for observation in delivery.observations:
-                if observation.tool != "page_fetch":
+                if observation.tool not in _FETCH_TOOLS:
                     continue
                 result = _OBJECT.validate_json(observation.content)
                 if result.get("error") is not None or "page" not in result:

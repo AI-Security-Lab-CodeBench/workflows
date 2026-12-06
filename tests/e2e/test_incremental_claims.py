@@ -26,6 +26,7 @@ from test_batch_labeling import (
 )
 
 from codebench_pipeline import batch_labeling as engine
+from codebench_pipeline import live_grounding
 from codebench_pipeline.batch_labeling_config import JuryConfig, PriorityScreen
 from codebench_pipeline.batch_labeling_protocol import RowInput
 from codebench_pipeline.category_rules import SharedLabelingPolicy
@@ -154,9 +155,10 @@ class FixtureCrash(RuntimeError):
 
 
 class _FactWire:
-    def __init__(self, scenario, monkeypatch, *, category=None):
+    def __init__(self, scenario, monkeypatch, *, category=None, discovered=False):
         self.scenario = scenario
         self.category = category or make_rules().category_id
+        self.discovered = discovered
         self.calls = Counter()
         self.verdicts = []
         self.crashed = False
@@ -169,6 +171,16 @@ class _FactWire:
         )
         monkeypatch.setattr("codebench_pipeline.batch_labeling.guarded_complete", self.producer)
         monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", self.complete)
+        if discovered:
+            retrieve = live_grounding._retrieve
+
+            async def retrieve_fixture(key, operation, maximum, observe):
+                if isinstance(operation.request, live_grounding.QueryInput):
+                    self.calls["discover"] += 1
+                    return (live_grounding.LiveHit(url=URL, snippet=BASIC),)
+                return await retrieve(key, operation, maximum, observe)
+
+            monkeypatch.setattr(live_grounding, "_retrieve", retrieve_fixture)
 
     def fetch(self, req):
         url = json.loads(req.content)["urls"][0]
@@ -225,6 +237,17 @@ class _FactWire:
                 }
                 if bounded:
                     args.pop("candidate_ids")
+                if self.discovered and question is None:
+                    if "fetch_discovered" not in tools:
+                        return tool_reply("query", {"query": "select room slot documentation"})
+                    schema = next(t["function"]["parameters"] for t in request["tools"]
+                                  if t["function"]["name"] == "fetch_discovered")
+                    validator = Draft202012Validator(schema)
+                    assert validator.is_valid(args)
+                    assert not validator.is_valid({**args, "url": SUPPLEMENT})
+                    assert "page_fetch" in tools
+                    self.calls["fetch_discovered"] += 1
+                    return tool_reply("fetch_discovered", args)
                 return tool_reply("page_fetch", args)
             if self.scenario in {"gap", "conflict"} and question:
                 return tool_reply("finish_facts", {"facts": [], "gap": "Booking access is not established."})
@@ -257,7 +280,7 @@ class _FactWire:
                 ]})
             return tool_reply("finish_facts", {"facts": [key], "gap": ""})
 
-        assert not tools.intersection({"query", "page_fetch", "edit_claims"})
+        assert not tools.intersection({"query", "page_fetch", "fetch_discovered", "edit_claims"})
         state = row["evidence_state"]
         pins = [pin["claim"]["key"] for pin in state["pins"]]
         self.calls["compose", "review" in row] += 1
@@ -550,7 +573,7 @@ def test_native_bounded_fact_publication(tmp_path, monkeypatch, request, indepen
     refresh_registered_configuration(spec.dataset_id, tmp_path)
     cycle = NativeDatasetCycle(tmp_path)
     with monkeypatch.context() as patches, dataset_instance(tmp_path) as instance:
-        wire = _FactWire("bounded-native", patches, category=spec.rules.category_id)
+        wire = _FactWire("bounded-native", patches, category=spec.rules.category_id, discovered=independent)
         partition = spec.rules.category_id
         cycle.drain(instance, through_labeling=True, partition=partition)
         job = cycle.definitions.get_implicit_global_asset_job_def()
@@ -574,6 +597,8 @@ def test_native_bounded_fact_publication(tmp_path, monkeypatch, request, indepen
         assert {(r.values["class"], r.values["severity"]) for r in rows.page.rows} == {("ask", "medium")}
     assert wire.calls["command_usefulness"] == rows.page.total_rows
     assert wire.calls["policy_comparison" if independent else "jury_verdict"] == rows.page.total_rows
+    if independent:
+        assert wire.calls["discover"] == wire.calls["fetch_discovered"] == wire.calls["fetch", URL] == rows.page.total_rows
 
 
 def test_bounded_narrow_remains_a_coverage_failure(tmp_path, monkeypatch):

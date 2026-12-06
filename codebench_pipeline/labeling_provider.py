@@ -37,7 +37,9 @@ class _Wire(BaseModel):
 
 
 class _Function(_Wire):
-    name: Literal["finalize", "query", "page_fetch", "score_tree", "edit_claims", "finish_facts", "request_facts"]
+    name: Literal[
+        "finalize", "query", "page_fetch", "fetch_discovered", "score_tree", "edit_claims", "finish_facts", "request_facts",
+    ]
     description: str
     parameters: dict[str, JsonValue]
 
