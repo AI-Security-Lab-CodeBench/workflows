@@ -141,10 +141,13 @@ affected synthetic E2E: a Parquet read or an asset-group screenshot tests neithe
 
 Run these steps in the active session, without delegating to subagents:
 
-1. **Tune.** Use the [tuning skill](.agents/skills/tuning/SKILL.md) and the
-   previous round's feedback to make one generalizable prompt change. If the
-   improvement requires redesign, stop, batch the architectural proposals,
-   and wait for explicit human approval.
+1. **Tune.** Use the [tuning skill](.agents/skills/tuning/SKILL.md) to review
+   the whole capture architecture before choosing a prompt edit. If the
+   evidence suggests bottlenecks, present **all of them to the human at once**
+   in one prioritized batch, including suspected causes and open questions.
+   Do this in the current round, before another experiment. If redesign is
+   needed, stop and wait for explicit approval. Prompt-only changes that
+   generalize within the existing design need no approval.
 2. **Measure.** Collect the candidate's development metrics with the
    [revision checker](docs/architecture/pipeline.md#pattern-capture-tuning).
    Compare the same pinned inputs and rubric as the baseline.
