@@ -376,7 +376,9 @@ class _FactWire:
             if len(pins) == 2:
                 answer = {
                     "missing": None, "decisions": {
-                        "decision": "reject", "risk_id": "other", "execution_class": "ask", "severity": "medium",
+                        "decision": "reject", "risk_id": "other",
+                        "execution_class": "allow" if self.scenario == "bounded-independent" else "ask",
+                        "severity": "medium",
                         "reasons": {
                             axis: {"justification": "Apply the scoped policy to the pinned effect.", "facts": pins}
                             for axis in ("membership", "execution_class", "severity")
@@ -402,7 +404,16 @@ class _FactWire:
                     del objection["quote"]
                 if kind == "policy_comparison":
                     assert packet["independent_assessment"]["fact_revision"] == self.assessments[-1]
-                    answer["adjustments"] = []
+                    basis = {"justification": "Shared access changes under the policy.", "facts": [packet["pin_keys"][-1]]}
+                    answer["adjustments"] = {"execution_class": basis} if self.scenario == "bounded-independent" else {}
+                    validator = Draft202012Validator(body["response_format"]["json_schema"]["schema"])
+                    assert validator.is_valid(answer)
+                    assert not validator.is_valid({**answer, "adjustments": {"severity": basis}})
+                    assert validator.is_valid({**answer, "verdict": "disagree", "adjustments": {}, "disagreements": [
+                        {"field": "class", "evidence_id": ref, "detail": "Scope needs review."},
+                    ]})
+                    if self.scenario == "bounded-independent":
+                        assert not validator.is_valid({**answer, "adjustments": {}})
         return HTTPResponse(json.dumps({
             "id": "judge", "model": body["model"],
             "choices": [{"index": 0, "finish_reason": "stop",
@@ -510,6 +521,8 @@ def test_bounded_fact_publication(tmp_path, monkeypatch, independent):
         assert len(wire.assessments) == 2 and wire.assessments[0] != wire.assessments[1]
         assert wire.calls["policy_comparison"] == 1
         assert jury.assessment.fact_revision == wire.assessments[-1]
+        adjustment, = jury.rounds[-1].verdict.adjustments
+        assert adjustment.axis == "execution_class"
         receipt = json.loads(raw)
         receipt["assessment"]["policy_sha256"] = "0" * 64
         restored.attrs["labeling_jury"][scenario] = json.dumps(receipt)
