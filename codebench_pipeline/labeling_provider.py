@@ -207,7 +207,7 @@ class StrictSolo:
                 for name, function in tools.items()
             ]
             outgoing["parallel_tool_calls"] = False
-            return SoloTurn(OBJECT.dump_json(outgoing), self.model.model, schemas)
+            return SoloTurn(OBJECT.dump_json(outgoing), self.model.model, schemas, isinstance(request.tool_choice, _Forced))
         except (ValueError, KeyError, RecursionError):
             raise InferenceError("Invalid strict alternate-labeler request schema") from None
 
@@ -217,6 +217,7 @@ class SoloTurn:
     body: bytes
     model: str
     schemas: dict[str, dict[str, JsonValue]]
+    forced: bool
 
     def validate(self, raw: bytes) -> None:
         try:
@@ -226,8 +227,7 @@ class SoloTurn:
             choice = completion.choices[0]
             calls = choice.message.tool_calls
             if (
-                not completion.is_complete
-                or choice.finish_reason != "tool_calls"
+                not completion.finished_tool_call(forced=self.forced)
                 or choice.message.content not in (None, "")
                 or len(calls) != 1
                 or not calls[0].id.strip()
