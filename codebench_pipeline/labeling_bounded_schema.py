@@ -13,7 +13,9 @@ from codebench_pipeline.labeling_strict_schema import OBJECT
 _ASCII: Final = r"[!#-;=?-\[\]-~]"
 _ASCII_PROSE: Final = r"[ !#-;=?-\[\]-~]"
 _PROSE: Final = r"[ !#-;=?-\[\]-~А-Яа-яЁё]"
-_COMPLETE_SENTENCE: Final = frozenset({"justification", "detail"})
+_COMPLETE_SENTENCE: Final = frozenset({
+    "justification", "detail", "description", "rationale", "grounding_rationale", "failure_detail",
+})
 _TEXT_BYTES: Final = {
     "statement": 96, "applies_when": 64, "justification": 128, "detail": 96,
     "description": 256, "rationale": 192, "grounding_rationale": 192, "explanation": 96,

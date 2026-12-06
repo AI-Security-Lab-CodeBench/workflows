@@ -271,8 +271,9 @@ class JuryGate:
                 if self.bounded:
                     instructions += (
                         " Submit the values and selected fact keys. The host derives exact quotations "
-                        "and publisher URLs from those keys. Justify each value in one complete sentence "
-                        "ending in punctuation, up to 64 characters with Russian text or 128 with ASCII."
+                        "and publisher URLs from those keys. Write complete sentences ending in punctuation. "
+                        "With Russian text, use at most 128 characters for the description, 96 per rationale, "
+                        "and 64 per justification; ASCII permits twice as many."
                     )
                 latest = revise(f"{system}\n\n{instructions}", revision_input, revision_requests)
             except (ValueError, IntegrityError, ContextBudgetExceeded, RecursionError):

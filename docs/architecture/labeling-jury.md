@@ -104,6 +104,7 @@ The bounded format uses finite schemas for prose, references, collections
 and response variants. The host resolves exact citations and proposal
 digests; the model does not retype quotations. Fact edits use host-offered
 slots for new or unresolved drafts. Pins never appear in the edit schema.
+Descriptions, rationales and decision justifications must end with sentence punctuation.
 The inference gateway checks
 the rendered input plus reserved completion against the serving tokenizer
 and does not retry a bounded request. A row failing the request, schema or

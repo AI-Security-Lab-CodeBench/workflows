@@ -562,9 +562,10 @@ class _Conversation:
         if self.budget is not None:
             system += (
                 "\nIn the bounded finalize schema, supply facts by key. The host fills row IDs, version, "
-                "citation IDs, verbatim quotations and publisher URLs from those fact keys. Write each "
-                "justification as one short, complete sentence ending in punctuation (at most 64 characters "
-                "with Russian text, or 128 with ASCII). Use no double quotes or backslashes."
+                "citation IDs, verbatim quotations and publisher URLs from those fact keys. Write complete "
+                "sentences ending in punctuation. With Russian text, use at most 128 characters for the "
+                "description, 96 per rationale, and 64 per justification; ASCII permits twice as many. "
+                "Use no double quotes or backslashes."
             )
         tree = self.available_tree
         if tree is not None and self.budget is not None:
