@@ -177,7 +177,11 @@ class _FactWire:
             async def retrieve_fixture(key, operation, maximum, observe):
                 if isinstance(operation.request, live_grounding.QueryInput):
                     self.calls["discover"] += 1
-                    return (live_grounding.LiveHit(url=URL, snippet=BASIC),)
+                    return (
+                        live_grounding.LiveHit(url=URL, snippet=BASIC),
+                        live_grounding.LiveHit(url=f'{URL}/"quoted"', snippet="An unrepresentable result."),
+                        live_grounding.LiveHit(url=f"{URL}/{'a' * 257}", snippet="An overlong result."),
+                    )
                 return await retrieve(key, operation, maximum, observe)
 
             monkeypatch.setattr(live_grounding, "_retrieve", retrieve_fixture)
@@ -243,6 +247,7 @@ class _FactWire:
                     schema = next(t["function"]["parameters"] for t in request["tools"]
                                   if t["function"]["name"] == "fetch_discovered")
                     validator = Draft202012Validator(schema)
+                    assert schema["properties"]["url"]["enum"] == [URL]
                     assert validator.is_valid(args)
                     assert not validator.is_valid({**args, "url": SUPPLEMENT})
                     assert "page_fetch" in tools

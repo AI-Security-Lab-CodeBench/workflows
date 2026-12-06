@@ -1,6 +1,7 @@
 """Finite wire schemas for Qwen4's bounded JSON and single-call XML grammars."""
 
 import json
+import re
 from typing import Final
 
 from pydantic import JsonValue
@@ -28,6 +29,10 @@ _COUNTS: Final = {
     "upsert": 2, "withdraw": 4, "passages": 2, "premises": 2, "facts": 2,
     "opposing_passages": 2, "public_terms": 2, "disagreements": 2,
 }
+
+
+def fits_fetch_url(url: str) -> bool:
+    return re.fullmatch(rf"{_ASCII}{{1,{_ASCII_BYTES['url']}}}", url) is not None
 
 
 class OutputBoundExceeded(InferenceError):
