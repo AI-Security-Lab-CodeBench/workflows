@@ -1,10 +1,10 @@
 # Shared inference
 
-Production Compose runs one LiteLLM process with a single
-`qwen38-27b-fp8` client alias. The backend now serves Qwen4-35B-A3B-FP8
-in text-only mode with vLLM tensor parallelism across two H100s. Webserver and daemon use
-`http://litellm:4000/v1`, including when a stored configuration has an older
-endpoint. Labeling, discovery, rules, synthetic pilot subprocesses and
+Production Compose runs one LiteLLM process serving `qwen4-35b-a3b-fp8`.
+The backend serves Qwen4-35B-A3B-FP8 in text-only mode with vLLM tensor
+parallelism across two H100s. Webserver and daemon use `http://litellm:4000/v1`.
+Host clients use `http://<docker-host>:4000/v1` and the scoped inference key.
+Labeling, discovery, rules, synthetic pilot subprocesses and
 evaluation use the same Qwen pool. The gateway rejects other models,
 request-level credentials and URL overrides. It serves nonstreaming Chat
 Completions. Workers with the gateway configured cannot launch native inference.
@@ -51,6 +51,10 @@ missing, invalid, or more than two seconds old. Waiting requests keep
 their normal queue deadline. Active generations continue. The
 proxy resumes admission automatically on healthy telemetry. It returns
 `503` from readiness during a pause; Compose checks liveness separately.
+If vLLM emits a different `model_name` on its scheduler gauges, set
+`CODEBENCH_QWEN_METRICS_MODEL` in the gateway's private environment to that
+exact label. This setting only selects metrics; requests still use
+`qwen4-35b-a3b-fp8`.
 
 Qwen batches use concurrent Chat Completions so the serving engine can
 batch independent generations and return results as they finish. The

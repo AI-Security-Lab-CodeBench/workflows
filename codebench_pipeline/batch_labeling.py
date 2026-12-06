@@ -813,7 +813,7 @@ class _Conversation:
         elif (
             config.inference_mode == "guarded"
             and self.output_exhausted
-            and config.backend_revision == "qwen38-27b-fp8"
+            and config.backend_revision in {"qwen4-35b-a3b-fp8", "qwen38-27b-fp8"}
         ):
             body["chat_template_kwargs"] = {"enable_thinking": False}
         turn_path = self.out / f"turn-{turn - 1:02d}"

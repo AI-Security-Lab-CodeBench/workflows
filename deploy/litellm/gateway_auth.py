@@ -12,7 +12,7 @@ from litellm.proxy._types import UserAPIKeyAuth
 from tool_output import TOOL_ERROR_HEADER, required_tool, tool_error
 
 ROUTES = {"/v1/chat/completions", "/v1/responses"}
-QWEN_MODEL = "qwen38-27b-fp8"
+QWEN_MODEL = "qwen4-35b-a3b-fp8"
 LUNA_MODEL = "gpt-6-luna"
 # Only accept protocol fields used by CodeBench. LiteLLM also supports request
 # fields for changing credentials, API bases, routing and upstream headers.

@@ -75,7 +75,7 @@ def main() -> int:
     config = annotation.batch.registered().model_copy(
         update={"grounding": LiveGroundingConfig(allowed_domains=["example.org"])}
     )
-    if model.model != "qwen38-27b-fp8" or config.inference_mode != "plain" or config.labeler_model or config.jury:
+    if model.model != "qwen4-35b-a3b-fp8" or config.inference_mode != "plain" or config.labeler_model or config.jury:
         parser.error("This benchmark requires the configured plain Qwen producer without a jury.")
 
     fixture = args.cases.read_bytes()

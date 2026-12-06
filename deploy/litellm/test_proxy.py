@@ -17,7 +17,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-MODEL = "qwen38-27b-fp8"
+MODEL = "qwen4-35b-a3b-fp8"
+OLD_ALIAS = "qwen38-27b-fp8"
 BACKEND_KEY = "synthetic-upstream-key"
 
 
@@ -30,6 +31,7 @@ class Fixture(BaseHTTPRequestHandler):
     release_first = threading.Event()
     release = threading.Event()
     telemetry = "healthy"
+    metrics_model = OLD_ALIAS
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -50,7 +52,7 @@ class Fixture(BaseHTTPRequestHandler):
         if state == "missing":
             del gauges["kv_cache_usage_perc"]
         metrics = "".join(
-            f'# TYPE vllm:{name} gauge\nvllm:{name}{{engine="0",model_name="{MODEL}"}} {value}\n'
+            f'# TYPE vllm:{name} gauge\nvllm:{name}{{engine="0",model_name="{Fixture.metrics_model}"}} {value}\n'
             for name, value in gauges.items()
         ).encode()
         self.send_response(200)
@@ -79,6 +81,7 @@ class Fixture(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {BACKEND_KEY}":
             self.reply(401, {"error": "Invalid upstream credential"})
             return
+        assert payload["model"] == MODEL
         tag = payload["messages"][-1]["content"]
         assert isinstance(tag, str)
         if self.path == "/tokenize":
@@ -205,6 +208,7 @@ class ProxyTest(unittest.TestCase):
                 "CODEBENCH_QWEN_BACKEND_URL": url + "/v1",
                 "CODEBENCH_QWEN_API_KEY": BACKEND_KEY,
                 "CODEBENCH_QWEN_CONCURRENCY": "2",
+                "CODEBENCH_QWEN_METRICS_MODEL": OLD_ALIAS,
                 "CODEBENCH_INFERENCE_MAX_WAITING_PER_ROLE": "2",
                 "CODEBENCH_INFERENCE_STATE_DIR": state,
                 "CHATGPT_API_BASE": url + "/codex",
@@ -250,6 +254,8 @@ class ProxyTest(unittest.TestCase):
             self.assertTrue(marker.exists())
             marker.unlink()
             proxy_env["CODEBENCH_QWEN_MAX_RETRIES"] = "0"
+            proxy_env.pop("CODEBENCH_QWEN_METRICS_MODEL")
+            Fixture.metrics_model = MODEL
             proxy = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py"))], env=proxy_env)
             try:
                 self.wait_ready(proxy)
@@ -305,6 +311,7 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(call("blocked", api_base="http://example.invalid")[0], 400)
         self.assertEqual(call("blocked", path="/key/generate")[0], 403)
         self.assertEqual(call("blocked", stream=True)[0], 400)
+        self.assertEqual(call("blocked", model=OLD_ALIAS)[0], 400)
         with self.assertRaises(HTTPError) as direct:
             urlopen(Request(
                 backend_url + "/v1/chat/completions", data=b"{}",
