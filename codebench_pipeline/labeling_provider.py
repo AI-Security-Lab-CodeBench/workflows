@@ -213,7 +213,8 @@ class TypedJury:
                               "items": {"$ref": "#/$defs/GroundedDisagreement"}},
         }
         if comparison:
-            assessment = IndependentAssessment.model_validate_json(OBJECT.dump_json(offer["independent_assessment"]))
+            assessment_data = OBJECT.validate_python(offer["independent_assessment"])
+            assessment = IndependentAssessment.model_validate_json(OBJECT.dump_json(assessment_data))
             proposal = OBJECT.validate_python(offer["proposal"])
             label = LabelDecision.model_validate(proposal["label"])
             axes = sorted(assessment.decisions.differences(label))
