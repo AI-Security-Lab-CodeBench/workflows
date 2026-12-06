@@ -12,18 +12,27 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal, cast
 
-from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, inference_model
+from bounded_output import bounded_output
+from gateway_auth import LUNA_MODEL, QWEN_MODEL, ROUTES, bounded_qwen, inference_model
+from litellm import ModelResponse
 from qwen_guard import QwenGuard
 from qwen_telemetry import QwenTelemetry
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from tool_output import TOOL_ERROR_HEADER, required_tool, strict_retry_body
+from tool_output import TOOL_ERROR_HEADER, required_tool, strict_retry_body, tool_error
 
 _REQUEST_LIMIT = 2 * 1024 * 1024
 _TOOL_HEADER = TOOL_ERROR_HEADER.encode()
 _PRIVATE_HEADERS = {b"x-litellm-model-api-base", _TOOL_HEADER}
 _GROUPS = ("labeling", "discovery", "rules", "synthetic", "evaluation", "benchmark", "other")
+
+
+def with_content_length(scope: Scope, body: bytearray) -> tuple[Scope, bytearray]:
+    updated = dict(scope)
+    updated["headers"] = [(k, v) for k, v in scope["headers"] if k.lower() != b"content-length"]
+    updated["headers"].append((b"content-length", str(len(body)).encode()))
+    return updated, body
 
 
 class Pool:
@@ -182,10 +191,40 @@ class Admission:
             return
         retries = self.qwen_max_retries if guard is not None else 0
         fields = cast(dict[str, object], payload)
+        bounded = "thinking_token_budget" in fields
+        prompt_tokens = None
+        if bounded:
+            budget = bounded_qwen(fields)
+            # The deployed Qwen4 renderer has no native medium setting. The two
+            # application profiles differ by their enforced reasoning cap.
+            template = {"reasoning_effort": "high", "preserve_thinking": False}
+            total = cast(int, fields["max_completion_tokens"])
+            try:
+                forwarded, structured = bounded_output(fields)
+                forwarded = {k: v for k, v in forwarded.items() if k not in {"reasoning_effort", "thinking_token_budget"}}
+                forwarded["chat_template_kwargs"] = template
+                prompt_tokens = await self.telemetry.check_context(forwarded, total)
+            except TimeoutError:
+                await error(504, "Qwen tokenization deadline exceeded")(scope, receive, public_send)
+                return
+            except ValueError:
+                await error(400, "Bounded Qwen request failed context admission")(scope, receive, public_send)
+                return
+            except OSError:
+                await error(502, "Qwen tokenization is unavailable")(scope, receive, public_send)
+                return
+            forwarded["extra_body"] = {"thinking_token_budget": budget, **structured}
+            scope, body = with_content_length(scope, bytearray(json.dumps(forwarded).encode()))
+            # A schema or length failure is a defect on the first attempt.
+            # No hidden generation retry can turn it into a passing sample.
+            retries = 0
         forced_tool = guard is not None and required_tool(fields)
         tool_retried = False
         for attempt in range(retries + 1):
-            reason = await self.dispatch(scope, request, body, pool, guard, public_send, attempt < retries, forced_tool)
+            reason = await self.dispatch(
+                scope, request, body, pool, guard, public_send, attempt < retries, forced_tool,
+                (fields, prompt_tokens) if prompt_tokens is not None else None,
+            )
             if reason is None:
                 return
             if reason != "upstream":
@@ -196,10 +235,7 @@ class Admission:
                     return
                 tool_retried = True
                 if reason == "arguments":
-                    body = strict_retry_body(fields)
-                    scope = dict(scope)
-                    scope["headers"] = [(k, v) for k, v in scope["headers"] if k.lower() != b"content-length"]
-                    scope["headers"].append((b"content-length", str(len(body)).encode()))
+                    scope, body = with_content_length(scope, strict_retry_body(fields))
                 logging.getLogger("uvicorn.error").warning("Readmitting required Qwen tool call once: %s", reason)
                 continue
             # The failed attempt has released its slot. Readmission requires
@@ -209,6 +245,7 @@ class Admission:
     async def dispatch(
         self, scope: Scope, request: Request, body: bytearray, pool: Pool,
         guard: QwenGuard | None, send: Send, retry: bool, forced_tool: bool,
+        bounded: tuple[dict[str, object], int] | None = None,
     ) -> Literal["upstream", "length", "arguments"] | None:
         try:
             if not await self.wait_for_slot(pool, request):
@@ -239,9 +276,11 @@ class Admission:
             status = 0
             terminal = False
             retrying: Literal["upstream", "length", "arguments"] | None = None
+            response_head: Message | None = None
+            response_body = bytearray()
 
             async def track(message: Message) -> None:
-                nonlocal status, terminal, retrying
+                nonlocal status, terminal, retrying, response_head
                 if message["type"] == "http.response.start":
                     status = message["status"]
                     if retry and status == 502:
@@ -254,6 +293,12 @@ class Admission:
                             retrying = "arguments"
                 if message["type"] == "http.response.body" and not message.get("more_body", False):
                     terminal = 200 <= status < 500 and status != 408
+                if bounded is not None and status == 200:
+                    if message["type"] == "http.response.start":
+                        response_head = message
+                    elif message["type"] == "http.response.body":
+                        response_body.extend(message.get("body", b""))
+                    return
                 if not retrying:
                     await send(message)
 
@@ -261,6 +306,35 @@ class Admission:
                 # LiteLLM caches the parsed request in the ASGI scope. Give
                 # each attempt its own scope so a strict retry reads its body.
                 await self.app({**scope, "state": dict(scope.get("state", {}))}, replay, track)
+                if bounded is not None and response_head is not None:
+                    fields, prompt_tokens = bounded
+                    try:
+                        result = json.loads(response_body)
+                        usage = result["usage"]
+                        if usage["prompt_tokens"] != prompt_tokens:
+                            raise ValueError("Unexpected prompt token count")
+                        reason = tool_error(fields, ModelResponse(**result)) if forced_tool else None
+                    except (ValueError, KeyError, TypeError):
+                        await error(422, "Qwen inference did not match the preflight rendering")(scope, request.receive, send)
+                        return None
+                    if reason in ("length", "arguments"):
+                        return cast(Literal["length", "arguments"], reason)
+                    details = usage.get("completion_tokens_details")
+                    thinking = details.get("reasoning_tokens") if isinstance(details, dict) else None
+                    generated = usage.get("completion_tokens")
+                    cap = cast(int, fields["thinking_token_budget"])
+                    total = cast(int, fields["max_completion_tokens"])
+                    if (
+                        type(thinking) is not int or type(generated) is not int
+                        or not 0 <= thinking <= min(generated, cap)
+                        or not 0 <= generated - thinking <= total - cap
+                    ):
+                        await error(422, "Qwen inference exceeded or did not report separate token limits")(
+                            scope, request.receive, send,
+                        )
+                        return None
+                    await send(response_head)
+                    await send({"type": "http.response.body", "body": bytes(response_body)})
             finally:
                 if guard is not None:
                     guard.finish(terminal)

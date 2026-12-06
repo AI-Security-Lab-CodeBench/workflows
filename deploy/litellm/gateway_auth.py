@@ -9,7 +9,7 @@ from fastapi import HTTPException, Request
 from litellm import ModelResponse
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.proxy._types import UserAPIKeyAuth
-from tool_output import TOOL_ERROR_HEADER, tool_error
+from tool_output import TOOL_ERROR_HEADER, required_tool, tool_error
 
 ROUTES = {"/v1/chat/completions", "/v1/responses"}
 QWEN_MODEL = "qwen38-27b-fp8"
@@ -20,6 +20,7 @@ _FIELDS = {
     "model", "messages", "input", "instructions", "temperature", "top_p", "seed", "stream",
     "max_tokens", "max_completion_tokens", "max_output_tokens", "tools", "tool_choice",
     "parallel_tool_calls", "response_format", "text", "chat_template_kwargs",
+    "reasoning_effort", "thinking_token_budget",
 }
 
 
@@ -43,12 +44,52 @@ def inference_model(payload: object, path: str) -> str:
         raise ValueError("Unsupported inference request")
     if fields.get("stream", False) is not False:
         raise ValueError("CodeBench inference routes require nonstreaming requests")
+    if "reasoning_effort" in fields or "thinking_token_budget" in fields:
+        bounded_qwen(fields)
     if fields["model"] == QWEN_MODEL:
         budget = fields.get("max_completion_tokens", fields.get("max_tokens"))
         if path != "/v1/chat/completions" or type(budget) is not int or not 1 <= budget <= 8192:
             raise ValueError("Qwen requires chat completions with an output budget of 1–8192")
         return QWEN_MODEL
     return LUNA_MODEL
+
+
+def bounded_qwen(fields: dict[str, object]) -> int:
+    """Validate opt-in generation controls before translating them for Qwen4."""
+    effort, budget = fields.get("reasoning_effort"), fields.get("thinking_token_budget")
+    total = fields.get("max_completion_tokens")
+    if (
+        fields.get("model") != QWEN_MODEL
+        or effort not in ("medium", "high")
+        or type(budget) is not int
+        or not 1 <= budget <= (1536 if effort == "medium" else 4096)
+        or type(total) is not int
+        or not budget < total <= 8192
+        or "max_tokens" in fields
+        or "chat_template_kwargs" in fields
+    ):
+        raise ValueError("Invalid bounded Qwen generation controls")
+    tools, output = fields.get("tools"), fields.get("response_format")
+    if tools is not None:
+        if (
+            not isinstance(tools, list) or not tools or not required_tool(fields)
+            or fields.get("parallel_tool_calls") is not False or output is not None
+            or not all(
+                isinstance(tool, dict) and isinstance(function := tool.get("function"), dict)
+                and function.get("strict") is True
+                and isinstance(function.get("name"), str)
+                and isinstance(function.get("parameters"), dict)
+                for tool in tools
+            )
+        ):
+            raise ValueError("Bounded Qwen requires one strictly constrained tool call")
+    elif (
+        not isinstance(output, dict) or output.get("type") != "json_schema"
+        or not isinstance(schema := output.get("json_schema"), dict) or schema.get("strict") is not True
+        or not isinstance(schema.get("schema"), dict)
+    ):
+        raise ValueError("Bounded Qwen requires a strict structured response")
+    return budget
 
 
 class PrivateUpstream(CustomLogger):
