@@ -46,7 +46,7 @@ def _literal_size(value: JsonValue) -> int:
 
 def finite_schema(
     schema: dict[str, JsonValue], *, visible: int, tool_name: str | None = None, expand_prose: bool = False,
-    prose_limits: dict[str, int] | None = None, facts_per_basis: int = 2,
+    prose_limits: dict[str, int] | None = None,
 ) -> dict[str, JsonValue]:
     """Prove a conservative visible-token upper bound before inference.
 
@@ -89,7 +89,7 @@ def finite_schema(
             case "array":
                 count = node.get("maxItems")
                 if field in _COUNTS:
-                    ceiling = facts_per_basis if field == "facts" else _COUNTS[field]
+                    ceiling = _COUNTS[field]
                     count = min(count, ceiling) if isinstance(count, int) else ceiling
                 if not isinstance(count, int):
                     raise InferenceError(f"No bounded collection limit for {field}")

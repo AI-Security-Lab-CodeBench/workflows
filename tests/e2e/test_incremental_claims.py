@@ -331,15 +331,14 @@ class _FactWire:
                 assert commit["risk_confidence"] == "high" and "confidence" in ack["instruction"]
                 return tool_reply("explain_decision", {"prose": None, "objection": {
                     "field": "risk_confidence", "kind": "unsupported_inference",
-                    "detail": "The excerpt proves selection but not who loses access.",
+                    "detail": "The documented booking effect does not establish a match to the selected risk.",
                     "passage": next(iter(ack["passages"])),
                 }})
-            reasons = commit["reasons"]
+            reasons = {axis: {"justification": basis["justification"], "additional_facts": []}
+                       for axis, basis in commit["reasons"].items()}
             if self.scenario == "writer-added-citation":
-                assert len(ack["pins"]) == 2 and len(reasons["membership"]["facts"]) == 1
-                reasons["membership"]["facts"] = [pin["key"] for pin in ack["pins"]]
-            if self.scenario == "writer-drops-citation":
-                reasons["severity"]["facts"] = reasons["severity"]["facts"][-1:]
+                assert len(ack["pins"]) == 2 and len(commit["reasons"]["membership"]["facts"]) == 1
+                reasons["membership"]["additional_facts"] = [ack["pins"][1]["key"]]
             prose = {
                 "description": "Handles the selected one-hour slot.",
                 "rationale": "The operation books the selected room for the hour and changes availability. "
@@ -425,6 +424,12 @@ class _FactWire:
         }
         if "commit_decision" in tools:
             assert "finalize" not in tools
+            schema = next(t["function"]["parameters"] for t in request["tools"]
+                          if t["function"]["name"] == "commit_decision")
+            failure = {"proposal": None, "failure_code": "unresolved_fact_gap",
+                       "failure_detail": "The release condition is undocumented."}
+            assert Draft202012Validator(schema).is_valid(failure)
+            assert not Draft202012Validator(schema).is_valid({**failure, "failure_code": "endpoint_error"})
             self.calls["commit"] += 1
             label = outcome["label"]
             if self.scenario in {"writer-objection", "writer-added-citation"}:
@@ -985,7 +990,7 @@ def test_single_agent_delegated_failure(tmp_path, monkeypatch, scenario, expecte
     ("writer-added-citation", ""),
     ("writer-objection", "decision_unsupported"),
     ("writer-overwrite", "endpoint_error"),
-    ("writer-drops-citation", "invalid_bounded_output"),
+    ("writer-keeps-committed-citations", ""),
 ])
 def test_committed_labeling_handoff(tmp_path, monkeypatch, scenario, failure):
     wire = _FactWire(scenario, monkeypatch, single_agent=True, finalization="committed")
@@ -1017,7 +1022,15 @@ def test_committed_labeling_handoff(tmp_path, monkeypatch, scenario, failure):
         assert handoff["commit"]["proposal"]["reasons"]["membership"]["facts"] == ["fact_1"]
         assert decision["proposal"]["reasons"]["membership"]["facts"] == ["fact_1", "fact_2"]
         assert decision["proposal"]["label"]["risk_confidence"] == handoff["commit"]["proposal"]["risk_confidence"]
-    if scenario in {"writer-overwrite", "writer-drops-citation"}:
+    if scenario == "writer-keeps-committed-citations":
+        decision = json.loads(receipt.with_name("decision.json").read_bytes())
+        assert handoff["commit"]["proposal"]["reasons"]["execution_class"]["facts"] == ["fact_1", "fact_2"]
+        assert decision["proposal"]["reasons"]["execution_class"]["facts"] == ["fact_1", "fact_2"]
+        raw_write = next(json.loads(body) for body in wire.requests if b"Maximum characters per field" in body)
+        schema = raw_write["tools"][0]["function"]["parameters"]
+        fields = schema["anyOf"][0]["properties"]["prose"]["properties"]["reasons"]["properties"]
+        assert "facts" not in fields["execution_class"]["properties"]
+    if scenario == "writer-overwrite":
         assert handoff["rendered"] is None and not receipt.with_name("decision.json").exists()
 
 

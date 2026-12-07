@@ -30,7 +30,6 @@ from codebench_pipeline.labeling_decision_handoff import (
     EXPLAIN_TOOL,
     CommitAnswer,
     DecisionHandoff,
-    ExplanationAnswer,
     handoff_arguments,
 )
 from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
@@ -200,11 +199,10 @@ def _verify_handoff_turns(
         raise IntegrityError("Archived explanation received a different decision commit or fact revision")
     if handoff.rendered is not None:
         rendered = writer_path.with_name("raw_response.json").read_bytes()
-        explanation = ExplanationAnswer.model_validate_json(handoff_arguments(rendered, EXPLAIN_TOOL, forced=True))
         if (handoff.rendered.request_sha256 != sha256(writer_bytes).hexdigest()
-                or handoff.rendered.response_sha256 != sha256(rendered).hexdigest()
-                or handoff.rendered.answer != explanation):
+                or handoff.rendered.response_sha256 != sha256(rendered).hexdigest()):
             raise IntegrityError("Archived explanation differs from its producer response")
+        handoff.rendered.verify_answer(handoff_arguments(rendered, EXPLAIN_TOOL, forced=True), commit)
 
 
 def _row(

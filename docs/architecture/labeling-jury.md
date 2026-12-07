@@ -306,8 +306,9 @@ including pins the proposal did not cite. The forced `explain_decision` call
 checks the factual premises, policy inferences, and confidence. It either
 returns supporting prose or objects with the specific failed premise,
 inference, or missing fact. The final tool has no slots for policy choices or
-confidences. It retains each committed reference and may cite additional frozen
-facts. The host assembles the existing label and its citations on success. An
+confidences. It can supply additional frozen citations; the host carries forward
+all committed citations automatically. The host assembles the existing label
+and its citations on success. An
 objection or writer failure leaves a missing label and retains the proposal.
 
 The final call reserves 1,536 thinking and 4,096 visible tokens. Its explicit

@@ -358,7 +358,6 @@ class StrictSolo:
                         function.parameters, visible=profile.visible, tool_name=name,
                         expand_prose=profile == FINALIZE and name in {"finalize", EXPLAIN_TOOL},
                         prose_limits=prose_limits if name == EXPLAIN_TOOL else None,
-                        facts_per_basis=4 if name == EXPLAIN_TOOL else 2,
                     )
                     if profile is not None else strict_tool_parameters(name, function.parameters)
                 )
