@@ -24,6 +24,7 @@ _TEXT_BYTES: Final = {
     "question": 192, "working_note": 192, "gap": 192, "incompatible_fact": 96, "same_conditions_because": 96,
     "failure_detail": 192, "reason": 96,
 }
+_FINAL_PROSE: Final = frozenset({"description", "rationale", "grounding_rationale", "justification", "failure_detail"})
 _ASCII_BYTES: Final = {"query": 180, "url": 256, "failure_code": 32, "public_terms": 24}
 _COUNTS: Final = {
     "upsert": 2, "withdraw": 4, "passages": 2, "premises": 2, "facts": 2,
@@ -44,7 +45,7 @@ def _literal_size(value: JsonValue) -> int:
 
 
 def finite_schema(
-    schema: dict[str, JsonValue], *, visible: int, tool_name: str | None = None,
+    schema: dict[str, JsonValue], *, visible: int, tool_name: str | None = None, expand_prose: bool = False,
 ) -> dict[str, JsonValue]:
     """Prove a conservative visible-token upper bound before inference.
 
@@ -53,6 +54,7 @@ def finite_schema(
     each separator. Include the XML wrapper, reasoning delimiter and EOS.
     """
     definitions = OBJECT.validate_python(schema.get("$defs", {}))
+    prose_percent = 100
 
     def limit(
         node: dict[str, JsonValue], field: str, *, xml: bool = False,
@@ -99,6 +101,10 @@ def finite_schema(
                 minimum = minimum if isinstance(minimum, int) else 0
                 if field in _TEXT_BYTES:
                     size = _TEXT_BYTES[field]
+                    if field in _FINAL_PROSE and prose_percent > 100:
+                        size = size * prose_percent // 100
+                        if isinstance(maximum := node.get("maxLength"), int):
+                            size = min(size, maximum)
                     if field in _COMPLETE_SENTENCE:
                         pattern = f"^(?:{_ASCII_PROSE}{{1,{size - 1}}}|{_PROSE}{{1,{size // 2 - 1}}})[.!?]$"
                     elif field == "gap" and minimum:
@@ -126,9 +132,22 @@ def finite_schema(
             case _:
                 raise InferenceError(f"No bounded representation for {field}")
 
+    wrapper = 12 if tool_name is None else len(tool_name) + 63
     wire, maximum = limit(schema, "output", xml=tool_name is not None)
-    if tool_name is not None:
-        maximum += len(tool_name) + 51
-    if maximum + 12 > visible:
-        raise OutputBoundExceeded(f"Finite {tool_name or 'JSON'} output requires {maximum + 12} tokens; reserved {visible}")
+    if maximum + wrapper > visible:
+        raise OutputBoundExceeded(
+            f"Finite {tool_name or 'JSON'} output requires {maximum + wrapper} tokens; reserved {visible}"
+        )
+    if expand_prose:
+        # Keep the original proportions. Size the worst complete branch, including
+        # decision fields, fact keys and wire framing, for each candidate expansion.
+        lower, upper = 101, 400
+        while lower <= upper:
+            prose_percent = (lower + upper) // 2
+            expanded, maximum = limit(schema, "output", xml=tool_name is not None)
+            if maximum + wrapper <= visible:
+                wire = expanded
+                lower = prose_percent + 1
+            else:
+                upper = prose_percent - 1
     return wire

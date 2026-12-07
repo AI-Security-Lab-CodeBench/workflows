@@ -33,6 +33,7 @@ class CallBudget:
 LIGHT: Final = CallBudget("medium", 1024, 512)
 EDIT: Final = CallBudget("medium", 1024, 2048)
 PROPOSE: Final = CallBudget("medium", 1536, 2048)
+FINALIZE: Final = CallBudget("medium", 1536, 4096)
 VERIFY: Final = CallBudget("high", 3072, 2048)
 ASSESS: Final = CallBudget("high", 4096, 1536)
 ENDORSE: Final = CallBudget("high", 4096, 1024)

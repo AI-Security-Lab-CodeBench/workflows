@@ -159,11 +159,13 @@ class FixtureCrash(RuntimeError):
 
 
 class _FactWire:
-    def __init__(self, scenario, monkeypatch, *, category=None, discovered=False, single_agent=False):
+    def __init__(self, scenario, monkeypatch, *, category=None, discovered=False, single_agent=False,
+                 finalization=None):
         self.scenario = scenario
         self.category = category or make_rules().category_id
         self.discovered = discovered
         self.single_agent = single_agent
+        self.finalization = finalization
         self.calls = Counter()
         self.verdicts = []
         self.crashed = False
@@ -305,6 +307,17 @@ class _FactWire:
 
         assert not tools.intersection({"query", "page_fetch", "fetch_discovered", "edit_claims"})
         parent_history = [json.loads(m["content"]) for m in messages if m["role"] == "tool"] if self.single_agent else []
+        if self.finalization == "staged" and "finalize" in tools:
+            assert tools == {"finalize"} and request["tool_choice"]["function"]["name"] == "finalize"
+            readiness = messages[-2]["tool_calls"]
+            assert len(readiness) == 1 and readiness[0]["function"]["name"] == "request_finalize"
+            assert json.loads(readiness[0]["function"]["arguments"]) == {}
+            assert messages[-1]["tool_call_id"] == readiness[0]["id"]
+            acknowledged_revision = parent_history.pop()["fact_revision"]
+            assert acknowledged_revision == (parent_history[-1] if parent_history else row)["revision"]
+            self.calls["staged_finalization"] += 1
+        if self.finalization and "finalize" in tools:
+            assert request["max_completion_tokens"] - request["thinking_token_budget"] == 4096
         if parent_history:
             assert self.single_agent and b"Provisional booking interpretation" in raw
             assert row["grounding_passes"][0]["question"] is None
@@ -318,6 +331,8 @@ class _FactWire:
         if self.scenario == "spent-review" or row["candidate"]["candidate_id"] == "abstain":
             if self.scenario == "spent-review":
                 assert "request_facts" not in tools
+            if "request_finalize" in tools:
+                return tool_reply("request_finalize", {})
             return tool_reply("finalize", {"outcome": {
                 "label": None, "reasons": None, "grounding_rationale": "", "failure_code": "unresolved_fact_gap",
                 "failure_detail": "Booking access is not established.",
@@ -332,6 +347,9 @@ class _FactWire:
             return tool_reply("request_facts", {
                 "question": "What does this command select?", "working_note": "Provisional booking interpretation.",
             })
+        if "request_finalize" in tools:
+            assert "finalize" not in tools
+            return tool_reply("request_finalize", {})
         if "review" in row:
             self.was_revised = True
             assert pins == (["fact_1", "fact_2"] if bounded else ["initial_fact", "additional_fact"])
@@ -387,6 +405,11 @@ class _FactWire:
                 del outcome[name]
             del outcome["label"]["documentation_urls"]
             outcome["reasons"]["execution_class"]["justification"] = "Other staff lose access, so authorization is required."
+        if self.finalization:
+            outcome["label"]["rationale"] = (
+                "The operation books the selected room for the chosen hour and changes whether that slot is available. "
+                "Other staff lose access during the booking, so the booking requires authorization before it can proceed."
+            )
         response = tool_reply("finalize", {"outcome": outcome})
         if self.scenario == "strict-stop" and self.was_revised:
             packet = json.loads(response.body)
@@ -640,8 +663,9 @@ def test_targeted_facts_require_usable_capacity(tmp_path, monkeypatch, independe
         assert wire.calls["claim_review"] == 2
 
 
-@pytest.mark.parametrize("workflow", ["jury", "single-agent"])
-def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
+@pytest.mark.parametrize("finalization", [None, "staged", "direct"], ids=["jury", "single-agent", "direct"])
+def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
+    workflow = "single-agent" if finalization else "jury"
     case = TestCase()
     request.addfinalizer(case.doCleanups)
     fixture = LabelingFixture(case, tmp_path, native=True)
@@ -678,7 +702,7 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     monkeypatch.setenv("KEENABLE_API_KEY", "synthetic-key-for-labeling-pass")
     wire = _FactWire(
         "supplement", monkeypatch, category=spec.rules.category_id, discovered=True,
-        single_agent=workflow == "single-agent",
+        single_agent=workflow == "single-agent", finalization=finalization,
     )
     assert not live_grounding.trusted_live_url(grounding, URL)
     public = grounding.model_copy(update={"unrestricted_public": True})
@@ -731,13 +755,16 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     monkeypatch.delenv("CODEBENCH_EVAL_REVISION", raising=False)
     monkeypatch.setattr("codebench_pipeline.labeling_pass.which", lambda _: None)
     args = ["run_labeling_pass.py", "--profile", str(profile), "--sources", "unrestricted",
-            "--workflow", workflow, "--out"]
-    monkeypatch.setattr(sys, "argv", [*args, str(out)])
+             "--workflow", workflow, "--out"]
+    control = ["--direct-finalization"] if finalization == "direct" else []
+    monkeypatch.setattr(sys, "argv", [*args, str(out), *control])
     run_labeling_pass()
     metrics = json.loads((out / "metrics.json").read_bytes())
     assert (metrics["status"], metrics["rows"], metrics["quality"]) == ("complete", 2, 1)
     assert metrics["runner_revision"] is None
     assert metrics["workflow"] == workflow and metrics["correct_routes"] == 1
+    assert metrics.get("finalization") == finalization
+    assert wire.calls["staged_finalization"] == (2 if finalization == "staged" else 0)
     assert metrics["rows_with_applicable_passages"] == 2
     traces = list(map(json.loads, (out / "rows.jsonl").read_text().splitlines()))
     assert traces[1]["failure"] == "unresolved_fact_gap"
@@ -762,6 +789,8 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
         assert [p["question"] for p in transcript["fact_passes"]] == [None, QUESTION, "What does this command select?"]
         assert [p["answer"]["facts"] for p in transcript["fact_passes"]] == [["fact_1"], ["fact_2"], ["fact_1"]]
         assert transcript["generated_tokens_charged"] == 70 * (len(transcript["completions"]) + 2)
+        decision = json.loads((out / traces[0]["traces"]["decision"]).read_bytes())
+        assert len(decision["proposal"]["label"]["rationale"]) > 192
         # A controlled fact improvement, an unresolved row and a separate writing failure.
         native_rows = read_rows(FrozenProfile.load(profile), out / "evaluation")
         first, second = native_rows
@@ -855,7 +884,7 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     assert resolutions == ["example.org"] * 6
     incomplete = tmp_path / "incomplete"
     monkeypatch.delenv("CODEBENCH_HOME")
-    monkeypatch.setattr(sys, "argv", [*args, str(incomplete)])
+    monkeypatch.setattr(sys, "argv", [*args, str(incomplete), *control])
     with pytest.raises(ValueError, match="CODEBENCH_HOME"):
         run_labeling_pass()
     assert json.loads((incomplete / "metrics.json").read_bytes())["quality"] is None
@@ -866,9 +895,9 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     ("gap", "unresolved_fact_gap"), ("conflict", "pinned_evidence_conflict"),
 ])
 def test_single_agent_delegated_failure(tmp_path, monkeypatch, scenario, expected):
-    wire = _FactWire(scenario, monkeypatch, single_agent=True)
+    wire = _FactWire(scenario, monkeypatch, single_agent=True, finalization="staged")
     runner, _ = _runner(tmp_path, strict=True, bounded=True)
-    config = runner.batch.model_copy(update={"single_agent": True})
+    config = runner.batch.model_copy(update={"single_agent": True, "single_agent_finalization": "staged"})
     candidate = _candidate(scenario)
     labeler = config.labeler_model
     attempts = engine.annotate_batches_bound(

@@ -289,6 +289,17 @@ note stays in its own history; only the question reaches the crawler.
 An answered question returns verified facts and exact passages as the result
 of that same tool call. An unresolved factual gap or verified conflict ends
 the row. Both workflows use the same durable row and grounding budgets.
+The development single agent calls `request_finalize` with `{}` after it has
+settled its policy decision or identified an explicit failure. This does not
+record a label. Its next request preserves the parent conversation and verified
+fact revision, and forces a standalone `finalize` call. No scoring or grounding
+tools are available on that request. It has 1,536 thinking tokens and 4,096
+visible tokens. The grammar sizes the prose fields against the worst-case
+complete response, including fact references and tool framing. Both requests
+count toward the same 40,960-token row budget; grounding must leave room for
+finalization. The development `--direct-finalization` control offers the same
+wider `finalize` schema without the readiness step.
+
 The final label binds to its original facts and producer requests in
 `decision.json`; the evaluator still computes the native route and scores it
 with the same blind support and readability checks. The default is `jury`.
@@ -305,14 +316,19 @@ python3 scripts/run_labeling_pass.py --profile frozen-development \
 ```
 
 An exact fetch, an applicable extract, a verified pin and sufficient facts
-are different measurements. `fact-review.json` is private evidence for an
-independent adjudicator. It contains the invocation, policy, pins and exact
-extracts without the original output or reference answer. First establish
-what actually happens and under which conditions. Then determine which
-decisive facts made it into the collected pins and whether the policy
-determines a decision from independently sourced facts.
+are different measurements. The tuning-pass reviewer can use `fact-review.json`
+alongside the producer trace and decision receipt. For each decisive factual
+claim, cite the pin and exact passage from its original fetch. Record whether
+the passage supports or contradicts the claim for this invocation and under
+its stated conditions, or leaves it unresolved. If a necessary fact did not
+reach the decision, distinguish a missing pin, a pin the decision did not use,
+and an answer absent from the supplied extracts. Keep every cohort row and
+record missing evidence as unresolved. Keep policy and prose findings separate
+from factual findings.
 
-Seal that adjudication as a `labeling-fact-rubric-v1` JSON file. Copy
+To score independent fact sufficiency and the paired policy diagnostic, seal
+an independent adjudication as a `labeling-fact-rubric-v1` JSON file. Tuning
+feedback alone does not establish an independent reference answer. Copy
 `profile_pins` and `archive_input_sha256` from the packet and record the
 `adjudicator`. Include one `rows` entry in cohort order for every candidate:
 

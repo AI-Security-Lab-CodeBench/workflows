@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from codebench_pipeline.batch_labeling import annotate_batches
+from codebench_pipeline.batch_labeling_config import SingleAgentFinalization
 from codebench_pipeline.batch_labeling_protocol import ROW_LABELING_CONTRACT
 from codebench_pipeline.dataframe_io import AssetReference
 from codebench_pipeline.dataset_config import AnnotationConfig
@@ -383,6 +384,7 @@ def run_evaluation(
     runtime: LabelingRuntime | None = None,
     unrestricted_public: bool = False,
     single_agent: bool = False,
+    single_agent_finalization: SingleAgentFinalization = "staged",
 ) -> dict[str, JsonValue]:
     cohort_bytes = cohort_path.read_bytes()
     cohort = EvaluationCohort.model_validate_json(cohort_bytes)
@@ -404,7 +406,9 @@ def run_evaluation(
     if single_agent or batch.single_agent:
         if split != "development":
             raise ValueError("The single labeling-agent experiment requires the development split")
-        batch = type(batch).model_validate(batch.model_dump(round_trip=True) | {"single_agent": True})
+        batch = type(batch).model_validate(batch.model_dump(round_trip=True) | {
+            "single_agent": True, "single_agent_finalization": single_agent_finalization,
+        })
         config = config.model_copy(update={"batch": batch})
     spec_bytes = (cohort_path.parent / "spec.json").read_bytes()
     spec = read_registered_spec(spec_bytes)
