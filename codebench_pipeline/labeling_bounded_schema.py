@@ -46,6 +46,7 @@ def _literal_size(value: JsonValue) -> int:
 
 def finite_schema(
     schema: dict[str, JsonValue], *, visible: int, tool_name: str | None = None, expand_prose: bool = False,
+    prose_limits: dict[str, int] | None = None, facts_per_basis: int = 2,
 ) -> dict[str, JsonValue]:
     """Prove a conservative visible-token upper bound before inference.
 
@@ -55,6 +56,7 @@ def finite_schema(
     """
     definitions = OBJECT.validate_python(schema.get("$defs", {}))
     prose_percent = 100
+    limits: dict[str, int] = {}
 
     def limit(
         node: dict[str, JsonValue], field: str, *, xml: bool = False,
@@ -87,7 +89,8 @@ def finite_schema(
             case "array":
                 count = node.get("maxItems")
                 if field in _COUNTS:
-                    count = min(count, _COUNTS[field]) if isinstance(count, int) else _COUNTS[field]
+                    ceiling = facts_per_basis if field == "facts" else _COUNTS[field]
+                    count = min(count, ceiling) if isinstance(count, int) else ceiling
                 if not isinstance(count, int):
                     raise InferenceError(f"No bounded collection limit for {field}")
                 if not count:
@@ -107,6 +110,7 @@ def finite_schema(
                             size = min(size, maximum)
                     if field in _COMPLETE_SENTENCE:
                         pattern = f"^(?:{_ASCII_PROSE}{{1,{size - 1}}}|{_PROSE}{{1,{size // 2 - 1}}})[.!?]$"
+                        limits[field] = size // 2
                     elif field == "gap" and minimum:
                         pattern = (
                             f"^(?:{_ASCII}{_ASCII_PROSE}{{{minimum - 1},{size - 1}}}|"
@@ -134,6 +138,8 @@ def finite_schema(
 
     wrapper = 12 if tool_name is None else len(tool_name) + 63
     wire, maximum = limit(schema, "output", xml=tool_name is not None)
+    if prose_limits is not None:
+        prose_limits.update(limits)
     if maximum + wrapper > visible:
         raise OutputBoundExceeded(
             f"Finite {tool_name or 'JSON'} output requires {maximum + wrapper} tokens; reserved {visible}"
@@ -147,6 +153,8 @@ def finite_schema(
             expanded, maximum = limit(schema, "output", xml=tool_name is not None)
             if maximum + wrapper <= visible:
                 wire = expanded
+                if prose_limits is not None:
+                    prose_limits.update(limits)
                 lower = prose_percent + 1
             else:
                 upper = prose_percent - 1

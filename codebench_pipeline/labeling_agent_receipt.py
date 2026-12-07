@@ -2,10 +2,11 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from codebench_pipeline.batch_labeling_protocol import LiveSupport
 from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
+from codebench_pipeline.labeling_decision_handoff import DecisionHandoff
 from codebench_pipeline.labeling_evidence_transcript import EvidenceDigest, ProducerEvidence
 from codebench_pipeline.labeling_jury_protocol import GroundedProposal
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
@@ -19,9 +20,11 @@ class AgentDecisionReceipt(BaseModel):
     binding: EvidenceDigest
     proposal: GroundedProposal
     evidence: ProducerEvidence
+    handoff_sha256: EvidenceDigest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def verify(
         self, attempt: LabelingAttempt, support: LiveSupport, history: ClaimHistory, *, maximum_waves: int,
+        handoff: DecisionHandoff | None = None,
     ) -> None:
         self.evidence.verify(attempt.candidate_id, attempt.row_input_fingerprint, support.producer_evidence_sha256)
         state = history.replay()
@@ -42,3 +45,10 @@ class AgentDecisionReceipt(BaseModel):
         ):
             raise IntegrityError("Final labeling-agent decision differs from its verified row evidence")
         state.require_fact_basis(proposal.reasons, set(proposal.grounding_quotes))
+        if self.handoff_sha256 != (handoff.sha256 if handoff is not None else None):
+            raise IntegrityError("Final labeling-agent decision lacks its bound handoff receipt")
+        if handoff is not None:
+            handoff.verify(state, attempt)
+            prose = handoff.rendered.answer.prose if handoff.rendered is not None else None
+            if prose is None or prose.reasons != proposal.reasons or prose.grounding_rationale != proposal.grounding_rationale:
+                raise IntegrityError("Published support differs from the verified handoff")

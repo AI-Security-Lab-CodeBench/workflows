@@ -384,7 +384,7 @@ def run_evaluation(
     runtime: LabelingRuntime | None = None,
     unrestricted_public: bool = False,
     single_agent: bool = False,
-    single_agent_finalization: SingleAgentFinalization = "staged",
+    single_agent_finalization: SingleAgentFinalization = "committed",
 ) -> dict[str, JsonValue]:
     cohort_bytes = cohort_path.read_bytes()
     cohort = EvaluationCohort.model_validate_json(cohort_bytes)
