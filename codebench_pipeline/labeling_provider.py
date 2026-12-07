@@ -39,6 +39,7 @@ class _Wire(BaseModel):
 class _Function(_Wire):
     name: Literal[
         "finalize", "query", "page_fetch", "fetch_discovered", "score_tree", "edit_claims", "finish_facts", "request_facts",
+        "request_finalize",
     ]
     description: str
     parameters: dict[str, JsonValue]
@@ -55,7 +56,7 @@ class _Forced(_Wire):
 
 
 class _FunctionName(_Wire):
-    name: Literal["finalize", "finish_facts"]
+    name: Literal["finalize", "finish_facts", "request_finalize"]
 
 
 class _ActionRequest(_Wire):
