@@ -48,6 +48,7 @@ from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
 from codebench_pipeline.labeling_eval import CohortRecord, EvaluationCohort
 from codebench_pipeline.labeling_jury_protocol import GroundedProposal, JuryReceipt
+from codebench_pipeline.labeling_local_retrieval import search_passages
 from codebench_pipeline.labeling_pass import FrozenProfile, read_rows
 from codebench_pipeline.labeling_pass import main as run_labeling_pass
 from codebench_pipeline.labeling_stage_settings import ProposalRules
@@ -170,6 +171,7 @@ class _FactWire:
         self.calls = Counter()
         self.verdicts = []
         self.crashed = False
+        self.crash_after_saved_search = False
         self.requests = []
         self.was_revised = False
         self.assessments = []
@@ -198,10 +200,13 @@ class _FactWire:
         url = json.loads(req.content)["urls"][0]
         self.calls["fetch", url] += 1
         content = self.content(url)
-        return httpx.Response(200, json={"results": [{"url": url, "content": content, "structured": {"quotes": [content]}}]})
+        quotes = [] if self.scenario == "saved-docs" else [content]
+        return httpx.Response(200, json={"results": [{"url": url, "content": content, "structured": {"quotes": quotes}}]})
 
     def content(self, url):
         if url == URL:
+            if self.scenario == "saved-docs":
+                return f"# Selection\n\n{BASIC}\n\n## Booking\n\n{BOOKING}\n\nRelease is a separate operation."
             return (BASIC + " " + {
                 "preview": PREVIEW, "standalone": PREVIEW, "conflict": BOOKING, "compatible": BOOKING,
                 "retained": BOOKING,
@@ -239,6 +244,31 @@ class _FactWire:
                     assert validator.is_valid({"facts": facts, "gap": gap}) == (question is None)
             target = URL if question is None else SUPPLEMENT
             self.calls["crawl", question] += 1
+            if self.scenario == "saved-docs":
+                delivered = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+                if "search_saved_docs" in tools:
+                    assert not {"query", "page_fetch"} & tools
+                    page = delivered[-1]["page"]
+                    assert not page["verbatim_passages"]
+                    prompt = ("When is a reservation released?"
+                              if row["candidate"]["candidate_id"] == "abstain" else QUESTION)
+                    return tool_reply("search_saved_docs", {"document": page["document"], "question": prompt})
+                if delivered and "passages" in delivered[-1] and row["candidate"]["candidate_id"] == "abstain":
+                    assert any("Release is a separate operation" in p["quote"] for p in delivered[-1]["passages"].values())
+                    return tool_reply("finish_facts", {"facts": [], "gap": "Release conditions are not documented."})
+                if state["offered"] and not state["pins"]:
+                    if self.crash_after_saved_search and not self.crashed:
+                        self.crashed = True
+                        raise FixtureCrash("after durable saved-document search")
+                    ref = next(ref for ref, passage in delivered[-1]["passages"].items() if passage["quote"] == BOOKING)
+                    schema = next(tool["function"]["parameters"] for tool in request["tools"]
+                                  if tool["function"]["name"] == "edit_claims")
+                    draft = {
+                        "statement": "Other staff cannot book the room while the reservation is active.",
+                        "applies_when": "While the reservation is active.", "passages": [ref], "premises": [],
+                    }
+                    return tool_reply("edit_claims", {slot: draft if slot == "fact_1" else None
+                                                    for slot in schema["properties"]})
             if self.scenario == "resume" and state["pins"] and not self.crashed:
                 self.crashed = True
                 raise FixtureCrash("after durable first review")
@@ -374,7 +404,7 @@ class _FactWire:
                 "label": None, "reasons": None, "grounding_rationale": "", "failure_code": "unresolved_fact_gap",
                 "failure_detail": "Booking access is not established.",
             }})
-        if self.scenario not in {"preview", "standalone"} and len(pins) == 1 and "request_facts" in tools:
+        if self.scenario not in {"preview", "standalone", "saved-docs"} and len(pins) == 1 and "request_facts" in tools:
             return tool_reply("request_facts", {
                 "question": QUESTION,
                 **({"working_note": "Provisional booking interpretation."} if self.single_agent else {}),
@@ -729,15 +759,18 @@ def test_targeted_facts_require_usable_capacity(tmp_path, monkeypatch, independe
         assert wire.calls["claim_review"] == 2
 
 
-@pytest.mark.parametrize("finalization", [None, "committed", "direct"], ids=["jury", "single-agent", "direct"])
-def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
+@pytest.mark.parametrize("mode", ["jury", "direct", "saved-docs"])
+def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, mode):
+    finalization = None if mode == "jury" else "direct"
     workflow = "single-agent" if finalization else "jury"
     case = TestCase()
     request.addfinalizer(case.doCleanups)
     fixture = LabelingFixture(case, tmp_path, native=True)
     plain, _ = _runner(tmp_path, strict=True, bounded=True)
     grounding = plain.batch.grounding.model_copy(update={"allowed_domains": ["approved.example.com"]})
-    batch = plain.batch.model_copy(update={"grounding": grounding})
+    batch = plain.batch.model_copy(update={
+        "grounding": grounding, **({"maximum_grounding_turns": 2} if mode == "saved-docs" else {}),
+    })
     annotation = fixture.spec.annotation.model_copy(update={"batch": batch})
     spec = fixture.spec.model_copy(update={"annotation": annotation})
     profile = tmp_path / "profile"
@@ -767,9 +800,16 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
     monkeypatch.setattr(live_grounding, "verify_public_resolution", lambda host, _: resolutions.append(host))
     monkeypatch.setenv("KEENABLE_API_KEY", "synthetic-key-for-labeling-pass")
     wire = _FactWire(
-        "supplement", monkeypatch, category=spec.rules.category_id, discovered=True,
+        mode if mode == "saved-docs" else "supplement", monkeypatch, category=spec.rules.category_id, discovered=True,
         single_agent=workflow == "single-agent", finalization=finalization,
     )
+    if mode == "saved-docs":
+        def find(query, pages, exclude):
+            wire.calls["saved_docs"] += 1
+            result = search_passages(query, pages, mode="keyword", exclude=exclude)
+            return tuple(passage.source for passage in result.results)
+
+        monkeypatch.setattr(engine, "recover_spans", find)
     assert not live_grounding.trusted_live_url(grounding, URL)
     public = grounding.model_copy(update={"unrestricted_public": True})
     assert live_grounding.trusted_live_url(public, URL)
@@ -822,10 +862,13 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
     monkeypatch.setattr("codebench_pipeline.labeling_pass.which", lambda _: None)
     args = ["run_labeling_pass.py", "--profile", str(profile), "--sources", "unrestricted",
              "--workflow", workflow, "--out"]
-    control = ["--direct-finalization"] if finalization == "direct" else []
+    control = ["--saved-doc-recovery"] if mode == "saved-docs" else []
     monkeypatch.setattr(sys, "argv", [*args, str(out), *control])
     run_labeling_pass()
     metrics = json.loads((out / "metrics.json").read_bytes())
+    if mode == "saved-docs":
+        attempts = json.loads((out / "evaluation/attempts.json").read_bytes())
+        assert attempts[0]["label"] is not None, (attempts[0]["failure_detail"], wire.calls)
     assert (metrics["status"], metrics["rows"], metrics["quality"]) == ("complete", 2, 1)
     assert metrics["runner_revision"] is None
     assert metrics["workflow"] == workflow and metrics["correct_routes"] == 1
@@ -848,6 +891,25 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
     packet = json.loads((archived / "fact-review.json").read_bytes())
     assert len(packet["rows"]) == 2 and rubric_url not in json.dumps(packet)
     assert set(packet["rows"][0]) == {"ordinal", "candidate", "collected_sha256", "pins", "passages", "fact_conflict"}
+    if mode == "saved-docs":
+        assert wire.calls["saved_docs"] == wire.calls["fetch", URL] == 2
+        assert wire.calls["fetch", SUPPLEMENT] == 0
+        assert wire.calls["compose", False] <= 2
+        assert packet["rows"][0]["pins"][0]["statement"].startswith("Other staff")
+        assert not packet["rows"][1]["pins"]
+        first, second = (out / trace["traces"]["grounding"] for trace in traces)
+        original = json.loads(first.read_bytes())
+        second_spans = json.loads(second.read_bytes())["saved_spans"]
+        first.write_text(json.dumps({**original, "saved_spans": second_spans}))
+        with pytest.raises(IntegrityError, match="original fetch"):
+            read_rows(FrozenProfile.load(profile), out / "evaluation")
+        first.write_text(json.dumps(original))
+        invalid = next(iter(original["saved_spans"].values()))
+        invalid["span"]["end"] += 1
+        first.write_text(json.dumps(original))
+        with pytest.raises(IntegrityError, match="original fetch"):
+            read_rows(FrozenProfile.load(profile), out / "evaluation")
+        return
     if workflow == "single-agent":
         assert "decision" in traces[0]["traces"] and "jury" not in traces[0]["traces"]
         assert not ({"policy_assessment", "policy_comparison", "jury_verdict"} & wire.calls.keys())
@@ -1060,6 +1122,45 @@ def test_committed_labeling_resumes_writer_from_durable_commit(tmp_path, monkeyp
     assert resumed_commit.read_bytes() == first_commit.read_bytes()
     assert wire.calls["commit"] == 1 and wire.calls["committed_finalization"] == 2
     assert wire.calls["fetch", URL] == wire.calls["fetch", SUPPLEMENT] == 1
+
+
+def test_saved_document_search_resume(tmp_path, monkeypatch):
+    wire = _FactWire("saved-docs", monkeypatch, discovered=True, single_agent=True, finalization="direct")
+    wire.crash_after_saved_search = True
+    runner, _ = _runner(tmp_path, strict=True, bounded=True, reviews=0, turns=2)
+    config = runner.batch.model_copy(update={
+        "single_agent": True, "single_agent_finalization": "direct", "saved_doc_recovery": True,
+    })
+    candidates = [_candidate("labeled")]
+    model, rules = config.labeler_model, make_rules()
+    prepared = engine.prepare_batch_rows(candidates, rules, model, config, implementation="synthetic-saved-docs")
+    cache = LabelingCheckpointCache(tmp_path / "parent", tmp_path / "operations")
+    retry = _RunLabelingCheckpoints(tmp_path / "retry", cache.operation_root, (cache,))
+
+    def find(query, pages, exclude):
+        wire.calls["saved_docs"] += 1
+        hits = search_passages(query, pages, mode="keyword", exclude=exclude)
+        return tuple(passage.source for passage in hits.results)
+
+    monkeypatch.setattr(engine, "recover_spans", find)
+
+    def run(folder, checkpoints):
+        return engine.run_prepared_batches(
+            candidates, prepared, rules, model, config, tmp_path / folder, runner.execution, 1_048_576,
+            engine.LabelingGeneration(checkpoints, "b" * 64),
+        )
+
+    with pytest.raises(FixtureCrash):
+        run("first", cache)
+    original = wire.requests[-1]
+    assert BOOKING.encode() in original
+    attempt, = run("resumed", retry)
+    assert attempt.label is not None, attempt.failure_detail
+    assert wire.calls["saved_docs"] == wire.calls["fetch", URL] == wire.calls["claim_review"] == 1
+    copies = [raw for raw in wire.requests if raw == original]
+    assert len(copies) == 2
+    final = json.loads(wire.requests[-1])
+    assert {tool["function"]["name"] for tool in final["tools"]} == {"finalize"}
 
 
 @pytest.mark.parametrize("independent", [False, True])
