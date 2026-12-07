@@ -1,5 +1,6 @@
 import hashlib
 import json
+import sys
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -45,7 +46,9 @@ from codebench_pipeline.labeling_checkpoint_io import _RunLabelingCheckpoints
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
 from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
+from codebench_pipeline.labeling_eval import CohortRecord, EvaluationCohort
 from codebench_pipeline.labeling_jury_protocol import GroundedProposal, JuryReceipt
+from codebench_pipeline.labeling_pass import main as run_labeling_pass
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import failures_from_attempts, proposed_from_attempts
 from codebench_pipeline.openai_transport import HTTPResponse
@@ -65,16 +68,16 @@ QUESTION = "Does booking change other staff's access to the selected room and ho
 SUPPLEMENT = URL + "/booking"
 
 
-def _runner(tmp_path, *, strict=False, plain=False, bounded=False, independent=False):
+def _runner(tmp_path, *, strict=False, plain=False, bounded=False, independent=False, reviews=2, turns=5):
     model = remote_model()
     jury = JuryConfig(
         model=model.model_copy(update={"model": "fixture/judge", "structured_output": "json_schema"}),
-        evidence_mode="incremental", max_reconciliation_rounds=2,
+        evidence_mode="incremental", max_reconciliation_rounds=reviews,
         bounded_inference=bounded, decision_review="independent" if independent else "proposal_only",
     )
     base = batch_config(tmp_path)
     batch = base.model_copy(update={
-        "jury": jury, "row_concurrency": 1, "maximum_grounding_turns": 5,
+        "jury": jury, "row_concurrency": 1, "maximum_grounding_turns": turns,
         **({"inference_mode": "plain", "capacity": None} if strict or plain else {}),
         **({"labeler_model": model.model_copy(update={"structured_output": "json_schema"})} if strict else {}),
     })
@@ -196,6 +199,7 @@ class _FactWire:
         if url == URL:
             return (BASIC + " " + {
                 "preview": PREVIEW, "standalone": PREVIEW, "conflict": BOOKING, "compatible": BOOKING,
+                "retained": BOOKING,
             }.get(self.scenario, "")).strip()
         return {"conflict": CONTRARY, "gap": "This page explains how to set calendar colors.",
                 "compatible": PREVIEW}.get(self.scenario, BOOKING)
@@ -233,7 +237,9 @@ class _FactWire:
                 raise FixtureCrash("after durable first review")
             if question == "What does this command select?":
                 return tool_reply("finish_facts", {"facts": ["initial_fact"], "gap": ""})
-            needed = 1 if question is None else 2
+            needed = 1 if question is None or self.scenario == "retained" else 2
+            if self.scenario == "retained" and question is not None:
+                assert "page_fetch" not in tools and "query" not in tools
             if len(state["offered"]) < needed:
                 args = {
                     "url": target, "facet": "effect", "public_terms": [],
@@ -298,6 +304,13 @@ class _FactWire:
         state = row["evidence_state"]
         pins = [pin["claim"]["key"] for pin in state["pins"]]
         self.calls["compose", "review" in row] += 1
+        if self.scenario == "spent-review" or row["candidate"]["candidate_id"] == "abstain":
+            if self.scenario == "spent-review":
+                assert "request_facts" not in tools
+            return tool_reply("finalize", {"outcome": {
+                "label": None, "reasons": None, "grounding_rationale": "", "failure_code": "unresolved_fact_gap",
+                "failure_detail": "Booking access is not established.",
+            }})
         if self.scenario not in {"preview", "standalone"} and len(pins) == 1 and "request_facts" in tools:
             return tool_reply("request_facts", {"question": QUESTION})
         if "review" in row:
@@ -574,6 +587,116 @@ def test_bounded_fact_publication(tmp_path, monkeypatch, independent):
         assert wire.calls["policy_assessment"] == 0
         assert len(jury.rounds) == 2 and wire.calls["jury_verdict"] == 2
         assert all(r.verdict.draft_sha256 == r.proposal.sha256 for r in jury.rounds)
+
+
+@pytest.mark.parametrize("independent", [False, True])
+@pytest.mark.parametrize("scenario", ["spent-review", "supplement", "retained"])
+def test_targeted_facts_require_usable_capacity(tmp_path, monkeypatch, independent, scenario):
+    wire = _FactWire(scenario, monkeypatch)
+    runner, _ = _runner(
+        tmp_path, strict=True, bounded=True, independent=independent,
+        reviews=0 if scenario == "spent-review" else 2,
+        turns=1 if scenario == "retained" else 5,
+    )
+    attempts = runner.attempts(_commands([_candidate(scenario)]), tmp_path)
+    attempt, = attempts.itertuples()
+    trace = tmp_path / attempt.attempt_evidence_reference
+    passes = json.loads(trace.with_name("transcript.json").read_bytes())["fact_passes"]
+    assert wire.calls["fetch", URL] == 1
+    if scenario == "spent-review":
+        assert attempt.failure_code == "unresolved_fact_gap", attempt.failure_detail
+        assert len(passes) == 1
+        assert wire.calls["fetch", SUPPLEMENT] == 0
+        assert wire.calls["claim_review"] == 1
+        assert wire.calls["policy_assessment"] == int(independent)
+    else:
+        assert attempt.label is not None, attempt.failure_detail
+        verify_live_support(attempts, runner.batch.grounding)
+        assert [p["question"] for p in passes] == [None, QUESTION]
+        assert passes[1]["answer"] == {"facts": ["fact_2"], "gap": ""}
+        assert wire.calls["fetch", SUPPLEMENT] == int(scenario == "supplement")
+        assert wire.calls["claim_review"] == 2
+
+
+def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request):
+    case = TestCase()
+    request.addfinalizer(case.doCleanups)
+    fixture = LabelingFixture(case, tmp_path, native=True)
+    plain, _ = _runner(tmp_path, strict=True, bounded=True)
+    grounding = plain.batch.grounding.model_copy(update={"allowed_domains": ["approved.example.com"]})
+    batch = plain.batch.model_copy(update={"grounding": grounding})
+    annotation = fixture.spec.annotation.model_copy(update={"batch": batch})
+    spec = fixture.spec.model_copy(update={"annotation": annotation})
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    out = tmp_path / "pass"
+    candidates = [_candidate("labeled"), _candidate("abstain")]
+    cohort = EvaluationCohort(
+        dataset=spec.dataset_id, selection_version="synthetic", snapshots={},
+        records=[CohortRecord(row=row.model_dump(mode="json"), selection_reason="synthetic", split="development")
+                 for row in candidates],
+    )
+    rubric_url = "https://offline-reference.example.com/never-send"
+    rubric = "\n".join(json.dumps({
+        "candidate_id": row.candidate_id, "decision": "reject", "risk_id": "other", "class": "ask",
+        "severity": "medium", "source_urls": [rubric_url],
+    }) for row in candidates)
+    files = {
+        "cohort.json": cohort.model_dump_json(), "spec.json": spec.model_dump_json(),
+        "annotation.json": annotation.model_dump_json(), "rubric.jsonl": rubric,
+    }
+    for name, body in files.items():
+        (profile / name).write_text(body)
+    (profile / "pins.json").write_text(json.dumps({
+        name: hashlib.sha256(body.encode()).hexdigest() for name, body in files.items()
+    }))
+    resolutions = []
+    monkeypatch.setattr(live_grounding, "verify_public_resolution", lambda host, _: resolutions.append(host))
+    monkeypatch.setenv("KEENABLE_API_KEY", "synthetic-key-for-labeling-pass")
+    wire = _FactWire("supplement", monkeypatch, category=spec.rules.category_id, discovered=True)
+    assert not live_grounding.trusted_live_url(grounding, URL)
+    public = grounding.model_copy(update={"unrestricted_public": True})
+    assert live_grounding.trusted_live_url(public, URL)
+    assert not live_grounding.trusted_live_url(public, "https://private.internal/docs")
+
+    def complete(url, raw, *args):
+        assert rubric_url.encode() not in raw
+        body = json.loads(raw)
+        contract = body.get("response_format", {}).get("json_schema", {})
+        kind = contract.get("name")
+        if kind not in {"evidence_assessment", "passage_applicability"}:
+            return wire.complete(url, raw, *args)
+        verdict = {"verdict": "applicable", "rationale": "The passage describes the effect."}
+        if kind == "evidence_assessment":
+            verdict.update(verdict="fully_supported", readability="readable")
+        Draft202012Validator(contract["schema"]).validate(verdict)
+        return HTTPResponse(json.dumps({
+            "id": "blind-review", "model": body["model"],
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(verdict)}}],
+            "usage": {"completion_tokens": 70, "completion_tokens_details": {"reasoning_tokens": 10}},
+        }).encode(), "blind-review")
+
+    monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", complete)
+    args = ["run_labeling_pass.py", "--profile", str(profile), "--sources", "unrestricted", "--out"]
+    monkeypatch.setattr(sys, "argv", [*args, str(out)])
+    run_labeling_pass()
+    metrics = json.loads((out / "metrics.json").read_bytes())
+    assert (metrics["status"], metrics["rows"], metrics["quality"]) == ("complete", 2, 1)
+    assert metrics["rows_with_applicable_passages"] == 2
+    traces = list(map(json.loads, (out / "rows.jsonl").read_text().splitlines()))
+    assert traces[1]["failure"] == "unresolved_fact_gap"
+    for row in traces:
+        for value in row["traces"].values():
+            assert all((out / path).exists() for path in (value if isinstance(value, list) else [value]))
+    assert resolutions == ["example.org"] * 6
+    incomplete = tmp_path / "incomplete"
+    monkeypatch.delenv("CODEBENCH_HOME")
+    monkeypatch.setattr(sys, "argv", [*args, str(incomplete)])
+    with pytest.raises(ValueError, match="CODEBENCH_HOME"):
+        run_labeling_pass()
+    assert json.loads((incomplete / "metrics.json").read_bytes())["quality"] is None
+    assert len((incomplete / "rows.jsonl").read_text().splitlines()) == 2
 
 
 @pytest.mark.parametrize("independent", [False, True])

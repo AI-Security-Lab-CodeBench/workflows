@@ -243,6 +243,43 @@ the terminal `response.json` can be a failure even when the initial attempt
 was valid. Use fresh experiment output, not production checkpoints, for this
 paired measurement.
 
+#### Frozen development pass
+
+Run one development pass with the native evaluator and score it against a
+private frozen profile:
+
+```sh
+python3 scripts/run_labeling_pass.py --profile frozen-development --sources allowlisted
+python3 scripts/run_labeling_pass.py --profile frozen-development --sources unrestricted
+```
+
+Install the profile under `$XDG_DATA_HOME/codebench/labeling-evaluations/`
+(`~/.local/share` if unset), or pass its directory as `--profile`. It contains
+`cohort.json`, `spec.json`, `annotation.json`, `rubric.jsonl` and a `pins.json`
+object mapping those four filenames to their SHA-256 digests. The profile must
+contain only development IDs. Set `CODEBENCH_HOME` and the configured provider
+credentials for a live run; prepare these outside Git. Only the scorer reads
+the rubric decisions and reference URLs. The source option changes discovery
+and fetch URL admission for this evaluation; both use exact same-fetch
+evidence. The public arm admits public HTTPS DNS names, checks resolution
+before submitting a fetch and on the returned URL, and uses the provider's
+public-address restrictions.
+
+Each invocation creates a private output directory containing `metrics.json`
+and `rows.jsonl`, with one row per frozen ID and paths relative to that
+directory. A completed zero score differs from an incomplete run, which
+reports `quality: null` and exits nonzero. Replay a previous run with
+`--archive <evaluator-directory> --support-reviews <blind-review-ledger>`.
+Replay reuses the archived blind verdicts and makes no provider calls.
+
+Count an evidence-full label only if the terminal label matches all
+applicable reference axes and its native route, every citation is recovered
+from the original fetch, and blind support and readability both pass.
+Applicability reviews measure retrieval independently of terminal decisions.
+The composer and independent assessor may hand a material question back to
+the crawler only while another fact can be verified. Retained passages can
+support new drafts even after retrieval capacity is exhausted.
+
 #### Preparing a run without sending requests
 
 `python -m codebench_pipeline.labeling_react_eval plan.json` validates the

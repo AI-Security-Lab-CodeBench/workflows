@@ -82,7 +82,7 @@ def _write(root: Path, name: str, payload: JsonValue) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
-def _eligible(attempts: list[LabelingAttempt], rules: CategoryRules) -> set[str]:
+def eligible_attempt_ids(attempts: list[LabelingAttempt], rules: CategoryRules) -> set[str]:
     frame = validated_frame([attempt.model_dump(mode="json") for attempt in attempts], LabelingAttemptsTable)
     proposals = proposed_from_attempts(frame, ProposalRules.from_rules(rules))
     return {
@@ -91,7 +91,7 @@ def _eligible(attempts: list[LabelingAttempt], rules: CategoryRules) -> set[str]
     }
 
 
-def _project(attempt: LabelingAttempt, routes: tuple[set[str], set[str]]) -> dict[str, JsonValue]:
+def project_attempt_route(attempt: LabelingAttempt, routes: tuple[set[str], set[str]]) -> dict[str, JsonValue]:
     eligible, holds = routes
     label = attempt.label
     disposition, decision = "label_failure", None
@@ -131,7 +131,7 @@ def export_arms(root: Path, cohort: EvaluationCohort, rules: CategoryRules) -> N
     luna = _read_arm(root / "S", candidates, rules)
     first = [_first_attempt(qwen, attempt) for attempt in jury]
     validate_attempts(candidates, first, LabelingRules.from_rules(rules))
-    first_eligible = _eligible(first, rules)
+    first_eligible = eligible_attempt_ids(first, rules)
     holds = {
         row.candidate_id
         for row in first
@@ -143,11 +143,11 @@ def export_arms(root: Path, cohort: EvaluationCohort, rules: CategoryRules) -> N
     digests: dict[str, JsonValue] = {}
     for arm, attempts, eligible, protected in (
         ("Q", first, first_eligible, set[str]()),
-        ("S", luna, _eligible(luna, rules), set[str]()),
-        ("J", jury, _eligible(jury, rules), holds),
+        ("S", luna, eligible_attempt_ids(luna, rules), set[str]()),
+        ("J", jury, eligible_attempt_ids(jury, rules), holds),
     ):
         path = root / arm
-        digest = _write(path, "per-id.json", [_project(row, (eligible, protected)) for row in attempts])
+        digest = _write(path, "per-id.json", [project_attempt_route(row, (eligible, protected)) for row in attempts])
         digests[arm] = {
             "attempts_sha256": hashlib.sha256((path / "attempts.json").read_bytes()).hexdigest(),
             "per_id_sha256": digest,

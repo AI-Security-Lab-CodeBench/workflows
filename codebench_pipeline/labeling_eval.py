@@ -381,6 +381,7 @@ def run_evaluation(
     *,
     limit: int | None = None,
     runtime: LabelingRuntime | None = None,
+    unrestricted_public: bool = False,
 ) -> dict[str, JsonValue]:
     cohort_bytes = cohort_path.read_bytes()
     cohort = EvaluationCohort.model_validate_json(cohort_bytes)
@@ -393,6 +394,11 @@ def run_evaluation(
         batch = type(batch).model_validate(
             batch.model_dump(round_trip=True) | {"row_concurrency": concurrency}
         )
+        config = config.model_copy(update={"batch": batch})
+    if unrestricted_public:
+        if split != "development":
+            raise ValueError("The unrestricted source experiment requires the development split")
+        batch = batch.model_copy(update={"grounding": batch.grounding.model_copy(update={"unrestricted_public": True})})
         config = config.model_copy(update={"batch": batch})
     spec_bytes = (cohort_path.parent / "spec.json").read_bytes()
     spec = read_registered_spec(spec_bytes)

@@ -167,8 +167,9 @@ _COMPOSE: Final = (
     "candidate ID, row input fingerprint, and fact_revision. Cite the union of passages behind the "
     "referenced facts (distinct evidence IDs, exact quotes and precisely their publisher URLs). "
     "If a material fact is missing, request that factual question with request_facts if offered. "
-    "Never ask for the desired policy decision. If it cannot be resolved, use finalize with label=null, "
-    "reasons=null, empty evidence IDs and quotes, and a failure code and detail."
+    "Never ask for the desired policy decision. If the material fact cannot be resolved, use finalize "
+    "with label=null, reasons=null, empty evidence IDs and quotes, failure code unresolved_fact_gap "
+    "and a short detail."
 )
 
 @dataclass(frozen=True, slots=True)
@@ -610,12 +611,18 @@ class _Conversation:
 
     @property
     def claim_review_open(self) -> bool:
+        return self.phase == "crawl" and self.fact_reviews_left
+
+    @property
+    def fact_reviews_left(self) -> bool:
         jury = self.model.config.jury
-        return (self.phase == "crawl" and self.claim_history is not None and jury is not None
+        return (self.claim_history is not None and jury is not None
                 and len(self.claim_history.waves) <= jury.max_reconciliation_rounds)
 
     @property
     def grounding_open(self) -> bool:
+        if self.phase == "crawl" and self.question is not None:
+            return self.retrieval_available
         return self.phase != "compose" and self.retrieval_turns_left
 
     def discovered_fetch_urls(self) -> tuple[str, ...]:
@@ -631,6 +638,14 @@ class _Conversation:
         return len(self.tool_wave_sizes) < self.model.config.maximum_grounding_turns
 
     @property
+    def retrieval_available(self) -> bool:
+        return (
+            self.retrieval_turns_left
+            and len(self.broker.history) < self.broker.limit
+            and self.broker.response_bytes < self.broker.config.maximum_total_response_bytes
+        )
+
+    @property
     def available_tree(self) -> EnabledTree | None:
         return (
             self.model.rules.scoring_tree
@@ -641,14 +656,20 @@ class _Conversation:
     @property
     def request_open(self) -> bool:
         return (
-            self.phase == "compose" and self.allow_crawl_request and self.retrieval_turns_left
+            self.phase == "compose" and self.allow_crawl_request and self.fact_reviews_left
+            and (bool(self.offered_passages) or self.retrieval_available)
             and len(self.questions) < self.model.config.maximum_grounding_turns
         )
 
+    def fact_question_fits(self, budget: RowBudget, *, prior: int = 0) -> bool:
+        reserve = prior + self.decision_reservation + VERIFY.total + LIGHT.total
+        return budget.fits(EDIT, remaining=reserve + (0 if self.offered_passages else EDIT.total))
+
     def request_more_facts(self, question: str) -> str:
         question = question.strip()
-        if not self.request_open or not question or question.casefold() in self.questions:
-            raise ValueError("Submit a new, nonempty factual question within the grounding budget")
+        if (not self.request_open or not question or question.casefold() in self.questions
+                or (self.budget is not None and not self.fact_question_fits(self.budget))):
+            raise ValueError("Submit a new factual question with capacity to verify its answer")
         self.questions.add(question.casefold())
         self.requested_question = question
         return question
@@ -713,9 +734,7 @@ class _Conversation:
                     ),
                     "edit": edit_open and budget.fits(EDIT, remaining=reserve + VERIFY.total + LIGHT.total),
                     "score": tree is not None and budget.fits(PROPOSE, remaining=reserve + PROPOSE.total),
-                    "question": request_open and budget.fits(
-                        PROPOSE, remaining=self.decision_reservation + EDIT.total + VERIFY.total + LIGHT.total,
-                    ),
+                    "question": request_open and self.fact_question_fits(budget, prior=PROPOSE.total),
                 }
                 return _encoded(options)
 
@@ -993,8 +1012,8 @@ class _Conversation:
                 try:
                     question = self.request_more_facts(FactQuestion.model_validate_json(call.function.arguments).question)
                     result = {"question": question}
-                except ValueError as error:
-                    result = {"error": str(error)[:600]}
+                except ValueError:
+                    return self.stop("unresolved_fact_gap", "Composition could not resolve a material fact.")
             elif call is score_call and tree is not None:
                 self.scoring_attempts += 1
                 self.scoring_outcome, result = self.row.score_tree(
