@@ -678,11 +678,14 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request):
         }).encode(), "blind-review")
 
     monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", complete)
+    monkeypatch.delenv("CODEBENCH_EVAL_REVISION", raising=False)
+    monkeypatch.setattr("codebench_pipeline.labeling_pass.which", lambda _: None)
     args = ["run_labeling_pass.py", "--profile", str(profile), "--sources", "unrestricted", "--out"]
     monkeypatch.setattr(sys, "argv", [*args, str(out)])
     run_labeling_pass()
     metrics = json.loads((out / "metrics.json").read_bytes())
     assert (metrics["status"], metrics["rows"], metrics["quality"]) == ("complete", 2, 1)
+    assert metrics["runner_revision"] is None
     assert metrics["rows_with_applicable_passages"] == 2
     traces = list(map(json.loads, (out / "rows.jsonl").read_text().splitlines()))
     assert traces[1]["failure"] == "unresolved_fact_gap"
