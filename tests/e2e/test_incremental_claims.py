@@ -685,6 +685,8 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     assert live_grounding.trusted_live_url(public, URL)
     assert not live_grounding.trusted_live_url(public, "https://private.internal/docs")
 
+    bad_writing_witness = False
+
     def complete(url, raw, *args):
         assert rubric_url.encode() not in raw
         body = json.loads(raw)
@@ -698,9 +700,15 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
             verdict.update(verdict="fully_supported", readability="readable")
         if kind == "writing_assessment":
             subject = json.loads(body["messages"][1]["content"])
-            assert "policy" not in subject and "label" not in subject
-            verdict = {"factual_support": "unsupported_claims", "readability": "clipped",
-                       "rationale": "The explanation ends abruptly."}
+            assert set(subject) == {"command", "context", "prose", "grounding_quotes"}
+            statement = "Fabricated fragment" if bad_writing_witness else subject["prose"]["description"][:48]
+            verdict = {
+                "factual_support": {
+                    "verdict": "unsupported_claims", "rationale": "The described effect is not sourced.",
+                    "unsupported_assertion": {"field": "description", "statement": statement},
+                },
+                "readability": {"verdict": "clipped", "rationale": "The explanation ends abruptly."},
+            }
         if kind == "labeling_judgment":
             subject = json.loads(body["messages"][1]["content"])
             assert "tools" not in body and "examples" not in subject and "source_url" not in subject["candidate"]
@@ -818,6 +826,15 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
                 body["messages"][1]["content"] = packet
             assert a == b
         assert not (diagnostics_out / "judgment" / "002").exists()
+        bad_writing_witness = True
+        bad_writing = tmp_path / "bad-writing"
+        monkeypatch.setattr(sys, "argv", [*archive_args, str(bad_writing), "--audit-writing"])
+        run_labeling_pass()
+        rejected = json.loads((bad_writing / "metrics.json").read_bytes())["diagnostics"]
+        assert rejected["writing_review_failures"] == 1
+        assert rejected["writing_readability_clipped"] == 1
+        assert rejected["writing_support_unmeasured"] == 2
+        assert "writing_support_unsupported_claims" not in rejected
         path = out / traces[0]["traces"]["decision"]
         forged = json.loads(path.read_bytes())
         forged["proposal"]["claim_revision"] = "0" * 64

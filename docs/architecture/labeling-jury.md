@@ -352,9 +352,11 @@ decision in both arms. Do not equate an isolated draw with a causal result.
 
 Add `--audit-writing` to request a separate blind review of explanation
 readability and the support for its factual claims. It does not grade the
-policy judgment. The existing joint support review still governs the original
-evidence-full score. Writing audits and paired judgments need the configured
-inference credential; verification and export do not.
+policy judgment. A negative factual verdict must cite an exact fragment of
+the submitted claim in a named prose field. The evaluator preserves invalid
+reviews as failures. The existing joint support review still governs the
+original evidence-full score. Writing audits and paired judgments need the
+configured inference credential; verification and export do not.
 
 #### Preparing a run without sending requests
 
