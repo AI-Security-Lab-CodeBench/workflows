@@ -334,10 +334,12 @@ Seal that adjudication as a `labeling-fact-rubric-v1` JSON file. Copy
 
 ```sh
 python3 scripts/run_labeling_pass.py --profile frozen-development \
-  --archive-pass "$original_pass" --out "$paired_report" \
+  --archive-pass "$original_pass" --out "$fact_report" \
   --fact-rubric "$sealed_rubric" --fact-rubric-sha256 "$rubric_digest"
 ```
 
+This grades fact coverage offline and writes `fact-coverage.jsonl`. To run
+the judgment test as well, use a fresh `--out` and add `--compare-judgments`.
 The paired diagnostic uses the same archived producer model, registered
 policy, decision-only schema and native route projection in both arms. Only
 the fact statements, conditions and exact source text change. The requests
