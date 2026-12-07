@@ -11,6 +11,7 @@ from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from random import Random
+from shutil import which
 from tempfile import mkdtemp
 from typing import Final, Literal
 
@@ -455,8 +456,11 @@ def main() -> None:
         metrics = score(profile, rows, support, applicability, archive, out, review_failures)
         metrics["sources"] = args.sources if not args.archive else "archived"
         revision = os.environ.get("CODEBENCH_EVAL_REVISION")
-        if revision is None:
-            git = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        if revision is None and (git_path := which("git")) is not None:
+            git = subprocess.run(
+                [git_path, "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[1],
+                capture_output=True, text=True, check=False,
+            )
             revision = git.stdout.strip() or None
         metrics["runner_revision"] = revision
         _write(out / "metrics.json", metrics)
