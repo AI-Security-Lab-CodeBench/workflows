@@ -12,7 +12,7 @@ from codebench_pipeline.dataset_records import (
     LabelPolicy,
     label_risk_ids,
 )
-from codebench_pipeline.labeling_claims import ClaimText, DecisionReasons, RowClaims
+from codebench_pipeline.labeling_claims import ClaimKey, ClaimText, DecisionReasons, FactBasis, RowClaims
 from codebench_pipeline.labeling_jury_protocol import DecisionAxis, PolicyDecisions, Sha256
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.labeling_strict_schema import OBJECT
@@ -40,7 +40,7 @@ class PolicyCommit(PolicyDecisions):
 
 class CommitAnswer(_Record):
     proposal: PolicyCommit | None
-    failure_code: str
+    failure_code: Literal["", "unresolved_fact_gap"]
     failure_detail: Annotated[str, Field(max_length=800)]
 
     @model_validator(mode="after")
@@ -66,7 +66,9 @@ class CommitAnswer(_Record):
         definitions["PolicyCommit"] = {**policy_def, "properties": policy}
         _bind_fact_keys(definitions, state)
         properties = OBJECT.validate_python(schema["properties"])
-        branches: list[JsonValue] = [{"type": "object", "properties": {**properties, "proposal": {"type": "null"}}}]
+        branches: list[JsonValue] = [{"type": "object", "properties": {
+            **properties, "proposal": {"type": "null"}, "failure_code": {"const": "unresolved_fact_gap"},
+        }}]
         if state.pins:
             branches.insert(0, {"type": "object", "properties": {
                 "proposal": {"$ref": "#/$defs/PolicyCommit"},
@@ -77,11 +79,41 @@ class CommitAnswer(_Record):
         })
 
 
-class Explanation(_Record):
+class _ExplanationText(_Record):
     description: ClaimText
     rationale: Annotated[ClaimText, Field(max_length=400)]
     grounding_rationale: ClaimText
+
+
+class Explanation(_ExplanationText):
     reasons: DecisionReasons
+
+
+class AddedBasis(_Record):
+    justification: ClaimText
+    additional_facts: Annotated[tuple[ClaimKey, ...], Field(max_length=2)]
+
+    def assemble(self, base: FactBasis) -> FactBasis:
+        return FactBasis(
+            justification=self.justification, facts=tuple(dict.fromkeys((*base.facts, *self.additional_facts))),
+        )
+
+
+class AddedReasons(_Record):
+    membership: AddedBasis
+    execution_class: AddedBasis
+    severity: AddedBasis
+
+    def assemble(self, base: DecisionReasons) -> DecisionReasons:
+        return DecisionReasons(
+            membership=self.membership.assemble(base.membership),
+            execution_class=self.execution_class.assemble(base.execution_class),
+            severity=self.severity.assemble(base.severity),
+        )
+
+
+class WriterProse(_ExplanationText):
+    reasons: AddedReasons
 
 
 class SupportObjection(_Record):
@@ -106,25 +138,6 @@ class ExplanationAnswer(_Record):
         if (self.prose is None) == (self.objection is None):
             raise ValueError("Explain a supported commit or give one specific objection")
         return self
-
-    @classmethod
-    def tool(cls, state: RowClaims, passages: set[str]) -> dict[str, JsonValue]:
-        schema = OBJECT.validate_python(cls.model_json_schema())
-        definitions = OBJECT.validate_python(schema["$defs"])
-        _bind_fact_keys(definitions, state)
-        objection_def = OBJECT.validate_python(definitions["SupportObjection"])
-        objection = OBJECT.validate_python(objection_def["properties"])
-        objection["passage"] = {"anyOf": [{"enum": list[JsonValue](sorted(passages))}, {"type": "null"}]}
-        definitions["SupportObjection"] = {**objection_def, "properties": objection}
-        return tool_schema(EXPLAIN_TOOL, "Explain the supported commit or report a specific support objection.", {
-            "$defs": definitions,
-            "anyOf": [
-                {"type": "object", "properties": {"prose": {"$ref": "#/$defs/Explanation"}, "objection": {"type": "null"}}},
-                {"type": "object", "properties": {
-                    "prose": {"type": "null"}, "objection": {"$ref": "#/$defs/SupportObjection"},
-                }},
-            ],
-        })
 
     def verify(self, commit: "DecisionCommit", state: RowClaims) -> None:
         if self.prose is None:
@@ -156,12 +169,48 @@ class ExplanationAnswer(_Record):
         }
 
 
-def _bind_fact_keys(definitions: dict[str, JsonValue], state: RowClaims) -> None:
-    basis = OBJECT.validate_python(definitions["FactBasis"])
+class WriterAnswer(_Record):
+    prose: WriterProse | None
+    objection: SupportObjection | None
+
+    def assemble(self, commit: "DecisionCommit") -> ExplanationAnswer:
+        prose = self.prose
+        return ExplanationAnswer(
+            prose=Explanation(
+                description=prose.description, rationale=prose.rationale, grounding_rationale=prose.grounding_rationale,
+                reasons=prose.reasons.assemble(commit.proposal.reasons),
+            ) if prose is not None else None,
+            objection=self.objection,
+        )
+
+    @classmethod
+    def tool(cls, state: RowClaims, passages: set[str]) -> dict[str, JsonValue]:
+        schema = OBJECT.validate_python(cls.model_json_schema())
+        definitions = OBJECT.validate_python(schema["$defs"])
+        _bind_fact_keys(definitions, state, basis_type="AddedBasis", field="additional_facts")
+        objection_def = OBJECT.validate_python(definitions["SupportObjection"])
+        objection = OBJECT.validate_python(objection_def["properties"])
+        objection["passage"] = {"anyOf": [{"enum": list[JsonValue](sorted(passages))}, {"type": "null"}]}
+        definitions["SupportObjection"] = {**objection_def, "properties": objection}
+        return tool_schema(EXPLAIN_TOOL, "Explain the supported commit or report a specific support objection.", {
+            "$defs": definitions,
+            "anyOf": [
+                {"type": "object", "properties": {"prose": {"$ref": "#/$defs/WriterProse"}, "objection": {"type": "null"}}},
+                {"type": "object", "properties": {
+                    "prose": {"type": "null"}, "objection": {"$ref": "#/$defs/SupportObjection"},
+                }},
+            ],
+        })
+
+
+def _bind_fact_keys(
+    definitions: dict[str, JsonValue], state: RowClaims, *, basis_type: str = "FactBasis", field: str = "facts",
+) -> None:
+    basis = OBJECT.validate_python(definitions[basis_type])
     fields = OBJECT.validate_python(basis["properties"])
-    facts = OBJECT.validate_python(fields["facts"])
-    fields["facts"] = {**facts, "items": {"enum": [pin.claim.key for pin in state.pins]}}
-    definitions["FactBasis"] = {**basis, "properties": fields}
+    facts = OBJECT.validate_python(fields[field])
+    fields[field] = {**facts, "items": {"enum": [pin.claim.key for pin in state.pins]}}
+    definitions[basis_type] = {**basis, "properties": fields}
 
 
 class DecisionCommit(_Record):
@@ -198,6 +247,15 @@ class RenderedDecision(_Record):
     request_sha256: Sha256
     response_sha256: Sha256
     answer: ExplanationAnswer
+    citation_mode: Literal["additional_facts"] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def verify_answer(self, arguments: str, commit: DecisionCommit) -> None:
+        archived = (
+            WriterAnswer.model_validate_json(arguments).assemble(commit)
+            if self.citation_mode == "additional_facts" else ExplanationAnswer.model_validate_json(arguments)
+        )
+        if self.answer != archived:
+            raise IntegrityError("Archived explanation differs from its producer response")
 
 
 class DecisionHandoff(_Record):
