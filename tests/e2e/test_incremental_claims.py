@@ -1153,6 +1153,23 @@ def test_committed_labeling_handoff(tmp_path, monkeypatch, scenario, failure):
         assert handoff["rendered"] is None and not receipt.with_name("decision.json").exists()
 
 
+def test_direct_labeling_revises_unfinished_fact(tmp_path, monkeypatch):
+    wire = _FactWire("pin-completeness", monkeypatch, single_agent=True, finalization="direct")
+    runner, _ = _runner(tmp_path, strict=True, bounded=True)
+    config = runner.batch.model_copy(update={"single_agent": True, "single_agent_finalization": "direct"})
+    out = tmp_path / "run"
+    attempt, = engine.annotate_batches_bound(
+        [_candidate("pin-completeness")], make_rules(), config.labeler_model, config, out, execution=runner.execution,
+    )
+    assert attempt.label is not None, attempt.failure_detail
+    receipt = out / attempt.attempt_evidence_reference
+    first, second, *_ = json.loads(receipt.with_name("claims.json").read_bytes())["waves"]
+    assert first["review"]["findings"][0]["finding"] == "narrow"
+    assert second["review"]["findings"][0]["finding"] == "pin"
+    assert second["edit"]["upsert"][0]["statement"] == AT_CAP
+    assert wire.calls["committed_finalization"] == 0
+
+
 def test_committed_labeling_resumes_writer_from_durable_commit(tmp_path, monkeypatch):
     wire = _FactWire("writer-retry", monkeypatch, single_agent=True, finalization="committed")
     runner, _ = _runner(tmp_path, strict=True, bounded=True)

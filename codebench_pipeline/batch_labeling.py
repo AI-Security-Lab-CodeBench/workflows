@@ -1320,7 +1320,7 @@ class _Conversation:
             new_passages=list[JsonValue](sorted(self.offered_passages.keys() - previously_offered)),
         )
         prompt = _encoded(payload).decode()
-        system = _VERIFY_FACTS + (_COMPLETE_FACTS if self.commits_policy else "")
+        system = _VERIFY_FACTS + (_COMPLETE_FACTS if self.model.config.single_agent else "")
         if len((system + prompt).encode()) > self.model.max_request_bytes:
             raise InvalidRevision("The claim review exceeded the request budget")
         def judge() -> bytes:
