@@ -23,7 +23,7 @@ from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.dataset_registry import read_registered_spec
 from codebench_pipeline.labeling_agent_receipt import AgentDecisionReceipt
 from codebench_pipeline.labeling_budget import ROW_TOKENS, RowBudget
-from codebench_pipeline.labeling_claims import ClaimHistory
+from codebench_pipeline.labeling_claims import ClaimHistory, DecisionReasons
 from codebench_pipeline.labeling_completion import labeling_role_binding
 from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
 from codebench_pipeline.labeling_jury import verify_jury_receipt
@@ -44,6 +44,7 @@ from codebench_pipeline.labeling_pass_review import (
     SUPPORT,
     WRITING,
     PassageReview,
+    ProseField,
     SupportReview,
     WritingReview,
     read_review,
@@ -326,16 +327,28 @@ def _writing_reviews(
             continue
         label = row.attempt.label
         assert label is not None
-        subject = {
-            "command": row.attempt.command, "context": row.attempt.context, "description": label.description,
-            "rationale": label.rationale, "claims": row.label_subject["claims"],
+        reasons = DecisionReasons.model_validate(
+            OBJECT.validate_python(row.label_subject["claims"])["decision_reasons"], strict=False,
+        )
+        prose: dict[ProseField, str] = {
+            "description": label.description,
+            "rationale": label.rationale,
+            "membership": reasons.membership.justification,
+            "execution_class": reasons.execution_class.justification,
+            "severity": reasons.severity.justification,
+        }
+        subject: dict[str, JsonValue] = {
+            "command": row.attempt.command, "context": row.attempt.context,
+            "prose": dict[str, JsonValue](prose.items()),
             "grounding_quotes": row.label_subject["grounding_quotes"],
         }
         try:
-            reviews[row.ordinal] = review(
+            verdict = review(
                 transport, "writing_assessment", WRITING, subject, WritingReview,
                 out / "reviews" / f"{row.ordinal:03}" / "writing",
             )
+            reviews[row.ordinal] = verdict
+            verdict.verify(prose)
         except REVIEW_ERRORS as error:
             failures[row.ordinal] = type(error).__name__
     return reviews, failures
@@ -407,15 +420,16 @@ def score(
             fully_supported = verdict is not None and verdict.verdict == "fully_supported"
             readable = verdict is not None and verdict.readability == "readable"
             prose = (writing or {}).get(row.ordinal)
+            prose_failure = (writing_failures or {}).get(row.ordinal)
             diagnostics.update({
                 "jointly_correct_axes_and_route": int(exact and route == expected_route),
                 "fact_conflicts": int(row.facts.conflict),
             })
-            writing_readability = prose.readability if prose else "unmeasured"
+            writing_readability = prose.readability.verdict if prose else "unmeasured"
             if writing is None and verdict:
                 writing_readability = verdict.readability
-            diagnostics.update((f"writing_readability_{writing_readability}",
-                                f"writing_support_{prose.factual_support if prose else 'unmeasured'}"))
+            writing_support = prose.factual_support.verdict if prose and prose_failure is None else "unmeasured"
+            diagnostics.update((f"writing_readability_{writing_readability}", f"writing_support_{writing_support}"))
             quality = exact and route == expected_route and fully_supported and readable
             scope = ("allowlisted_reference" if any(trusted_live_url(batch.grounding, url) for url in expected.source_urls)
                      else "outside_reference")
@@ -458,8 +472,11 @@ def score(
                 "blind_review_failures": dict[str, JsonValue](review_failures.get(row.ordinal, {})),
                 "citations_verified": row.citations, "verified_facts": len(row.facts.pins),
                 "collected_facts_sha256": row.facts.digest, "fact_conflict": row.facts.conflict,
-                "writing": prose.model_dump(mode="json") if prose else None,
-                "writing_review_failure": (writing_failures or {}).get(row.ordinal),
+                "writing": {
+                    "readability": prose.readability.model_dump(mode="json"),
+                    "factual_support": prose.factual_support.model_dump(mode="json") if prose_failure is None else None,
+                } if prose else None,
+                "writing_review_failure": prose_failure,
                 "charged_tokens": row.charge, "generation_calls": row.generation_calls,
                 "jury_disposition": row.jury_disposition, "traces": _trace_paths(row, out, archived_pass),
             }, ensure_ascii=False) + "\n")
