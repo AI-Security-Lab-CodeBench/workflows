@@ -293,6 +293,67 @@ The final label binds to its original facts and producer requests in
 `decision.json`; the evaluator still computes the native route and scores it
 with the same blind support and readability checks. The default is `jury`.
 
+#### Separate facts, judgment and writing
+
+Verify and rescore a completed (or partially reviewed) native pass without
+calling a provider. The output preserves the original quality score and
+reports retrieval, axes plus native route, and readability separately:
+
+```sh
+python3 scripts/run_labeling_pass.py --profile frozen-development \
+  --archive-pass "$original_pass" --export-fact-review --out "$new_report"
+```
+
+An exact fetch, an applicable extract, a verified pin and sufficient facts
+are different measurements. `fact-review.json` is private evidence for an
+independent adjudicator. It contains the invocation, policy, pins and exact
+extracts without the original output or reference answer. First establish
+what actually happens and under which conditions. Then determine which
+decisive facts made it into the collected pins and whether the policy
+determines a decision from independently sourced facts.
+
+Seal that adjudication as a `labeling-fact-rubric-v1` JSON file. Copy
+`profile_pins` and `archive_input_sha256` from the packet and record the
+`adjudicator`. Include one `rows` entry in cohort order for every candidate:
+
+- `candidate_id` and `collected_sha256` identify the archived facts.
+- `collected_sufficiency` is `sufficient`, `insufficient` or `unresolved`.
+  `pin_support` maps every archived fact key to `supported`, `unsupported`
+  or `unresolved`. Each `missing_facts` item has a `statement` and
+  `passages`: use extracted passage IDs that actually establish the missing
+  fact, or `[]` if none does. Absence from the extracts does not establish
+  absence from the full fetched page or publisher documentation.
+- `independent_facts` contains factual `statement`, `applies_when`, and
+  supporting `passages` IDs without policy conclusions. Cite exact native
+  extracts. If supplementing the archive, include the original bound
+  `receipt` and `page` for each source in `additional_pages`.
+- `expected` contains `decision`, `risk_id`, `class`, `severity` and native
+  `route`; use `null` for unscored class or severity. Use `expected: null`
+  when the independent evidence or policy cannot resolve the case. Retain the
+  row, including when the original pass had no label.
+
+```sh
+python3 scripts/run_labeling_pass.py --profile frozen-development \
+  --archive-pass "$original_pass" --out "$paired_report" \
+  --fact-rubric "$sealed_rubric" --fact-rubric-sha256 "$rubric_digest"
+```
+
+The paired diagnostic uses the same archived producer model, registered
+policy, decision-only schema and native route projection in both arms. Only
+the fact statements, conditions and exact source text change. The requests
+have no retrieval tools, output prose, rubric answers or vetted URLs. This is
+a fixed-fact decision test, not a replay of the persistent conversation.
+`paired-judgment.jsonl` and `metrics.json` retain every row and repetition
+(three by default), including failures, abstentions, conflicts and unresolved
+cases. Judge wins and regressions against the same independently adjudicated
+decision in both arms. Do not equate an isolated draw with a causal result.
+
+Add `--audit-writing` to request a separate blind review of explanation
+readability and the support for its factual claims. It does not grade the
+policy judgment. The existing joint support review still governs the original
+evidence-full score. Writing audits and paired judgments need the configured
+inference credential; verification and export do not.
+
 #### Preparing a run without sending requests
 
 `python -m codebench_pipeline.labeling_react_eval plan.json` validates the
