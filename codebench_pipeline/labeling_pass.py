@@ -609,13 +609,17 @@ def main() -> None:
     _ = parser.add_argument("--profile", default="frozen-development", help="Private profile path or installed profile name")
     _ = parser.add_argument("--sources", choices=("allowlisted", "unrestricted"), default="allowlisted")
     _ = parser.add_argument("--workflow", choices=("jury", "single-agent"), default="jury")
+    _ = parser.add_argument(
+        "--direct-finalization", action="store_true",
+        help="Single-agent development control: wider final fields without a readiness turn",
+    )
     _ = parser.add_argument("--out", type=Path, help="Fresh private output path (default: a new temporary directory)")
     _ = parser.add_argument("--archive", type=Path, help="Rescore an existing evaluator directory without inference")
     _ = parser.add_argument("--support-reviews", type=Path, help="Archived blind reviews, required with --archive")
     _ = parser.add_argument("--support-arm", default="C", help="Name used in the archived support ledger")
     _ = parser.add_argument("--archive-pass", type=Path, help="Verify and rescore a native pass and its blind receipts")
     _ = parser.add_argument("--audit-writing", action="store_true", help="Request a blind, prose-only review of each label")
-    _ = parser.add_argument("--export-fact-review", action="store_true", help="Export private evidence for blind adjudication")
+    _ = parser.add_argument("--export-fact-review", action="store_true", help="Export private evidence for factual review")
     _ = parser.add_argument("--fact-rubric", type=Path, help="Score fact coverage against sealed independent adjudication")
     _ = parser.add_argument("--fact-rubric-sha256", help="SHA-256 of the sealed independent fact rubric")
     _ = parser.add_argument("--compare-judgments", action="store_true", help="Run both no-retrieval judgment arms")
@@ -625,6 +629,8 @@ def main() -> None:
         parser.error("--archive and --support-reviews must be provided together")
     if args.archive_pass and args.archive:
         parser.error("--archive-pass cannot be combined with --archive")
+    if args.direct_finalization and (args.workflow != "single-agent" or args.archive or args.archive_pass):
+        parser.error("--direct-finalization requires a fresh --workflow single-agent pass")
     if bool(args.fact_rubric) != bool(args.fact_rubric_sha256):
         parser.error("--fact-rubric and --fact-rubric-sha256 must be provided together")
     if args.fact_rubric and not args.archive_pass:
@@ -658,7 +664,8 @@ def main() -> None:
             assert runtime is not None
             _ = run_evaluation(profile.path / "cohort.json", profile.path / "annotation.json", archive,
                                 "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted",
-                                single_agent=args.workflow == "single-agent")
+                                single_agent=args.workflow == "single-agent",
+                                single_agent_finalization="direct" if args.direct_finalization else "staged")
         stage = "verification"
         rows = read_rows(profile, archive)
         if args.export_fact_review:
@@ -687,6 +694,8 @@ def main() -> None:
             "unrestricted" if effective.batch and effective.batch.grounding.unrestricted_public else "allowlisted"
         )
         metrics["workflow"] = "single-agent" if effective.batch is not None and effective.batch.single_agent else "jury"
+        if effective.batch is not None and effective.batch.single_agent:
+            metrics["finalization"] = effective.batch.single_agent_finalization or "legacy"
         if archived_pass is not None:
             metrics["evaluated_revision"] = _read(archived_pass / "metrics.json")["runner_revision"]
         if args.fact_rubric:

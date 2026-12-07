@@ -15,7 +15,7 @@ from codebench_pipeline.agent_events import InferenceError, parse_json
 from codebench_pipeline.batch_labeling_protocol import Completion
 from codebench_pipeline.dataset_records import LabelDecision
 from codebench_pipeline.labeling_bounded_schema import finite_schema
-from codebench_pipeline.labeling_budget import ASSESS, ENDORSE, VERIFY, CallBudget, RowBudget
+from codebench_pipeline.labeling_budget import ASSESS, ENDORSE, FINALIZE, VERIFY, CallBudget, RowBudget
 from codebench_pipeline.labeling_claims import ClaimReview, ReviewAnswers, RowClaims
 from codebench_pipeline.labeling_jury_protocol import AssessmentAnswer, IndependentAssessment, JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
@@ -343,13 +343,18 @@ class StrictSolo:
                 raise InferenceError("Request model differs from configured alternate labeler")
             tools = {tool.function.name: tool.function for tool in request.tools}
             terminators = set(tools) & {"finalize", "finish_facts"}
+            if profile is not None:
+                terminators |= set(tools) & {"request_finalize"}
             editing = profile is not None and not terminators and "edit_claims" in tools
             if (len(tools) != len(request.tools) or (len(terminators) != 1 and not editing)
                 or (isinstance(request.tool_choice, _Forced) and set(tools) != {request.tool_choice.function.name})):
                 raise InferenceError("Invalid tool selection for alternate labeler")
             schemas = {
                 name: (
-                    finite_schema(function.parameters, visible=profile.visible, tool_name=name)
+                    finite_schema(
+                        function.parameters, visible=profile.visible, tool_name=name,
+                        expand_prose=profile == FINALIZE and name == "finalize",
+                    )
                     if profile is not None else strict_tool_parameters(name, function.parameters)
                 )
                 for name, function in tools.items()

@@ -59,6 +59,7 @@ from codebench_pipeline.labeling_budget import (
     ASSESS,
     EDIT,
     ENDORSE,
+    FINALIZE,
     LIGHT,
     PROPOSE,
     VERIFY,
@@ -178,6 +179,12 @@ _CONTINUE_COMPOSING: Final = (
     "about the distinction you are testing. Only the factual question goes to the grounding agent. "
     "Its tool result returns to this conversation. Treat prior working notes as hypotheses, "
     "and use only verified facts and their passages to support your decision."
+)
+_REQUEST_FINALIZE: Final = "request_finalize"
+_STAGED_COMPOSING: Final = (
+    "\nWhen ready to submit a decision or an explicit failure, call request_finalize with no arguments. "
+    "Use this turn to settle your policy judgment; write the complete explanation only in the next turn. "
+    "Once you request finalization, you cannot ask more questions or use other tools."
 )
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +394,7 @@ class _Conversation:
     question: str | None = None
     requested_question: str | None = None
     allow_crawl_request: bool = False
+    finalization_requested: bool = False
     questions: set[str] = field(default_factory=set)
     failure_code: str = "protocol_exhausted"
     last_error: str = "The model did not submit a judgment within the bounded conversation."
@@ -578,10 +586,14 @@ class _Conversation:
             system += (
                 "\nIn the bounded finalize schema, supply facts by key. The host fills row IDs, version, "
                 "citation IDs, verbatim quotations and publisher URLs from those fact keys. Write complete "
-                "sentences ending in punctuation. With Russian text, use at most 128 characters for the "
-                "description, 96 per rationale, and 64 per justification; ASCII permits twice as many. "
-                "Use no double quotes or backslashes."
+                "sentences ending in punctuation. "
             )
+            if self.model.config.single_agent_finalization is None:
+                system += (
+                    "With Russian text, use at most 128 characters for the description, 96 per rationale, "
+                    "and 64 per justification; ASCII permits twice as many. "
+                )
+            system += "Use no double quotes or backslashes."
         tree = self.available_tree
         if tree is not None and self.budget is not None:
             offer = self.row.score_tree_tool(tree, self.composition_passages())
@@ -604,6 +616,8 @@ class _Conversation:
                 "score_passage_refs. It does not provide facts or approve a decision."
             )
         guidance = _COMPOSE + (_CONTINUE_COMPOSING if self.model.config.single_agent else "")
+        if self.model.config.single_agent_finalization == "staged":
+            guidance += _STAGED_COMPOSING
         self.messages = [{"role": "system", "content": f"{system}\n{guidance}"},
                          {"role": "user", "content": _encoded(payload).decode()}]
         _run_conversation(self)
@@ -684,14 +698,16 @@ class _Conversation:
     def available_tree(self) -> EnabledTree | None:
         return (
             self.model.rules.scoring_tree
-            if self.phase != "crawl" and self.offered_passages and self.scoring_outcome is None
+            if self.phase != "crawl" and not self.finalization_requested
+            and self.offered_passages and self.scoring_outcome is None
             and (self.phase != "compose" or self.composition_passages()) else None
         )
 
     @property
     def request_open(self) -> bool:
         return (
-            self.phase == "compose" and self.allow_crawl_request and self.fact_reviews_left
+            self.phase == "compose" and not self.finalization_requested
+            and self.allow_crawl_request and self.fact_reviews_left
             and (bool(self.offered_passages) or self.retrieval_available)
             and len(self.questions) < self.model.config.maximum_grounding_turns
         )
@@ -712,7 +728,13 @@ class _Conversation:
     @property
     def decision_reservation(self) -> int:
         if self.model.config.single_agent:
-            return PROPOSE.total
+            match self.model.config.single_agent_finalization:
+                case "staged":
+                    return LIGHT.total + FINALIZE.total
+                case "direct":
+                    return FINALIZE.total
+                case _:
+                    return PROPOSE.total
         jury = self.model.config.jury
         return PROPOSE.total + ENDORSE.total + (
             ASSESS.total if jury is not None and jury.decision_review == "independent" else 0
@@ -759,10 +781,19 @@ class _Conversation:
         grounding_open, tree = self.grounding_open, self.available_tree
         edit_open, request_open = self.claim_review_open, self.request_open
         pending_drafts = False
-        reserve = (
-            self.decision_reservation if self.phase == "crawl"
-            else (0 if config.single_agent else ENDORSE.total)
+        awaiting_readiness = (
+            self.phase == "compose" and config.single_agent_finalization == "staged"
+            and not self.finalization_requested
         )
+        compose_profile = (
+            FINALIZE if self.finalization_requested or config.single_agent_finalization == "direct" else PROPOSE
+        )
+        if self.phase == "crawl":
+            reserve, terminator = self.decision_reservation, "finish_facts"
+        elif awaiting_readiness:
+            reserve, terminator = FINALIZE.total, _REQUEST_FINALIZE
+        else:
+            reserve, terminator = (0 if config.single_agent else ENDORSE.total), "finalize"
         if (budget := self.budget) is not None:
             facts_state = self.claims()
             pending_drafts = self.phase == "crawl" and bool(facts_state.drafts)
@@ -774,8 +805,10 @@ class _Conversation:
                         EDIT, remaining=reserve + EDIT.total + VERIFY.total + LIGHT.total,
                     ),
                     "edit": edit_open and budget.fits(EDIT, remaining=reserve + VERIFY.total + LIGHT.total),
-                    "score": tree is not None and budget.fits(PROPOSE, remaining=reserve + PROPOSE.total),
-                    "question": request_open and self.fact_question_fits(budget, prior=PROPOSE.total),
+                    "score": tree is not None and budget.fits(
+                        compose_profile, remaining=reserve + (LIGHT if awaiting_readiness else compose_profile).total,
+                    ),
+                    "question": request_open and self.fact_question_fits(budget, prior=compose_profile.total),
                 }
                 return _encoded(options)
 
@@ -801,7 +834,6 @@ class _Conversation:
                 elif self.claim_history is not None and set(self.claim_history.replay().offered) != self.offered_passages.keys():
                     reserve += VERIFY.total
         final_turn = not (grounding_open or tree is not None or edit_open or request_open)
-        terminator = "finish_facts" if self.phase == "crawl" else "finalize"
         if self.phase == "crawl":
             tools: list[dict[str, JsonValue]] = []
             if not pending_drafts:
@@ -812,6 +844,10 @@ class _Conversation:
                     else _OBJECT.validate_python(FactAnswer.model_json_schema())
                 )
                 tools.append(tool_schema("finish_facts", "Return the verified fact keys or unresolved gap.", fact_schema))
+        elif awaiting_readiness:
+            tools = [tool_schema(
+                _REQUEST_FINALIZE, "Open the final submission turn.", {"type": "object", "properties": {}},
+            )]
         else:
             tools = [self.finalize_tool()]
         if grounding_open:
@@ -896,7 +932,10 @@ class _Conversation:
             body["chat_template_kwargs"] = {"enable_thinking": False}
         turn_path = self.out / f"turn-{turn - 1:02d}"
         raw = _encoded(body)
-        profile = PROPOSE if self.phase == "compose" else EDIT if edit_open else LIGHT
+        if self.phase == "compose":
+            profile = LIGHT if awaiting_readiness and final_turn else compose_profile
+        else:
+            profile = EDIT if edit_open else LIGHT
         try:
             strict_turn = (
                 self.model.execution.solo.prepare(raw, profile if self.budget is not None else None)
@@ -1065,7 +1104,22 @@ class _Conversation:
                 )
                 if "kind" in result:
                     self.score_advice = _ScoreAdvice(result, self.offer_sha256(), len(self.messages))
-            elif call.function.name == "finalize" and len(calls) == 1 and self.phase != "crawl":
+            elif (
+                call.function.name == _REQUEST_FINALIZE and len(calls) == 1 and self.phase == "compose"
+                and self.model.config.single_agent_finalization == "staged" and not self.finalization_requested
+            ):
+                if _OBJECT.validate_json(call.function.arguments):
+                    return self.stop("invalid_bounded_output", "request_finalize takes no arguments.")
+                self.finalization_requested = True
+                result = {
+                    "fact_revision": self.claims().revision,
+                    "instruction": "Submit the final decision or explicit failure now. "
+                    "Write complete explanations using the same verified facts.",
+                }
+            elif (
+                call.function.name == "finalize" and len(calls) == 1 and self.phase != "crawl"
+                and (self.model.config.single_agent_finalization != "staged" or self.finalization_requested)
+            ):
                 with tool_call(
                     "finalize",
                     inputs=trace_value({"tool_call_id": call.id, "arguments": call.function.arguments}),
@@ -1096,6 +1150,8 @@ class _Conversation:
             )
         if (self.crawl_answer is not None and self.phase == "crawl") or self.requested_question is not None:
             return Command(goto=END)
+        if self.finalization_requested and self.result is None:
+            return Command(goto="complete")
         if grounding_open and score_call is None and self.result is None and not claim_edit:
             self.tool_wave_sizes.append(len(self.broker.history) - admitted_before)
         if not grounding_open and tree is not None and score_call is None and self.result is None:
@@ -1625,6 +1681,7 @@ def _run_conversation(conversation: _Conversation) -> None:
                 "recursion_limit": 2 * (grounding_turns + 1 + int(model.rules.scoring_tree is not None))
                 + 1
                 + int(model.config.jury is not None)
+                + (2 if conversation.phase == "compose" and model.config.single_agent_finalization == "staged" else 0)
                 + (2 * (1 + model.config.jury.max_reconciliation_rounds) if broker.structured_fetch and model.config.jury else 0)
             },
         )
