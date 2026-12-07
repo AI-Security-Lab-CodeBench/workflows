@@ -53,6 +53,7 @@ from codebench_pipeline.inference_capacity import (
     ContextBudgetExceeded,
     guarded_complete,
 )
+from codebench_pipeline.labeling_agent_receipt import AgentDecisionReceipt
 from codebench_pipeline.labeling_bounded_schema import OutputBoundExceeded, finite_schema, fits_fetch_url
 from codebench_pipeline.labeling_budget import (
     ASSESS,
@@ -73,6 +74,7 @@ from codebench_pipeline.labeling_claims import (
     ClaimReview,
     ClaimWave,
     DecisionReasons,
+    DelegatedFactQuestion,
     DraftChange,
     FactAnswer,
     FactQuestion,
@@ -171,6 +173,12 @@ _COMPOSE: Final = (
     "with label=null, reasons=null, empty evidence IDs and quotes, failure code unresolved_fact_gap "
     "and a short detail."
 )
+_CONTINUE_COMPOSING: Final = (
+    "\nYou own the final label. When asking for evidence, leave a short provisional working note "
+    "about the distinction you are testing. Only the factual question goes to the grounding agent. "
+    "Its tool result returns to this conversation. Treat prior working notes as hypotheses, "
+    "and use only verified facts and their passages to support your decision."
+)
 
 @dataclass(frozen=True, slots=True)
 class LabelingGeneration:
@@ -247,9 +255,11 @@ def screen_quality_packet(
             journal = _screen_ledger(directory, generation, scope, address)
             if generation is not None:
                 lock = generation.cache.claim(scope, address)
-            reserve = EDIT.total + VERIFY.total + LIGHT.total + PROPOSE.total + ENDORSE.total
-            if jury.decision_review == "independent":
-                reserve += ASSESS.total
+            reserve = EDIT.total + VERIFY.total + LIGHT.total + PROPOSE.total
+            if not config.single_agent:
+                reserve += ENDORSE.total
+                if jury.decision_review == "independent":
+                    reserve += ASSESS.total
         with lock:
             if journal is not None:
                 budget = RowBudget(journal.directories[0], journal.directories[1:])
@@ -535,7 +545,10 @@ class _Conversation:
         self.phase, self.requested_question = "compose", None
         self.allow_crawl_request = allow_crawl_request
         self.assessment = None
-        if self.model.config.jury is not None and self.model.config.jury.decision_review == "independent":
+        if (
+            not self.model.config.single_agent and self.model.config.jury is not None
+            and self.model.config.jury.decision_review == "independent"
+        ):
             try:
                 assessment = self.jury_gate(reserve=PROPOSE.total + ENDORSE.total).assess()
             except BudgetExhausted:
@@ -590,10 +603,32 @@ class _Conversation:
                 "\nscore_tree is optional and advisory. Submit all answers together, using the supplied "
                 "score_passage_refs. It does not provide facts or approve a decision."
             )
-        self.messages = [{"role": "system", "content": f"{system}\n{_COMPOSE}"},
+        guidance = _COMPOSE + (_CONTINUE_COMPOSING if self.model.config.single_agent else "")
+        self.messages = [{"role": "system", "content": f"{system}\n{guidance}"},
                          {"role": "user", "content": _encoded(payload).decode()}]
         _run_conversation(self)
         return self.result
+
+    def resume_composition(
+        self, parent: list[dict[str, JsonValue]], question: str, answer: FactAnswer | None,
+    ) -> None:
+        """Complete the parent's pending grounding tool call without resetting its history."""
+        self.phase, self.messages = "compose", parent
+        result: dict[str, JsonValue] = {"question": question}
+        if answer is None:
+            result["failure_code"] = self.failure_code
+        else:
+            state = self.claims()
+            refs = {ref for pin in state.pins if pin.claim.key in answer.facts for ref in pin.claim.passages}
+            result.update(
+                answer=answer.model_dump(mode="json"),
+                revision=state.revision,
+                evidence_state={"pins": [pin.model_dump(mode="json") for pin in state.pins]},
+                passages=self.passage_packet({ref: p for ref, p in self.offered_passages.items() if ref in refs}),
+            )
+        parent[-1] = {**parent[-1], "content": _encoded(result).decode()}
+        if answer is not None and not answer.gap.strip():
+            _run_conversation(self)
 
     def composition_passages(self) -> dict[str, OfferedPassages]:
         refs = {ref for pin in self.claims().pins for ref in pin.claim.passages}
@@ -676,6 +711,8 @@ class _Conversation:
 
     @property
     def decision_reservation(self) -> int:
+        if self.model.config.single_agent:
+            return PROPOSE.total
         jury = self.model.config.jury
         return PROPOSE.total + ENDORSE.total + (
             ASSESS.total if jury is not None and jury.decision_review == "independent" else 0
@@ -699,7 +736,8 @@ class _Conversation:
 
     def request_messages(self) -> list[dict[str, JsonValue]]:
         advice = self.score_advice
-        if self.phase != "legacy" or advice is None or advice.offer_sha256 == self.offer_sha256():
+        if ((self.phase != "legacy" and not (self.phase == "compose" and self.model.config.single_agent))
+                or advice is None or advice.offer_sha256 == self.offer_sha256()):
             return self.messages
         messages = self.messages.copy()
         index = advice.tool_message_index
@@ -721,7 +759,10 @@ class _Conversation:
         grounding_open, tree = self.grounding_open, self.available_tree
         edit_open, request_open = self.claim_review_open, self.request_open
         pending_drafts = False
-        reserve = self.decision_reservation if self.phase == "crawl" else ENDORSE.total
+        reserve = (
+            self.decision_reservation if self.phase == "crawl"
+            else (0 if config.single_agent else ENDORSE.total)
+        )
         if (budget := self.budget) is not None:
             facts_state = self.claims()
             pending_drafts = self.phase == "crawl" and bool(facts_state.drafts)
@@ -824,8 +865,9 @@ class _Conversation:
                 claims.bounded_edit_schema() if self.budget is not None else claims.edit_schema(facts_only=True),
             ))
         if request_open:
+            question_schema = DelegatedFactQuestion if config.single_agent else FactQuestion
             tools.append(tool_schema("request_facts", "Ask one specific factual question needed for composition.",
-                                     _OBJECT.validate_python(FactQuestion.model_json_schema())))
+                                      _OBJECT.validate_python(question_schema.model_json_schema())))
         messages = self.request_messages()
         if self.phase == "crawl":
             state_message = self.claims().message()
@@ -1010,7 +1052,8 @@ class _Conversation:
                     return self.stop("pinned_evidence_conflict", "See claims.json beside the row receipt.")
             elif call.function.name == "request_facts" and len(calls) == 1 and self.request_open:
                 try:
-                    question = self.request_more_facts(FactQuestion.model_validate_json(call.function.arguments).question)
+                    question_type = DelegatedFactQuestion if self.model.config.single_agent else FactQuestion
+                    question = self.request_more_facts(question_type.model_validate_json(call.function.arguments).question)
                     result = {"question": question}
                 except ValueError:
                     return self.stop("unresolved_fact_gap", "Composition could not resolve a material fact.")
@@ -1057,7 +1100,10 @@ class _Conversation:
             self.tool_wave_sizes.append(len(self.broker.history) - admitted_before)
         if not grounding_open and tree is not None and score_call is None and self.result is None:
             self.scoring_outcome = "reservation_invalid_call"
-        if self.result is not None and self.result.label is not None and self.model.config.jury is not None:
+        if (
+            self.result is not None and self.result.label is not None and self.model.config.jury is not None
+            and not self.model.config.single_agent
+        ):
             return Command(goto="reconcile")
         return Command(goto=END if self.result is not None or not (
             grounding_open or tree is not None or claim_edit
@@ -1523,6 +1569,12 @@ class _Conversation:
             return BatchRow(attempt, [], self.broker.queries, files)
         support, docs = self.support
         files["verified.json"] = support.model_dump_json().encode()
+        if self.model.config.single_agent and attempt.status == "success":
+            if self.model.binding is None or self.proposal is None or self.evidence_delivery is None:
+                raise IntegrityError("Final labeling-agent decision lacks its original proposal or evidence")
+            files["decision.json"] = AgentDecisionReceipt(
+                binding=self.model.binding, proposal=self.proposal, evidence=self.evidence_delivery.freeze(),
+            ).model_dump_json().encode()
         score_receipt = self.score_capture.receipt(self.out.name) if self.score_capture is not None else None
         return BatchRow(attempt, row_evidence(support, docs), self.broker.queries, files, score_receipt)
 
@@ -1588,13 +1640,17 @@ def _run_row(row: RowInput, model: _RowModel, out: Path, *, checkpoint_scoring: 
     elif conversation.crawl_facts() is not None:
         conversation.compose_facts(allow_crawl_request=True)
         while (question := conversation.requested_question) is not None:
+            parent = conversation.messages
             answer = conversation.crawl_facts(question)
+            if model.config.single_agent:
+                conversation.resume_composition(parent, question, answer)
             if answer is None:
                 break
             if answer.gap.strip():
                 conversation.stop("unresolved_fact_gap", answer.gap)
                 break
-            conversation.compose_facts(allow_crawl_request=True)
+            if not model.config.single_agent:
+                conversation.compose_facts(allow_crawl_request=True)
     return conversation.receipt()
 
 
@@ -1689,7 +1745,7 @@ def _checkpointed_row(
             if model.config.jury is not None and (
                 result.attempt.status == "success" or "jury.json" in result.files
             ):
-                _verify_jury_row(result, model)
+                _verify_policy_receipt(result, model)
             if (
                 not scoring_enabled
                 or result.score_receipt is not None
@@ -1711,7 +1767,7 @@ def _checkpointed_row(
         elif support.documentation(row.candidate, model.config.grounding) != result.attempt.documentation:
             raise IntegrityError("Unresolved checkpoint differs from its original grounded evidence")
         if model.config.jury is not None:
-            _verify_jury_row(result, model)
+            _verify_policy_receipt(result, model)
         if scoring_enabled and (receipt := result.score_receipt) is not None:
             conversation = out / "batches" / receipt.conversation_id
             conversation.mkdir(parents=True)
@@ -1767,6 +1823,25 @@ def _verify_jury_row(result: BatchRow, model: _RowModel) -> None:
     )
 
 
+def _verify_agent_decision(result: BatchRow, model: _RowModel) -> None:
+    jury = model.config.jury
+    receipt = AgentDecisionReceipt.model_validate_json(result.files["decision.json"])
+    if jury is None or receipt.binding != model.binding or "jury.json" in result.files:
+        raise IntegrityError("Final decision does not match the labeling-agent role binding")
+    receipt.verify(
+        result.attempt, LiveSupport.model_validate_json(result.files["verified.json"]),
+        ClaimHistory.model_validate_json(result.files["claims.json"]),
+        maximum_waves=1 + jury.max_reconciliation_rounds,
+    )
+
+
+def _verify_policy_receipt(result: BatchRow, model: _RowModel) -> None:
+    if model.config.single_agent:
+        _verify_agent_decision(result, model)
+    else:
+        _verify_jury_row(result, model)
+
+
 def run_prepared_batches(
     candidates: list[CandidateRecord],
     prepared: Mapping[str, RowInput],
@@ -1797,7 +1872,7 @@ def run_prepared_batches(
             and generation is None
             and (result.attempt.status == "success" or "jury.json" in result.files)
         ):
-            _verify_jury_row(result, row_model)
+            _verify_policy_receipt(result, row_model)
         for name, body in result.files.items():
             if Path(name).name != name or name in {"", ".", ".."}:
                 raise IntegrityError("Labeling checkpoint contains a nonlocal filename")
@@ -1837,6 +1912,8 @@ def annotate_batches_bound(
         sources += ("labeling_claims.py", "labeling_claim_journal.py", "labeling_extraction.py")
         if config.jury.bounded_inference:
             sources += ("labeling_bounded_schema.py", "labeling_budget.py", "labeling_quality.py")
+    if config.single_agent:
+        sources += ("labeling_agent_receipt.py",)
     implementation = fingerprint({name: digest(Path(__file__).with_name(name)) for name in sources})
     prepared = prepare_batch_rows(
         candidates,

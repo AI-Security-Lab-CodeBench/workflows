@@ -72,9 +72,12 @@ class BatchLabelingConfig(BatchPromptConfig):
     inference_mode: InferenceMode = Field(default="guarded", exclude_if=lambda mode: mode == "guarded")
     grounding: LiveGroundingConfig
     capacity: CapacityConfig | None = Field(default=None, exclude_if=lambda capacity: capacity is None)
+    single_agent: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
     @model_validator(mode="after")
     def guarded_requires_capacity(self) -> "BatchLabelingConfig":
+        if self.single_agent and (self.jury is None or not self.jury.bounded_inference):
+            raise ValueError("The single labeling agent requires bounded incremental fact verification")
         if self.jury is not None and self.jury.bounded_inference and self.labeler_model is None:
             raise ValueError("Bounded inference requires a strict alternate labeler")
         if self.labeler_model is not None and self.inference_mode != "plain":

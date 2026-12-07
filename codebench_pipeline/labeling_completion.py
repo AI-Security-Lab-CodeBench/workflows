@@ -38,6 +38,7 @@ def _role_binding(
             "producer_adapter": producer_binding,
             "jury_settings": jury.model_dump(mode="json") if jury is not None else None,
             "jury_adapter": jury_binding,
+            **({"single_agent": True} if isinstance(config, BatchLabelingConfig) and config.single_agent else {}),
         }
     )
 

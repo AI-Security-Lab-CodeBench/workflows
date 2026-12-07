@@ -56,6 +56,10 @@ class FactQuestion(_Record):
     question: ClaimText
 
 
+class DelegatedFactQuestion(FactQuestion):
+    working_note: ClaimText = Field(description="A short provisional interpretation to revisit after grounding.")
+
+
 class FactAnswer(_Record):
     facts: tuple[ClaimKey, ...] = Field(max_length=16)
     gap: str = Field(max_length=800)

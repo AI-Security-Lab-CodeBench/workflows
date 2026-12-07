@@ -251,6 +251,7 @@ private frozen profile:
 ```sh
 python3 scripts/run_labeling_pass.py --profile frozen-development --sources allowlisted
 python3 scripts/run_labeling_pass.py --profile frozen-development --sources unrestricted
+python3 scripts/run_labeling_pass.py --profile frozen-development --sources unrestricted --workflow single-agent
 ```
 
 Install the profile under `$XDG_DATA_HOME/codebench/labeling-evaluations/`
@@ -279,6 +280,18 @@ Applicability reviews measure retrieval independently of terminal decisions.
 The composer and independent assessor may hand a material question back to
 the crawler only while another fact can be verified. Retained passages can
 support new drafts even after retrieval capacity is exhausted.
+
+The development-only `single-agent` workflow uses the same broad crawl and
+independent fact verifier. It omits policy assessment and jury comparison.
+The labeler owns one conversation and can delegate a specific factual
+question to the existing crawl-and-verify workflow. The labeler's working
+note stays in its own history; only the question reaches the crawler.
+An answered question returns verified facts and exact passages as the result
+of that same tool call. An unresolved factual gap or verified conflict ends
+the row. Both workflows use the same durable row and grounding budgets.
+The final label binds to its original facts and producer requests in
+`decision.json`; the evaluator still computes the native route and scores it
+with the same blind support and readability checks. The default is `jury`.
 
 #### Preparing a run without sending requests
 
