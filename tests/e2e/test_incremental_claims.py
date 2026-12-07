@@ -817,12 +817,15 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, mode):
         single_agent=workflow == "single-agent", finalization=finalization,
     )
     if mode == "saved-docs":
-        def find(query, pages, exclude):
-            wire.calls["saved_docs"] += 1
-            result = search_passages(query, pages, mode="keyword", exclude=exclude)
-            return tuple(passage.source for passage in result.results)
+        class FixtureEmbedder:
+            def semantic(self, question, passages):
+                wire.calls["saved_docs"] += 1
+                assert question and any(BOOKING in passage for passage in passages)
+                return [float(BOOKING in passage) for passage in passages]
 
-        monkeypatch.setattr(engine, "recover_spans", find)
+        monkeypatch.setattr(
+            "codebench_pipeline.labeling_retrieval_models.load_retrieval_embedder", FixtureEmbedder,
+        )
     assert not live_grounding.trusted_live_url(grounding, URL)
     public = grounding.model_copy(update={"unrestricted_public": True})
     assert live_grounding.trusted_live_url(public, URL)
