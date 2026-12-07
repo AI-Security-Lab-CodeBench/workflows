@@ -17,6 +17,7 @@ from codebench_pipeline.dataset_records import LabelDecision
 from codebench_pipeline.labeling_bounded_schema import finite_schema
 from codebench_pipeline.labeling_budget import ASSESS, ENDORSE, FINALIZE, VERIFY, CallBudget, RowBudget
 from codebench_pipeline.labeling_claims import ClaimReview, ReviewAnswers, RowClaims
+from codebench_pipeline.labeling_decision_handoff import COMMIT_TOOL, EXPLAIN_TOOL
 from codebench_pipeline.labeling_jury_protocol import AssessmentAnswer, IndependentAssessment, JuryVerdict
 from codebench_pipeline.labeling_strict_schema import OBJECT, provider_schema, strict_tool_parameters
 from codebench_pipeline.model_config import ModelConfig
@@ -39,7 +40,7 @@ class _Wire(BaseModel):
 class _Function(_Wire):
     name: Literal[
         "finalize", "query", "page_fetch", "fetch_discovered", "score_tree", "edit_claims", "finish_facts", "request_facts",
-        "request_finalize",
+        "commit_decision", "explain_decision",
     ]
     description: str
     parameters: dict[str, JsonValue]
@@ -56,7 +57,7 @@ class _Forced(_Wire):
 
 
 class _FunctionName(_Wire):
-    name: Literal["finalize", "finish_facts", "request_finalize"]
+    name: Literal["finalize", "finish_facts", "commit_decision", "explain_decision"]
 
 
 class _ActionRequest(_Wire):
@@ -345,22 +346,33 @@ class StrictSolo:
             tools = {tool.function.name: tool.function for tool in request.tools}
             terminators = set(tools) & {"finalize", "finish_facts"}
             if profile is not None:
-                terminators |= set(tools) & {"request_finalize"}
+                terminators |= set(tools) & {COMMIT_TOOL, EXPLAIN_TOOL}
             editing = profile is not None and not terminators and "edit_claims" in tools
             if (len(tools) != len(request.tools) or (len(terminators) != 1 and not editing)
                 or (isinstance(request.tool_choice, _Forced) and set(tools) != {request.tool_choice.function.name})):
                 raise InferenceError("Invalid tool selection for alternate labeler")
+            prose_limits: dict[str, int] = {}
             schemas = {
                 name: (
                     finite_schema(
                         function.parameters, visible=profile.visible, tool_name=name,
-                        expand_prose=profile == FINALIZE and name == "finalize",
+                        expand_prose=profile == FINALIZE and name in {"finalize", EXPLAIN_TOOL},
+                        prose_limits=prose_limits if name == EXPLAIN_TOOL else None,
+                        facts_per_basis=4 if name == EXPLAIN_TOOL else 2,
                     )
                     if profile is not None else strict_tool_parameters(name, function.parameters)
                 )
                 for name, function in tools.items()
             }
             outgoing = OBJECT.validate_python(parse_json(body.decode()))
+            if prose_limits:
+                messages = _OBJECTS.validate_python(outgoing["messages"])
+                limits = ", ".join(f"{field}: {size}" for field, size in sorted(prose_limits.items()))
+                messages.append({"role": "user", "content": (
+                    f"Maximum characters per field with Russian text (pure ASCII permits up to twice these): {limits}. "
+                    "Aim well below the limit by stating the decisive reason. Finish each sentence."
+                )})
+                outgoing["messages"] = list[JsonValue](messages)
             outgoing.pop("chat_template_kwargs", None)
             outgoing["tools"] = [
                 {

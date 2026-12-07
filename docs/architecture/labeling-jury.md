@@ -289,20 +289,36 @@ note stays in its own history; only the question reaches the crawler.
 An answered question returns verified facts and exact passages as the result
 of that same tool call. An unresolved factual gap or verified conflict ends
 the row. Both workflows use the same durable row and grounding budgets.
-The development single agent calls `request_finalize` with `{}` after it has
-settled its policy decision or identified an explicit failure. This does not
-record a label. Its next request preserves the parent conversation and verified
-fact revision, and forces a standalone `finalize` call. No scoring or grounding
-tools are available on that request. It has 1,536 thinking tokens and 4,096
-visible tokens. The grammar sizes the prose fields against the worst-case
-complete response, including fact references and tool framing. Both requests
-count toward the same 40,960-token row budget; grounding must leave room for
-finalization. The development `--direct-finalization` control offers the same
-wider `finalize` schema without the readiness step.
+In the development single-agent workflow, the fact verifier checks that each
+pin is a complete proposition with applicable conditions. An unfinished draft
+receives a `narrow` finding with the clipped fragment; a complete at-limit
+draft can still be pinned. Conflicts remain terminal.
 
-The final label binds to its original facts and producer requests in
-`decision.json`; the evaluator still computes the native route and scores it
-with the same blind support and readability checks. The default is `jury`.
+The parent uses `commit_decision` to record its choices, confidences, and a
+short policy argument citing frozen fact keys for each decision axis. It can
+also explicitly abstain before committing. The host checks and persists the
+proposal, its fact revision, and the original producer response before
+requesting an explanation. The proposed route is diagnostic until a label
+exists.
+
+The same conversation receives the frozen pins and their exact passages,
+including pins the proposal did not cite. The forced `explain_decision` call
+checks the factual premises, policy inferences, and confidence. It either
+returns supporting prose or objects with the specific failed premise,
+inference, or missing fact. The final tool has no slots for policy choices or
+confidences. It retains each committed reference and may cite additional frozen
+facts. The host assembles the existing label and its citations on success. An
+objection or writer failure leaves a missing label and retains the proposal.
+
+The final call reserves 1,536 thinking and 4,096 visible tokens. Its explicit
+field limits are sized against the whole payload and tool framing. All calls
+remain inside the durable 40,960-token row budget. The receipt
+`handoff.json` binds the decision and explanation turns; `decision.json` binds
+that receipt to the final label. The evaluator reports the proposed axes and
+route separately from the original support, readability, and evidence-full
+scores. Prior archives remain readable. The development `--direct-finalization`
+control still offers the single wide `finalize` call. Publication defaults to
+`jury`.
 
 #### Separate facts, judgment and writing
 

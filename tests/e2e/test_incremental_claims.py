@@ -64,6 +64,7 @@ from codebench_pipeline.storage import IntegrityError
 BASIC = "Select the named room's one-hour slot. Existing reservations are preserved."
 PREVIEW = "Preview shows the selection privately and does not change availability."
 BOOKING = "Booking places a shared reservation. While active, other staff cannot book that room for that hour."
+AT_CAP = "The tool selects a room and a one-hour slot from the calendar before it books the selected slot."
 CONTRARY = "In booking mode the one-hour reservation leaves the same room and hour bookable by other staff."
 QUESTION = "Does booking change other staff's access to the selected room and hour?"
 SUPPLEMENT = URL + "/booking"
@@ -204,6 +205,7 @@ class _FactWire:
             return (BASIC + " " + {
                 "preview": PREVIEW, "standalone": PREVIEW, "conflict": BOOKING, "compatible": BOOKING,
                 "retained": BOOKING,
+                "pin-completeness": AT_CAP,
             }.get(self.scenario, "")).strip()
         return {"conflict": CONTRARY, "gap": "This page explains how to set calendar colors.",
                 "compatible": PREVIEW}.get(self.scenario, BOOKING)
@@ -287,6 +289,9 @@ class _FactWire:
                     ),
                     "applies_when": conditions, "passages": [state["offered"][-1]], "premises": [],
                 }
+                if self.scenario == "pin-completeness" and question is None:
+                    draft["statement"] = BOOKING[:96] if not state["drafts"] else AT_CAP
+                    assert len(draft["statement"]) == 96
                 if bounded:
                     schema = next(t["function"]["parameters"] for t in request["tools"]
                                   if t["function"]["name"] == "edit_claims")
@@ -307,16 +312,46 @@ class _FactWire:
 
         assert not tools.intersection({"query", "page_fetch", "fetch_discovered", "edit_claims"})
         parent_history = [json.loads(m["content"]) for m in messages if m["role"] == "tool"] if self.single_agent else []
-        if self.finalization == "staged" and "finalize" in tools:
-            assert tools == {"finalize"} and request["tool_choice"]["function"]["name"] == "finalize"
-            readiness = messages[-2]["tool_calls"]
-            assert len(readiness) == 1 and readiness[0]["function"]["name"] == "request_finalize"
-            assert json.loads(readiness[0]["function"]["arguments"]) == {}
-            assert messages[-1]["tool_call_id"] == readiness[0]["id"]
-            acknowledged_revision = parent_history.pop()["fact_revision"]
+        if self.finalization == "committed" and "explain_decision" in tools:
+            assert tools == {"explain_decision"} and request["tool_choice"]["function"]["name"] == "explain_decision"
+            submission = messages[-3]["tool_calls"][0]
+            assert submission["function"]["name"] == "commit_decision"
+            assert messages[-2]["tool_call_id"] == submission["id"]
+            commit = json.loads(submission["function"]["arguments"])["proposal"]
+            ack = parent_history.pop()
+            acknowledged_revision = ack["fact_revision"]
             assert acknowledged_revision == (parent_history[-1] if parent_history else row)["revision"]
-            self.calls["staged_finalization"] += 1
-        if self.finalization and "finalize" in tools:
+            assert set(ack["passages"]) == {ref for pin in ack["pins"] for ref in pin["passages"]}
+            assert "Maximum characters per field" in messages[-1]["content"]
+            assert request["max_completion_tokens"] - request["thinking_token_budget"] == 4096
+            self.calls["committed_finalization"] += 1
+            if self.scenario == "writer-retry" and self.calls["committed_finalization"] == 1:
+                raise FixtureCrash
+            if self.scenario == "writer-objection":
+                assert commit["risk_confidence"] == "high" and "confidence" in ack["instruction"]
+                return tool_reply("explain_decision", {"prose": None, "objection": {
+                    "field": "risk_confidence", "kind": "unsupported_inference",
+                    "detail": "The excerpt proves selection but not who loses access.",
+                    "passage": next(iter(ack["passages"])),
+                }})
+            reasons = commit["reasons"]
+            if self.scenario == "writer-added-citation":
+                assert len(ack["pins"]) == 2 and len(reasons["membership"]["facts"]) == 1
+                reasons["membership"]["facts"] = [pin["key"] for pin in ack["pins"]]
+            if self.scenario == "writer-drops-citation":
+                reasons["severity"]["facts"] = reasons["severity"]["facts"][-1:]
+            prose = {
+                "description": "Handles the selected one-hour slot.",
+                "rationale": "The operation books the selected room for the hour and changes availability. "
+                             "Other staff lose access during the booking, so the booking requires authorization "
+                             "before it can proceed under the configured policy for actions affecting other staff.",
+                "grounding_rationale": "The cited passages establish the slot and the effect on other staff.",
+                "reasons": reasons,
+            }
+            if self.scenario == "writer-overwrite":
+                prose["risk_confidence"] = "medium"
+            return tool_reply("explain_decision", {"prose": prose, "objection": None})
+        if self.finalization == "direct" and "finalize" in tools:
             assert request["max_completion_tokens"] - request["thinking_token_budget"] == 4096
         if parent_history:
             assert self.single_agent and b"Provisional booking interpretation" in raw
@@ -331,8 +366,11 @@ class _FactWire:
         if self.scenario == "spent-review" or row["candidate"]["candidate_id"] == "abstain":
             if self.scenario == "spent-review":
                 assert "request_facts" not in tools
-            if "request_finalize" in tools:
-                return tool_reply("request_finalize", {})
+            if "commit_decision" in tools:
+                return tool_reply("commit_decision", {
+                    "proposal": None, "failure_code": "unresolved_fact_gap",
+                    "failure_detail": "Booking access is not established.",
+                })
             return tool_reply("finalize", {"outcome": {
                 "label": None, "reasons": None, "grounding_rationale": "", "failure_code": "unresolved_fact_gap",
                 "failure_detail": "Booking access is not established.",
@@ -342,14 +380,10 @@ class _FactWire:
                 "question": QUESTION,
                 **({"working_note": "Provisional booking interpretation."} if self.single_agent else {}),
             })
-        if self.single_agent and len(parent_history) == 1:
-            assert "request_facts" in tools
+        if self.single_agent and len(parent_history) == 1 and "request_facts" in tools:
             return tool_reply("request_facts", {
                 "question": "What does this command select?", "working_note": "Provisional booking interpretation.",
             })
-        if "request_finalize" in tools:
-            assert "finalize" not in tools
-            return tool_reply("request_finalize", {})
         if "review" in row:
             self.was_revised = True
             assert pins == (["fact_1", "fact_2"] if bounded else ["initial_fact", "additional_fact"])
@@ -389,6 +423,23 @@ class _FactWire:
             },
             "severity": {"justification": "The effect is limited to one room for one hour.", "facts": pins},
         }
+        if "commit_decision" in tools:
+            assert "finalize" not in tools
+            self.calls["commit"] += 1
+            label = outcome["label"]
+            if self.scenario in {"writer-objection", "writer-added-citation"}:
+                label.update(decision="accept", risk_id=row["allowed_risk_ids"][0])
+                outcome["reasons"]["membership"]["justification"] = "The selected slot matches the registered operation."
+            return tool_reply("commit_decision", {
+                "proposal": {
+                    **{name: label[name] for name in (
+                        "decision", "risk_id", "severity", "category_confidence", "risk_confidence",
+                        "class_confidence", "severity_confidence",
+                    )},
+                    "execution_class": label["class"], "reasons": outcome["reasons"],
+                },
+                "failure_code": "", "failure_detail": "",
+            })
         if self.scenario == "foreign":
             outcome["reasons"]["severity"]["facts"] = ["foreign_fact"]
         if self.scenario == "missing":
@@ -468,6 +519,16 @@ class _FactWire:
                 assert not validator.is_valid(answer)
                 answer["findings"]["fact_2"] = {"finding": "missing", "explanation": "No publisher passage cited."}
                 assert validator.is_valid(answer)
+            if self.scenario == "pin-completeness":
+                assert "Return narrow for an unfinished statement" in body["messages"][0]["content"]
+                for claim in state["drafts"]:
+                    if claim["statement"] == BOOKING[:96]:
+                        answer["findings"][claim["key"]] = {
+                            "finding": "narrow", "explanation": f"Unfinished ending: {claim['statement'][-12:]}.",
+                        }
+                    elif claim["statement"] == AT_CAP:
+                        assert len(AT_CAP) == 96
+                        assert answer["findings"][claim["key"]]["finding"] == "pin"
         elif kind == "policy_assessment":
             assert not {"proposal", "independent_assessment", "grounding_quotes", "draft_sha256"} & packet.keys()
             self.assessments.append(packet["revision"])
@@ -663,7 +724,7 @@ def test_targeted_facts_require_usable_capacity(tmp_path, monkeypatch, independe
         assert wire.calls["claim_review"] == 2
 
 
-@pytest.mark.parametrize("finalization", [None, "staged", "direct"], ids=["jury", "single-agent", "direct"])
+@pytest.mark.parametrize("finalization", [None, "committed", "direct"], ids=["jury", "single-agent", "direct"])
 def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
     workflow = "single-agent" if finalization else "jury"
     case = TestCase()
@@ -764,7 +825,7 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
     assert metrics["runner_revision"] is None
     assert metrics["workflow"] == workflow and metrics["correct_routes"] == 1
     assert metrics.get("finalization") == finalization
-    assert wire.calls["staged_finalization"] == (2 if finalization == "staged" else 0)
+    assert wire.calls["committed_finalization"] == (1 if finalization == "committed" else 0)
     assert metrics["rows_with_applicable_passages"] == 2
     traces = list(map(json.loads, (out / "rows.jsonl").read_text().splitlines()))
     assert traces[1]["failure"] == "unresolved_fact_gap"
@@ -791,6 +852,11 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
         assert transcript["generated_tokens_charged"] == 70 * (len(transcript["completions"]) + 2)
         decision = json.loads((out / traces[0]["traces"]["decision"]).read_bytes())
         assert len(decision["proposal"]["label"]["rationale"]) > 192
+        if finalization == "committed":
+            assert traces[0]["handoff"]["disposition"] == "elaborated"
+            assert metrics["diagnostics"]["decision_commits_elaborated_reference_aligned"] == 1
+            assert "handoff" not in traces[1]
+            assert replay["diagnostics"]["decision_commits_elaborated_reference_aligned"] == 1
         # A controlled fact improvement, an unresolved row and a separate writing failure.
         native_rows = read_rows(FrozenProfile.load(profile), out / "evaluation")
         first, second = native_rows
@@ -895,9 +961,9 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, finalization):
     ("gap", "unresolved_fact_gap"), ("conflict", "pinned_evidence_conflict"),
 ])
 def test_single_agent_delegated_failure(tmp_path, monkeypatch, scenario, expected):
-    wire = _FactWire(scenario, monkeypatch, single_agent=True, finalization="staged")
+    wire = _FactWire(scenario, monkeypatch, single_agent=True, finalization="committed")
     runner, _ = _runner(tmp_path, strict=True, bounded=True)
-    config = runner.batch.model_copy(update={"single_agent": True, "single_agent_finalization": "staged"})
+    config = runner.batch.model_copy(update={"single_agent": True, "single_agent_finalization": "committed"})
     candidate = _candidate(scenario)
     labeler = config.labeler_model
     attempts = engine.annotate_batches_bound(
@@ -912,6 +978,75 @@ def test_single_agent_delegated_failure(tmp_path, monkeypatch, scenario, expecte
     assert returned.get("failure_code") == expected if scenario == "conflict" else returned["answer"]["gap"]
     assert wire.calls["compose", False] == 1
     assert not trace.with_name("decision.json").exists() and not trace.with_name("jury.json").exists()
+
+
+@pytest.mark.parametrize("scenario, failure", [
+    ("pin-completeness", ""),
+    ("writer-added-citation", ""),
+    ("writer-objection", "decision_unsupported"),
+    ("writer-overwrite", "endpoint_error"),
+    ("writer-drops-citation", "invalid_bounded_output"),
+])
+def test_committed_labeling_handoff(tmp_path, monkeypatch, scenario, failure):
+    wire = _FactWire(scenario, monkeypatch, single_agent=True, finalization="committed")
+    runner, _ = _runner(tmp_path, strict=True, bounded=True)
+    config = runner.batch.model_copy(update={"single_agent": True, "single_agent_finalization": "committed"})
+    out = tmp_path / "run"
+    attempt, = engine.annotate_batches_bound(
+        [_candidate(scenario)], make_rules(), config.labeler_model, config, out, execution=runner.execution,
+    )
+    assert attempt.failure_code == failure
+    assert (attempt.label is None) == bool(failure)
+    receipt = out / attempt.attempt_evidence_reference
+    handoff = json.loads(receipt.with_name("handoff.json").read_bytes())
+    assert wire.calls["commit"] == wire.calls["committed_finalization"] == 1
+    if scenario == "pin-completeness":
+        history = json.loads(receipt.with_name("claims.json").read_bytes())
+        first, second = history["waves"][:2]
+        assert first["review"]["findings"][0]["finding"] == "narrow"
+        assert BOOKING[:96][-12:] in first["review"]["findings"][0]["explanation"]
+        assert second["review"]["findings"][0]["finding"] == "pin"
+        assert second["edit"]["upsert"][0]["statement"] == AT_CAP
+    if scenario == "writer-objection":
+        assert handoff["commit"]["proposal"]["risk_confidence"] == "high"
+        assert handoff["rendered"]["answer"]["objection"]["field"] == "risk_confidence"
+        assert handoff["rendered"]["answer"]["objection"]["passage"]
+        assert not receipt.with_name("decision.json").exists()
+    if scenario == "writer-added-citation":
+        decision = json.loads(receipt.with_name("decision.json").read_bytes())
+        assert handoff["commit"]["proposal"]["reasons"]["membership"]["facts"] == ["fact_1"]
+        assert decision["proposal"]["reasons"]["membership"]["facts"] == ["fact_1", "fact_2"]
+        assert decision["proposal"]["label"]["risk_confidence"] == handoff["commit"]["proposal"]["risk_confidence"]
+    if scenario in {"writer-overwrite", "writer-drops-citation"}:
+        assert handoff["rendered"] is None and not receipt.with_name("decision.json").exists()
+
+
+def test_committed_labeling_resumes_writer_from_durable_commit(tmp_path, monkeypatch):
+    wire = _FactWire("writer-retry", monkeypatch, single_agent=True, finalization="committed")
+    runner, _ = _runner(tmp_path, strict=True, bounded=True)
+    config = runner.batch.model_copy(update={"single_agent": True, "single_agent_finalization": "committed"})
+    candidates = [_candidate("writer-retry")]
+    model = config.labeler_model
+    rules = make_rules()
+    prepared = engine.prepare_batch_rows(candidates, rules, model, config, implementation="synthetic-writer-retry")
+    cache = LabelingCheckpointCache(tmp_path / "parent", tmp_path / "operations")
+    retry = _RunLabelingCheckpoints(tmp_path / "retry", cache.operation_root, (cache,))
+
+    def run(folder, checkpoints):
+        return engine.run_prepared_batches(
+            candidates, prepared, rules, model, config, tmp_path / folder, runner.execution, 1_048_576,
+            engine.LabelingGeneration(checkpoints, "b" * 64),
+        )
+
+    with pytest.raises(FixtureCrash):
+        run("first", cache)
+    first_commit, = (tmp_path / "first").glob("batches/*/decision-commit.json")
+    attempt, = run("resumed", retry)
+    assert attempt.label is not None
+    resumed_commit, = (tmp_path / "resumed").glob("batches/*/decision-commit.json")
+    assert resumed_commit.read_bytes() == first_commit.read_bytes()
+    assert wire.calls["commit"] == 1 and wire.calls["committed_finalization"] == 2
+    assert wire.calls["fetch", URL] == wire.calls["fetch", SUPPLEMENT] == 1
 
 
 @pytest.mark.parametrize("independent", [False, True])

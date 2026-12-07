@@ -23,8 +23,16 @@ from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.dataset_registry import read_registered_spec
 from codebench_pipeline.labeling_agent_receipt import AgentDecisionReceipt
 from codebench_pipeline.labeling_budget import ROW_TOKENS, RowBudget
-from codebench_pipeline.labeling_claims import ClaimHistory, DecisionReasons
+from codebench_pipeline.labeling_claims import ClaimHistory, DecisionReasons, RowClaims
 from codebench_pipeline.labeling_completion import labeling_role_binding
+from codebench_pipeline.labeling_decision_handoff import (
+    COMMIT_TOOL,
+    EXPLAIN_TOOL,
+    CommitAnswer,
+    DecisionHandoff,
+    ExplanationAnswer,
+    handoff_arguments,
+)
 from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
 from codebench_pipeline.labeling_jury import verify_jury_receipt
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
@@ -143,6 +151,60 @@ class Row:
     facts: CollectedFacts
     citations: int
     jury_disposition: str | None
+    handoff: DecisionHandoff | None = None
+
+
+def _verify_handoff_turns(
+    handoff: DecisionHandoff, batch: Path, state: RowClaims, passages: dict[str, FetchedPassage],
+) -> None:
+    turns = {sha256(path.read_bytes()).hexdigest(): path for path in batch.glob("turn-*/request.json")}
+    commit = handoff.commit
+    commit_request = turns.get(commit.request_sha256)
+    if commit_request is None:
+        raise IntegrityError("Archived policy commit has no original request")
+    request = _read(commit_request)
+    if not any(OBJECT.validate_python(t["function"])["name"] == COMMIT_TOOL for t in _OBJECTS.validate_python(request["tools"])):
+        raise IntegrityError("Archived request did not offer the commit tool")
+    saved = commit_request.with_name("raw_response.json").read_bytes()
+    raw_commit = handoff_arguments(saved, COMMIT_TOOL, forced=request["tool_choice"] != "required")
+    answer = CommitAnswer.model_validate_json(raw_commit)
+    if sha256(saved).hexdigest() != commit.response_sha256 or answer.proposal != commit.proposal:
+        raise IntegrityError("Archived policy commit differs from its producer response")
+    next_turn = f"turn-{int(commit_request.parent.name.removeprefix('turn-')) + 1:02d}"
+    writer_path = batch / next_turn / "request.json"
+    if not writer_path.is_file():
+        if handoff.rendered is not None:
+            raise IntegrityError("Archived explanation has no original request")
+        return
+    writer_bytes = writer_path.read_bytes()
+    writer = OBJECT.validate_json(writer_bytes)
+    if (writer["tool_choice"] != {"type": "function", "function": {"name": EXPLAIN_TOOL}}
+            or [OBJECT.validate_python(t["function"])["name"] for t in _OBJECTS.validate_python(writer["tools"])]
+            != [EXPLAIN_TOOL]):
+        raise IntegrityError("Archived explanation request offered more than the forced explanation tool")
+    messages = _OBJECTS.validate_python(writer["messages"])
+    assistant, ack, _ = messages[-3:]  # The strict producer appends the size guidance after the tool result.
+    call, = _OBJECTS.validate_python(assistant["tool_calls"])
+    function = OBJECT.validate_python(call["function"])
+    content = ack.get("content")
+    if (assistant["role"] != "assistant" or ack["role"] != "tool" or not isinstance(content, str)
+            or call["id"] != ack["tool_call_id"] or function["name"] != COMMIT_TOOL
+            or function["arguments"] != raw_commit):
+        raise IntegrityError("Archived explanation did not receive its committed policy argument")
+    result = OBJECT.validate_json(content)
+    pin_refs = {ref for pin in state.pins for ref in pin.claim.passages}
+    if (result["commit_sha256"] != commit.sha256 or result["fact_revision"] != state.revision
+            or result["proposed_route"] != commit.proposed_route
+            or result["pins"] != [pin.claim.model_dump(mode="json") for pin in state.pins]
+            or result["passages"] != {ref: passages[ref].subject() for ref in pin_refs}):
+        raise IntegrityError("Archived explanation received a different decision commit or fact revision")
+    if handoff.rendered is not None:
+        rendered = writer_path.with_name("raw_response.json").read_bytes()
+        explanation = ExplanationAnswer.model_validate_json(handoff_arguments(rendered, EXPLAIN_TOOL, forced=True))
+        if (handoff.rendered.request_sha256 != sha256(writer_bytes).hexdigest()
+                or handoff.rendered.response_sha256 != sha256(rendered).hexdigest()
+                or handoff.rendered.answer != explanation):
+            raise IntegrityError("Archived explanation differs from its producer response")
 
 
 def _row(
@@ -184,6 +246,17 @@ def _row(
     jury = JuryReceipt.model_validate_json(jury_path.read_bytes()) if jury_path.is_file() else None
     decision_path = directory / "decision.json"
     decision = AgentDecisionReceipt.model_validate_json(decision_path.read_bytes()) if decision_path.is_file() else None
+    handoff_path = directory / "handoff.json"
+    handoff = DecisionHandoff.model_validate_json(handoff_path.read_bytes()) if handoff_path.is_file() else None
+    committed = batch_config.single_agent_finalization == "committed"
+    if ((handoff is not None and not committed) or
+            (committed and handoff is None and (attempt.label is not None or attempt.failure_code == "decision_unsupported"))):
+        raise IntegrityError("Handoff receipt differs from the evaluator's configured workflow")
+    if handoff is not None:
+        if state is None:
+            raise IntegrityError("Policy handoff requires its verified fact history")
+        handoff.verify(state, attempt)
+        _verify_handoff_turns(handoff, batch, state, passages)
     if (jury is not None and batch_config.single_agent) or (
         decision is not None and (not batch_config.single_agent or attempt.label is None)
     ):
@@ -198,7 +271,9 @@ def _row(
         if batch_config.single_agent:
             if decision is None or decision.binding != binding or batch_config.jury is None:
                 raise IntegrityError("Blind support review requires the bound final agent decision")
-            decision.verify(attempt, support, history, maximum_waves=1 + batch_config.jury.max_reconciliation_rounds)
+            decision.verify(
+                attempt, support, history, maximum_waves=1 + batch_config.jury.max_reconciliation_rounds, handoff=handoff,
+            )
             reasons = decision.proposal.reasons
         else:
             if jury is None or jury.claims != history:
@@ -236,7 +311,7 @@ def _row(
         ordinal, candidate, attempt, directory, batch, operations,
         {ref: passage.subject() for ref, passage in passages.items()}, subject, charge, budget.calls,
         CollectedFacts(pins, passages, state is not None and state.conflict is not None),
-        citations, jury.disposition if jury else None,
+        citations, jury.disposition if jury else None, handoff,
     )
 
 
@@ -370,6 +445,7 @@ def _trace_paths(row: Row, out: Path, archived_pass: Path | None) -> dict[str, J
         "grounding": row.directory / "grounding.json", "facts": row.directory / "claims.json",
         "jury": row.directory / "jury.json", "citation_support": row.directory / "verified.json",
         "decision": row.directory / "decision.json",
+        "handoff": row.directory / "handoff.json",
         "budget": row.batch / "budget", "initial_proposal": row.batch / "initial-attempt.json",
     }
     result: dict[str, JsonValue] = {key: os.path.relpath(path, out) for key, path in paths.items() if path.exists()}
@@ -460,6 +536,28 @@ def score(
                 measures["reviewer_no_consensus"] = int(failure == "jury_unresolved")
             if row.jury_disposition:
                 jury_outcomes[row.jury_disposition] += 1
+            handoff_diagnostics: dict[str, JsonValue] = {}
+            if row.handoff is not None:
+                commit = row.handoff.commit
+                fields = commit.proposal.label_fields()
+                commit_axes = {key: fields[key] == expected_values[key] for key in axes}
+                route_correct = commit.proposed_route == expected_route
+                if label is not None and commit.proposed_route != route:
+                    raise IntegrityError("Final label routes differently from its policy commit")
+                rendered = row.handoff.rendered
+                disposition = "writer_failure" if rendered is None else "objected" if label is None else "elaborated"
+                diagnostics.update({
+                    "decision_commits": 1,
+                    "decision_commits_exact_axes": int(all(commit_axes.values())),
+                    "decision_commits_correct_route": int(route_correct),
+                    f"decision_commits_{disposition}": 1,
+                    f"decision_commits_{disposition}_reference_aligned": int(all(commit_axes.values()) and route_correct),
+                })
+                handoff_diagnostics = {
+                    "commit_sha256": commit.sha256, "axes": commit_axes, "proposed_route": commit.proposed_route,
+                    "disposition": disposition, "objection_field": rendered.answer.objection.field
+                    if rendered is not None and rendered.answer.objection is not None else None,
+                }
             counts.update(measures)
             by_scope[scope].update(measures)
             retrieval.update(f"{operation.tool}:{operation.error or 'ok'}" for operation in row.operations)
@@ -479,6 +577,7 @@ def score(
                 "writing_review_failure": prose_failure,
                 "charged_tokens": row.charge, "generation_calls": row.generation_calls,
                 "jury_disposition": row.jury_disposition, "traces": _trace_paths(row, out, archived_pass),
+                **({"handoff": handoff_diagnostics} if handoff_diagnostics else {}),
             }, ensure_ascii=False) + "\n")
     (out / "rows.jsonl.partial").rename(out / "rows.jsonl")
     target = (4 * len(rows) + 4) // 5
@@ -522,7 +621,10 @@ def _incomplete_rows(profile: FrozenProfile, archive: Path, out: Path, stage: st
             folder = archive / "inference" / "label" / sha256(candidate.candidate_id.encode()).hexdigest()
             traces = {
                 name.removesuffix(".json"): os.path.relpath(folder / name, out)
-                for name in ("response.json", "transcript.json", "grounding.json", "claims.json", "jury.json", "decision.json")
+                for name in (
+                    "response.json", "transcript.json", "grounding.json", "claims.json", "jury.json", "decision.json",
+                    "handoff.json",
+                )
                 if (folder / name).is_file()
             }
             _ = stream.write(json.dumps({
@@ -665,7 +767,7 @@ def main() -> None:
             _ = run_evaluation(profile.path / "cohort.json", profile.path / "annotation.json", archive,
                                 "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted",
                                 single_agent=args.workflow == "single-agent",
-                                single_agent_finalization="direct" if args.direct_finalization else "staged")
+                                single_agent_finalization="direct" if args.direct_finalization else "committed")
         stage = "verification"
         rows = read_rows(profile, archive)
         if args.export_fact_review:

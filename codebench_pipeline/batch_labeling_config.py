@@ -16,7 +16,7 @@ RowConcurrency = Annotated[int, Field(ge=1, le=64)]
 MaximumGroundingTurns = Annotated[int, Field(ge=0)]
 ReasoningEffort = Annotated[str, Field(pattern=r"^(none|low|high|max)$")]
 ReconciliationRounds = Annotated[int, Field(ge=0)]
-SingleAgentFinalization = Literal["direct", "staged"]
+SingleAgentFinalization = Literal["direct", "staged", "committed"]  # staged remains readable in archived settings
 
 
 class JuryConfig(TypedConfig):
