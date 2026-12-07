@@ -294,7 +294,7 @@ pin is a complete proposition with applicable conditions. An unfinished draft
 receives a `narrow` finding with the clipped fragment; a complete at-limit
 draft can still be pinned. Conflicts remain terminal.
 
-The parent uses `commit_decision` to record its choices, confidences, and a
+The historical two-call experiment used `commit_decision` to record choices, confidences, and a
 short policy argument citing frozen fact keys for each decision axis. It can
 also explicitly abstain before committing. The host checks and persists the
 proposal, its fact revision, and the original producer response before
@@ -336,8 +336,9 @@ BM25 and dense ranking, reciprocal rank fusion, and a cross-encoder. It
 reranks up to 20 distinct candidates and offers up to four verbatim
 passages. The new span references are recorded separately from the
 original fetch; the fetch and previous citation IDs remain unchanged.
-Retries use the saved search result and archive verification needs neither
-local model files nor a provider.
+Retries use the saved search result. Archive verification checks it against
+the collector's recorded tool response even when the row emitted no label.
+It needs neither local model files nor a provider.
 
 Install the CPU dependencies with `uv sync --locked --extra labeling-retrieval`.
 Set `CODEBENCH_LABELING_RETRIEVAL_MODELS` to a directory with:

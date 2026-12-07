@@ -33,6 +33,7 @@ from codebench_pipeline.labeling_decision_handoff import (
     handoff_arguments,
 )
 from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
+from codebench_pipeline.labeling_evidence_transcript import EvidenceDelivery
 from codebench_pipeline.labeling_jury import verify_jury_receipt
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
 from codebench_pipeline.labeling_local_retrieval import RETURNED, SavedSpan
@@ -208,6 +209,45 @@ def _verify_handoff_turns(
         handoff.rendered.verify_answer(handoff_arguments(rendered, EXPLAIN_TOOL, forced=True), commit)
 
 
+def _verify_saved_search(
+    batch: Path, transcript: dict[str, JsonValue], candidate_id: str, row_fingerprint: str, searched: bool,
+    saved: dict[str, SavedSpan], passages: dict[str, FetchedPassage],
+) -> None:
+    delivery = EvidenceDelivery(candidate_id, row_fingerprint)
+    hashes: list[JsonValue] = []
+    requests = sorted(batch.glob("turn-*/request.json"), key=lambda path: int(path.parent.name.removeprefix("turn-")))
+    for path in requests:
+        raw = path.read_bytes()
+        hashes.append(sha256(raw).hexdigest())
+        messages = _OBJECTS.validate_python(OBJECT.validate_json(raw)["messages"])
+        payload = OBJECT.validate_json(str(messages[1]["content"]))
+        if "grounding_passes" not in payload:
+            delivery.record(raw)
+    if hashes != transcript["model_request_sha256"]:
+        raise IntegrityError("Saved-document archive lacks its producer request chain")
+    result = delivery.freeze().saved_document_search()
+    if result is None:
+        # A terminal crawler can record the result without sending another request.
+        tail = _OBJECTS.validate_python(transcript["messages"])
+        if len(tail) >= 2 and "grounding_passes" not in OBJECT.validate_json(str(tail[1]["content"])):
+            if tail[-1]["role"] == "assistant":
+                tail = tail[:-1]
+            delivery.record(json.dumps({"messages": tail}).encode())
+            result = delivery.freeze().saved_document_search()
+    if result is not None:
+        query, offered = result
+        if searched and offered.keys() == saved.keys() and all(
+            (query.document is None or query.document == span.page_id)
+            and offered[ref].url == passages[ref].page.url
+            and offered[ref].quotes == (passages[ref].quote,)
+            for ref, span in saved.items()
+        ):
+            return
+    elif not searched:
+        return
+    raise IntegrityError("Archived saved-document passage does not match the producer's evidence")
+
+
 def _row(
     ordinal: int, candidate: CandidateRecord, attempt: LabelingAttempt, inference: Path,
     batch_config: BatchLabelingConfig, binding: str | None,
@@ -247,6 +287,11 @@ def _row(
             raise IntegrityError("Archived saved-document passage lacks its original fetch")
         page = pages[span.page_id]
         passages[ref] = FetchedPassage(page, span.quote(candidate.candidate_id, page))
+    if batch_config.saved_doc_recovery:
+        row_fingerprint = _read(receipt)["row_input_fingerprint"]
+        if not isinstance(row_fingerprint, str):
+            raise IntegrityError("Saved-document archive has no row binding")
+        _verify_saved_search(batch, transcript, candidate.candidate_id, row_fingerprint, searched, saved, passages)
     claims_path = directory / "claims.json"
     history = ClaimHistory.model_validate_json(claims_path.read_bytes()) if claims_path.is_file() else None
     state = history.replay() if history else None
@@ -310,13 +355,13 @@ def _row(
         })
     evidence = decision.evidence if decision is not None else jury.original_evidence if jury is not None else None
     if evidence is not None:
-        offered_passages = evidence.citable_passages() if saved else {}
-        if saved and any(
-            (offered := offered_passages.get(ref)) is None
-            or offered.url != passages[ref].page.url or offered.quotes != (passages[ref].quote,)
-            for ref in saved
-        ):
-            raise IntegrityError("Archived saved-document passage does not match the producer's evidence")
+        if searched:
+            delivered = evidence.saved_document_search()
+            if delivered is None or delivered[1].keys() != saved.keys() or any(
+                delivered[1][ref].url != passages[ref].page.url
+                or delivered[1][ref].quotes != (passages[ref].quote,) for ref in saved
+            ):
+                raise IntegrityError("Archived saved-document passage does not match the decision receipt")
         requests = {sha256(path.read_bytes()).hexdigest() for path in batch.glob("turn-*/request.json")}
         if not set(evidence.strict_request_sha256) <= requests:
             raise IntegrityError("An evidence request digest does not match its archived producer turn")
