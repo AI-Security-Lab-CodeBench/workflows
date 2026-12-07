@@ -382,6 +382,7 @@ def run_evaluation(
     limit: int | None = None,
     runtime: LabelingRuntime | None = None,
     unrestricted_public: bool = False,
+    single_agent: bool = False,
 ) -> dict[str, JsonValue]:
     cohort_bytes = cohort_path.read_bytes()
     cohort = EvaluationCohort.model_validate_json(cohort_bytes)
@@ -399,6 +400,11 @@ def run_evaluation(
         if split != "development":
             raise ValueError("The unrestricted source experiment requires the development split")
         batch = batch.model_copy(update={"grounding": batch.grounding.model_copy(update={"unrestricted_public": True})})
+        config = config.model_copy(update={"batch": batch})
+    if single_agent or batch.single_agent:
+        if split != "development":
+            raise ValueError("The single labeling-agent experiment requires the development split")
+        batch = type(batch).model_validate(batch.model_dump(round_trip=True) | {"single_agent": True})
         config = config.model_copy(update={"batch": batch})
     spec_bytes = (cohort_path.parent / "spec.json").read_bytes()
     spec = read_registered_spec(spec_bytes)

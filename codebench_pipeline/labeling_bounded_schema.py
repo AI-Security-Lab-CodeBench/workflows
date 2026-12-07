@@ -21,7 +21,7 @@ _COMPLETE_SENTENCE: Final = frozenset({
 _TEXT_BYTES: Final = {
     "statement": 96, "applies_when": 64, "justification": 128, "detail": 96,
     "description": 256, "rationale": 192, "grounding_rationale": 192, "explanation": 96,
-    "question": 192, "gap": 192, "incompatible_fact": 96, "same_conditions_because": 96,
+    "question": 192, "working_note": 192, "gap": 192, "incompatible_fact": 96, "same_conditions_because": 96,
     "failure_detail": 192, "reason": 96,
 }
 _ASCII_BYTES: Final = {"query": 180, "url": 256, "failure_code": 32, "public_terms": 24}

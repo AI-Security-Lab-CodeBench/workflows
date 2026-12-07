@@ -18,13 +18,15 @@ from typing import Final, Literal
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
 from codebench_pipeline.agent_events import InferenceError
+from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
 from codebench_pipeline.batch_labeling_protocol import LiveSupport, extracted_passages
 from codebench_pipeline.dataset_config import AnnotationConfig
 from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.dataset_registry import read_registered_spec
-from codebench_pipeline.grounding_tools import LiveGroundingConfig
+from codebench_pipeline.labeling_agent_receipt import AgentDecisionReceipt
 from codebench_pipeline.labeling_budget import ROW_TOKENS, RowBudget
 from codebench_pipeline.labeling_claims import ClaimHistory
+from codebench_pipeline.labeling_completion import labeling_role_binding
 from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
 from codebench_pipeline.labeling_jury import verify_jury_receipt
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
@@ -100,7 +102,8 @@ class FrozenProfile:
             raise ValueError("A pass requires a development-only cohort without seed documentation")
         annotation = AnnotationConfig.model_validate_json((path / "annotation.json").read_bytes())
         if (annotation.batch is None or annotation.batch.jury is None
-                or not annotation.batch.jury.bounded_inference or annotation.batch.grounding.unrestricted_public):
+                or not annotation.batch.jury.bounded_inference or annotation.batch.grounding.unrestricted_public
+                or annotation.batch.single_agent):
             raise ValueError("Pin the bounded evaluator configuration with the original allowlist")
         return cls(path, pins, [row.candidate() for row in cohort.records], annotation)
 
@@ -132,8 +135,10 @@ class Row:
 
 
 def _row(
-    ordinal: int, candidate: CandidateRecord, attempt: LabelingAttempt, inference: Path, config: LiveGroundingConfig,
+    ordinal: int, candidate: CandidateRecord, attempt: LabelingAttempt, inference: Path,
+    batch_config: BatchLabelingConfig, binding: str | None,
 ) -> Row:
+    config = batch_config.grounding
     if not attempt.attempt_evidence_reference:
         raise IntegrityError("Attempt has no evidence reference")
     receipt = (inference / attempt.attempt_evidence_reference).resolve()
@@ -170,16 +175,30 @@ def _row(
     citations = 0
     jury_path = directory / "jury.json"
     jury = JuryReceipt.model_validate_json(jury_path.read_bytes()) if jury_path.is_file() else None
+    decision_path = directory / "decision.json"
+    decision = AgentDecisionReceipt.model_validate_json(decision_path.read_bytes()) if decision_path.is_file() else None
+    if (jury is not None and batch_config.single_agent) or (
+        decision is not None and (not batch_config.single_agent or attempt.label is None)
+    ):
+        raise IntegrityError("Policy receipt differs from the evaluator's configured workflow")
     if attempt.label is not None:
         support = LiveSupport.model_validate_json((directory / "verified.json").read_bytes())
         support.verify(candidate, attempt, config)
         if any(pages.get(page.identity) != page for page in support.pages.values()):
             raise IntegrityError("A final citation has no matching fetch receipt")
-        if jury is None or jury.claims is None or jury.claims != history:
+        if history is None:
             raise IntegrityError("Blind support review requires a verified fact revision")
-        verify_jury_receipt(jury, attempt, support)
+        if batch_config.single_agent:
+            if decision is None or decision.binding != binding or batch_config.jury is None:
+                raise IntegrityError("Blind support review requires the bound final agent decision")
+            decision.verify(attempt, support, history, maximum_waves=1 + batch_config.jury.max_reconciliation_rounds)
+            reasons = decision.proposal.reasons
+        else:
+            if jury is None or jury.claims != history:
+                raise IntegrityError("Blind support review requires a verified jury receipt")
+            verify_jury_receipt(jury, attempt, support)
+            reasons = jury.rounds[-1].proposal.reasons
         citations = len(support.quotes)
-        reasons = jury.rounds[-1].proposal.reasons
         if reasons is None or citations == 0:
             raise IntegrityError("A terminal label requires decision reasons and recovered citations")
         subject = OBJECT.validate_python({
@@ -187,15 +206,21 @@ def _row(
             "label": attempt.label.model_dump(mode="json", exclude={"candidate_id"}, by_alias=True),
             "documentation": [doc.model_dump(mode="json") for doc in attempt.documentation],
             "claims": {
-                "pins": [pin.claim.model_dump(mode="json") for pin in jury.claims.replay().pins],
+                "pins": [pin.claim.model_dump(mode="json") for pin in history.replay().pins],
                 "decision_reasons": reasons.model_dump(mode="json"),
             },
             "grounding_quotes": dict(support.quotes),
         })
-    if jury is not None:
+    evidence = decision.evidence if decision is not None else jury.original_evidence if jury is not None else None
+    if evidence is not None:
         requests = {sha256(path.read_bytes()).hexdigest() for path in batch.glob("turn-*/request.json")}
-        if not set(jury.original_evidence.strict_request_sha256) <= requests:
-            raise IntegrityError("A jury request digest does not match its archived producer turn")
+        if not set(evidence.strict_request_sha256) <= requests:
+            raise IntegrityError("An evidence request digest does not match its archived producer turn")
+        if decision is not None and (
+            not requests or list(evidence.strict_request_sha256) != transcript["model_request_sha256"]
+            or set(evidence.strict_request_sha256) != requests
+        ):
+            raise IntegrityError("The labeling-agent decision lacks its complete producer request chain")
     charge = transcript["generated_tokens_charged"]
     budget = RowBudget(batch / "budget")
     if type(charge) is not int or not 0 <= charge <= ROW_TOKENS or charge != budget.spent:
@@ -218,7 +243,8 @@ def read_rows(profile: FrozenProfile, archive: Path) -> list[Row]:
     attempts = _ATTEMPTS.validate_json((archive / "attempts.json").read_bytes())
     if [attempt.candidate_id for attempt in attempts] != ids:
         raise IntegrityError("Attempt order or coverage does not match the frozen cohort")
-    return [_row(i, candidate, attempt, archive / "inference", annotation.batch.grounding)
+    binding = labeling_role_binding(annotation.batch, annotation.model)
+    return [_row(i, candidate, attempt, archive / "inference", annotation.batch, binding)
             for i, (candidate, attempt) in enumerate(zip(profile.candidates, attempts, strict=True), 1)]
 
 
@@ -280,6 +306,7 @@ def _trace_paths(row: Row, out: Path) -> dict[str, JsonValue]:
         "attempt": row.directory / "response.json", "transcript": row.directory / "transcript.json",
         "grounding": row.directory / "grounding.json", "facts": row.directory / "claims.json",
         "jury": row.directory / "jury.json", "citation_support": row.directory / "verified.json",
+        "decision": row.directory / "decision.json",
         "budget": row.batch / "budget", "initial_proposal": row.batch / "initial-attempt.json",
     }
     result: dict[str, JsonValue] = {key: os.path.relpath(path, out) for key, path in paths.items() if path.exists()}
@@ -401,7 +428,7 @@ def _incomplete_rows(profile: FrozenProfile, archive: Path, out: Path, stage: st
             folder = archive / "inference" / "label" / sha256(candidate.candidate_id.encode()).hexdigest()
             traces = {
                 name.removesuffix(".json"): os.path.relpath(folder / name, out)
-                for name in ("response.json", "transcript.json", "grounding.json", "claims.json", "jury.json")
+                for name in ("response.json", "transcript.json", "grounding.json", "claims.json", "jury.json", "decision.json")
                 if (folder / name).is_file()
             }
             _ = stream.write(json.dumps({
@@ -414,6 +441,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     _ = parser.add_argument("--profile", default="frozen-development", help="Private profile path or installed profile name")
     _ = parser.add_argument("--sources", choices=("allowlisted", "unrestricted"), default="allowlisted")
+    _ = parser.add_argument("--workflow", choices=("jury", "single-agent"), default="jury")
     _ = parser.add_argument("--out", type=Path, help="Fresh private output path (default: a new temporary directory)")
     _ = parser.add_argument("--archive", type=Path, help="Rescore an existing evaluator directory without inference")
     _ = parser.add_argument("--support-reviews", type=Path, help="Archived blind reviews, required with --archive")
@@ -443,7 +471,8 @@ def main() -> None:
                 raise ValueError("CODEBENCH_HOME must point to the labeling dataset home")
             runtime = LabelingRuntime.for_home(Path(home))
             _ = run_evaluation(profile.path / "cohort.json", profile.path / "annotation.json", archive,
-                               "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted")
+                                "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted",
+                                single_agent=args.workflow == "single-agent")
         stage = "verification"
         rows = read_rows(profile, archive)
         stage = "blind_review"
@@ -455,6 +484,8 @@ def main() -> None:
         stage = "scoring"
         metrics = score(profile, rows, support, applicability, archive, out, review_failures)
         metrics["sources"] = args.sources if not args.archive else "archived"
+        effective = AnnotationConfig.model_validate_json(json.dumps(_read(archive / "run-input.json")["annotation"]))
+        metrics["workflow"] = "single-agent" if effective.batch is not None and effective.batch.single_agent else "jury"
         revision = os.environ.get("CODEBENCH_EVAL_REVISION")
         if revision is None and (git_path := which("git")) is not None:
             git = subprocess.run(

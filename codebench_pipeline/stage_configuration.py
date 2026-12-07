@@ -125,6 +125,8 @@ class ScopedAnnotationConfig(ConfigArtifact):
 
 def labeling_settings(config: AnnotationConfig) -> ScopedAnnotationConfig:
     batch = require_declared_annotation(config)
+    if batch.single_agent:
+        raise ValueError("The single labeling-agent workflow is only available in development evaluation")
     return ScopedAnnotationConfig(
         model=config.model,
         max_request_bytes=config.max_request_bytes,

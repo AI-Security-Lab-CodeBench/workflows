@@ -48,6 +48,7 @@ from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
 from codebench_pipeline.labeling_eval import CohortRecord, EvaluationCohort
 from codebench_pipeline.labeling_jury_protocol import GroundedProposal, JuryReceipt
+from codebench_pipeline.labeling_pass import FrozenProfile, read_rows
 from codebench_pipeline.labeling_pass import main as run_labeling_pass
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import failures_from_attempts, proposed_from_attempts
@@ -158,10 +159,11 @@ class FixtureCrash(RuntimeError):
 
 
 class _FactWire:
-    def __init__(self, scenario, monkeypatch, *, category=None, discovered=False):
+    def __init__(self, scenario, monkeypatch, *, category=None, discovered=False, single_agent=False):
         self.scenario = scenario
         self.category = category or make_rules().category_id
         self.discovered = discovered
+        self.single_agent = single_agent
         self.calls = Counter()
         self.verdicts = []
         self.crashed = False
@@ -213,6 +215,7 @@ class _FactWire:
         bounded = "thinking_token_budget" in request
         if "finish_facts" in tools or "edit_claims" in tools:
             assert "allowed_risk_ids" not in row and "documentation" not in row
+            assert b"Provisional booking interpretation" not in raw
             packet = json.loads(messages[-1]["content"])
             state = packet["evidence_state"]
             question = next(
@@ -236,7 +239,7 @@ class _FactWire:
                 self.crashed = True
                 raise FixtureCrash("after durable first review")
             if question == "What does this command select?":
-                return tool_reply("finish_facts", {"facts": ["initial_fact"], "gap": ""})
+                return tool_reply("finish_facts", {"facts": ["fact_1" if bounded else "initial_fact"], "gap": ""})
             needed = 1 if question is None or self.scenario == "retained" else 2
             if self.scenario == "retained" and question is not None:
                 assert "page_fetch" not in tools and "query" not in tools
@@ -301,6 +304,14 @@ class _FactWire:
             return tool_reply("finish_facts", {"facts": [key], "gap": ""})
 
         assert not tools.intersection({"query", "page_fetch", "fetch_discovered", "edit_claims"})
+        parent_history = [json.loads(m["content"]) for m in messages if m["role"] == "tool"] if self.single_agent else []
+        if parent_history:
+            assert self.single_agent and b"Provisional booking interpretation" in raw
+            assert row["grounding_passes"][0]["question"] is None
+            assert len(row["evidence_state"]["pins"]) == 1
+            for entry in parent_history:
+                assert entry["answer"]["facts"] and entry["passages"]
+            row.update(parent_history[-1])
         state = row["evidence_state"]
         pins = [pin["claim"]["key"] for pin in state["pins"]]
         self.calls["compose", "review" in row] += 1
@@ -312,11 +323,19 @@ class _FactWire:
                 "failure_detail": "Booking access is not established.",
             }})
         if self.scenario not in {"preview", "standalone"} and len(pins) == 1 and "request_facts" in tools:
-            return tool_reply("request_facts", {"question": QUESTION})
+            return tool_reply("request_facts", {
+                "question": QUESTION,
+                **({"working_note": "Provisional booking interpretation."} if self.single_agent else {}),
+            })
+        if self.single_agent and len(parent_history) == 1:
+            assert "request_facts" in tools
+            return tool_reply("request_facts", {
+                "question": "What does this command select?", "working_note": "Provisional booking interpretation.",
+            })
         if "review" in row:
             self.was_revised = True
             assert pins == (["fact_1", "fact_2"] if bounded else ["initial_fact", "additional_fact"])
-        elif len(pins) == 2:
+        elif len(pins) == 2 and not self.single_agent:
             broad, targeted = row["grounding_passes"]
             assert broad["question"] is None and targeted["question"] == QUESTION
             assert targeted["answer"] == {"facts": ["fact_2" if bounded else "additional_fact"], "gap": ""}
@@ -327,7 +346,10 @@ class _FactWire:
                 for key, quote in row["proposal"]["grounding_quotes"].items()
             }
         else:
-            passages = row["passages"]
+            passages = row["passages"] if not self.single_agent else {
+                key: value for message in [json.loads(messages[1]["content"]), *parent_history]
+                for key, value in message["passages"].items()
+            }
             assert all(p["quote"] in [self.content(URL).strip(), self.content(SUPPLEMENT)] for p in passages.values())
         refs = list(passages)
         outcome = submitted(row, refs)
@@ -414,7 +436,7 @@ class _FactWire:
                     for claim in state["drafts"]
                 },
                 "conflict": None if not opposing else {
-                    "pinned_key": "initial_fact", "opposing_passages": opposing,
+                    "pinned_key": "fact_1" if bounded else "initial_fact", "opposing_passages": opposing,
                     "incompatible_fact": CONTRARY, "same_conditions_because": "Same booking and active hour.",
                 },
             }
@@ -618,7 +640,8 @@ def test_targeted_facts_require_usable_capacity(tmp_path, monkeypatch, independe
         assert wire.calls["claim_review"] == 2
 
 
-def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request):
+@pytest.mark.parametrize("workflow", ["jury", "single-agent"])
+def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     case = TestCase()
     request.addfinalizer(case.doCleanups)
     fixture = LabelingFixture(case, tmp_path, native=True)
@@ -653,7 +676,10 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request):
     resolutions = []
     monkeypatch.setattr(live_grounding, "verify_public_resolution", lambda host, _: resolutions.append(host))
     monkeypatch.setenv("KEENABLE_API_KEY", "synthetic-key-for-labeling-pass")
-    wire = _FactWire("supplement", monkeypatch, category=spec.rules.category_id, discovered=True)
+    wire = _FactWire(
+        "supplement", monkeypatch, category=spec.rules.category_id, discovered=True,
+        single_agent=workflow == "single-agent",
+    )
     assert not live_grounding.trusted_live_url(grounding, URL)
     public = grounding.model_copy(update={"unrestricted_public": True})
     assert live_grounding.trusted_live_url(public, URL)
@@ -680,15 +706,30 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request):
     monkeypatch.setattr("codebench_pipeline.labeling_provider.complete", complete)
     monkeypatch.delenv("CODEBENCH_EVAL_REVISION", raising=False)
     monkeypatch.setattr("codebench_pipeline.labeling_pass.which", lambda _: None)
-    args = ["run_labeling_pass.py", "--profile", str(profile), "--sources", "unrestricted", "--out"]
+    args = ["run_labeling_pass.py", "--profile", str(profile), "--sources", "unrestricted",
+            "--workflow", workflow, "--out"]
     monkeypatch.setattr(sys, "argv", [*args, str(out)])
     run_labeling_pass()
     metrics = json.loads((out / "metrics.json").read_bytes())
     assert (metrics["status"], metrics["rows"], metrics["quality"]) == ("complete", 2, 1)
     assert metrics["runner_revision"] is None
+    assert metrics["workflow"] == workflow and metrics["correct_routes"] == 1
     assert metrics["rows_with_applicable_passages"] == 2
     traces = list(map(json.loads, (out / "rows.jsonl").read_text().splitlines()))
     assert traces[1]["failure"] == "unresolved_fact_gap"
+    if workflow == "single-agent":
+        assert "decision" in traces[0]["traces"] and "jury" not in traces[0]["traces"]
+        assert not ({"policy_assessment", "policy_comparison", "jury_verdict"} & wire.calls.keys())
+        transcript = json.loads((out / traces[0]["traces"]["transcript"]).read_bytes())
+        assert [p["question"] for p in transcript["fact_passes"]] == [None, QUESTION, "What does this command select?"]
+        assert [p["answer"]["facts"] for p in transcript["fact_passes"]] == [["fact_1"], ["fact_2"], ["fact_1"]]
+        assert transcript["generated_tokens_charged"] == 70 * (len(transcript["completions"]) + 2)
+        path = out / traces[0]["traces"]["decision"]
+        forged = json.loads(path.read_bytes())
+        forged["proposal"]["claim_revision"] = "0" * 64
+        path.write_text(json.dumps(forged))
+        with pytest.raises(IntegrityError, match="verified row evidence"):
+            read_rows(FrozenProfile.load(profile), out / "evaluation")
     for row in traces:
         for value in row["traces"].values():
             assert all((out / path).exists() for path in (value if isinstance(value, list) else [value]))
@@ -700,6 +741,29 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request):
         run_labeling_pass()
     assert json.loads((incomplete / "metrics.json").read_bytes())["quality"] is None
     assert len((incomplete / "rows.jsonl").read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("scenario, expected", [
+    ("gap", "unresolved_fact_gap"), ("conflict", "pinned_evidence_conflict"),
+])
+def test_single_agent_delegated_failure(tmp_path, monkeypatch, scenario, expected):
+    wire = _FactWire(scenario, monkeypatch, single_agent=True)
+    runner, _ = _runner(tmp_path, strict=True, bounded=True)
+    config = runner.batch.model_copy(update={"single_agent": True})
+    candidate = _candidate(scenario)
+    labeler = config.labeler_model
+    attempts = engine.annotate_batches_bound(
+        [candidate], make_rules(), labeler, config, tmp_path / "run", execution=runner.execution,
+    )
+    attempt, = attempts
+    assert attempt.failure_code == expected and attempt.label is None, attempt
+    trace = tmp_path / "run" / attempt.attempt_evidence_reference
+    messages = json.loads(trace.with_name("transcript.json").read_bytes())["messages"]
+    returned = json.loads(messages[-1]["content"])
+    assert returned["question"] == QUESTION
+    assert returned.get("failure_code") == expected if scenario == "conflict" else returned["answer"]["gap"]
+    assert wire.calls["compose", False] == 1
+    assert not trace.with_name("decision.json").exists() and not trace.with_name("jury.json").exists()
 
 
 @pytest.mark.parametrize("independent", [False, True])
