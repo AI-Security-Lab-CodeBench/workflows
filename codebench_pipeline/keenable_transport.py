@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http.client import HTTPConnection, HTTPException, HTTPResponse
-from ipaddress import IPv4Address
+from ipaddress import ip_address
 from math import ceil
 from queue import Empty, Queue
 from re import fullmatch
@@ -68,12 +68,12 @@ def search_request(
     return Request(PROVIDER, "application/json", payload or search_payload(QUERIES[case], scopes), api_key)
 
 
-def _public_address(host: str, timeout: float) -> str:
+def _public_address(host: str, timeout: float, *, family: socket.AddressFamily = socket.AF_INET) -> str:
     result: Queue[tuple[str, ...] | KeenableError] = Queue(maxsize=1)
 
     def resolve() -> None:
         try:
-            records = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+            records = socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)
             result.put(tuple(str(record[4][0]) for record in records))
         except OSError as error:
             result.put(KeenableError("dns_temporary" if error.errno == socket.EAI_AGAIN else "dns_empty"))
@@ -85,12 +85,17 @@ def _public_address(host: str, timeout: float) -> str:
         raise KeenableError("request_timeout") from None
     if isinstance(resolved, KeenableError):
         raise resolved
-    addresses = tuple(IPv4Address(value) for value in resolved)
+    addresses = tuple(ip_address(value) for value in resolved)
     if not addresses:
         raise KeenableError("dns_empty")
     if any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in addresses):
         raise KeenableError("dns_nonpublic_address")
     return str(addresses[0])
+
+
+def verify_public_resolution(host: str, timeout: float) -> None:
+    """Reject names with any nonpublic address before handing a URL to a provider."""
+    _public_address(host, timeout, family=socket.AF_UNSPEC)
 
 
 def _remaining(deadline: float) -> float:

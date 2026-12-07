@@ -21,7 +21,7 @@ from codebench_pipeline.grounding_tools import (
     LiveGroundingConfig,
 )
 from codebench_pipeline.keenable_mcp import search_session, search_snippets
-from codebench_pipeline.keenable_policy import KeenableError, canonical_url
+from codebench_pipeline.keenable_policy import KeenableError, canonical_url, public_documentation_host
 from codebench_pipeline.keenable_provider import (
     KeenableCredentials,
     KeenableIncident,
@@ -29,6 +29,7 @@ from codebench_pipeline.keenable_provider import (
     KeenableTransport,
     KeenableTransportError,
 )
+from codebench_pipeline.keenable_transport import verify_public_resolution
 from codebench_pipeline.labeling_extraction import EvidenceFacet, ExtractedRange, fetch_evidence
 from codebench_pipeline.producer_trace import trace_json, trace_payload_secrets, trace_value
 from codebench_pipeline.storage import fingerprint
@@ -134,8 +135,11 @@ def trusted_live_url(config: GroundingOrigins, url: str) -> bool:
             return False
     except ValueError:
         return False
+    host = urlsplit(url).hostname
+    if isinstance(config, LiveGroundingConfig) and config.unrestricted_public:
+        return host is not None and public_documentation_host(host)
     base = url.split("?", 1)[0].rstrip("/")
-    return urlsplit(url).hostname in {domain.lower() for domain in config.allowed_domains} or any(
+    return host in {domain.lower() for domain in config.allowed_domains} or any(
         base == prefix.rstrip("/") or base.startswith(prefix.rstrip("/") + "/")
         for prefix in config.trusted_url_prefixes
     )
@@ -365,8 +369,7 @@ class LiveGrounding:
             query_record = DocumentationQuery(action="keenable_search", query=request.query, candidate_ids=ids)
         else:
             url = request.url
-            if not trusted_live_url(self.config, url):
-                raise KeenableError("untrusted_fetch_request_url")
+            self._check_fetch_url(url, "untrusted_fetch_request_url")
             if isinstance(request, EvidenceFetchInput):
                 public_text = [urlsplit(url).hostname or ""]
                 for prior in self.history:
@@ -388,6 +391,14 @@ class LiveGrounding:
 
     def _sensitive(self, text: str) -> bool:
         return self.credentials.contains(text) or any(pattern.search(text) for pattern in SECRET_PATTERNS)
+
+    def _check_fetch_url(self, url: str, failure: str) -> None:
+        if not trusted_live_url(self.config, url):
+            raise KeenableError(failure)
+        if self.config.unrestricted_public:
+            host = urlsplit(url).hostname
+            assert host is not None
+            verify_public_resolution(host, self.config.timeout)
 
     def _check_sensitive_response(self, *values: str) -> None:
         if any(self._sensitive(value) for value in values):
@@ -411,8 +422,7 @@ class LiveGrounding:
             case (_Page() as page, str() as response_digest, int() as size):
                 self._charge(size)
                 self._check_sensitive_response(page.url, page.content, page.model_dump_json())
-                if not trusted_live_url(self.config, page.url):
-                    raise KeenableError("untrusted_fetch_response_url")
+                self._check_fetch_url(page.url, "untrusted_fetch_response_url")
                 assert isinstance(request, PageFetchInput)
                 saved = LivePage(
                     **page.model_dump(),

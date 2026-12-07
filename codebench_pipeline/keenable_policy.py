@@ -164,6 +164,17 @@ def canonical_url(value: str) -> str | None:
     return urlunsplit(("https", host, url.path or "/", "", ""))
 
 
+def public_documentation_host(host: str) -> bool:
+    """Require a DNS name; exclude IP literals and local or special-use names."""
+    labels = host.split(".")
+    return (
+        len(host) <= 253 and len(labels) >= 2
+        and fullmatch(r"[a-z][a-z0-9-]*[a-z0-9]", labels[-1]) is not None
+        and all(fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+        and labels[-1] not in {"localhost", "local", "internal", "test", "invalid", "example", "onion", "arpa"}
+    )
+
+
 class ReviewedSpan(Record):
     start: int = Field(ge=0, lt=RESPONSE_BYTES)
     end: int = Field(gt=0, le=RESPONSE_BYTES)

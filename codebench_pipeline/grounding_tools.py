@@ -69,6 +69,7 @@ class GroundingOrigins(TypedConfig):
 
 
 class LiveGroundingConfig(GroundingOrigins):
+    unrestricted_public: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     keenable_api_key_env: str = Field(default="KEENABLE_API_KEY", min_length=1)
     maximum_response_bytes: int = Field(default=262_144, ge=1)
     maximum_total_response_bytes: int = Field(default=2_097_152, ge=1)
