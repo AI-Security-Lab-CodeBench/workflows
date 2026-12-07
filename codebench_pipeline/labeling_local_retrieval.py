@@ -17,7 +17,7 @@ SEARCH_TOOL = "search_saved_docs"
 SHORTLIST = 20
 RETURNED = 4
 MAX_PASSAGE = 1200
-type SearchMode = Literal["keyword", "hybrid", "reranked"]
+type SearchMode = Literal["keyword", "hybrid"]
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 _HEADING = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+(.+)$")
 _BREAK = re.compile(r"\n[ \t]*\n")
@@ -114,7 +114,6 @@ def search_passages(
     query: SavedDocQuery, pages: Iterable[LivePage], *, mode: SearchMode,
     exclude: Iterable[str] = (),
     semantic: Callable[[str, Sequence[str]], Sequence[float]] | None = None,
-    rerank: Callable[[str, Sequence[str]], Sequence[float]] | None = None,
 ) -> PassageSearch:
     seen = set(exclude)
     passages: list[Passage] = []
@@ -144,22 +143,16 @@ def search_passages(
                 fused[i] = fused.get(i, 0) + 1 / (60 + rank)
         ranking = sorted(fused, key=lambda i: (-fused[i], i))[:SHORTLIST]
     shortlist = tuple(passages[i] for i in ranking)
-    if mode == "reranked" and ranking:
-        if rerank is None:
-            raise ValueError("Reranked search requires a local passage ranking model")
-        scores = rerank(query.question, [texts[i] for i in ranking])
-        ranking = [ranking[i] for i in sorted(range(len(ranking)), key=lambda i: (-scores[i], i))]
     return PassageSearch(shortlist, tuple(passages[i] for i in ranking[:RETURNED]))
 
 
 def recover_spans(
     query: SavedDocQuery, pages: Iterable[LivePage], exclude: Iterable[str],
 ) -> tuple[SavedSpan, ...]:
-    from codebench_pipeline.labeling_retrieval_models import load_retrieval_models
+    from codebench_pipeline.labeling_retrieval_models import load_retrieval_embedder
 
-    models = load_retrieval_models()
-    result = search_passages(query, pages, mode="reranked", exclude=exclude,
-                             semantic=models.semantic, rerank=models.rerank)
+    embedder = load_retrieval_embedder()
+    result = search_passages(query, pages, mode="hybrid", exclude=exclude, semantic=embedder.semantic)
     return tuple(passage.source for passage in result.results)
 
 
