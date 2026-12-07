@@ -514,36 +514,24 @@ def _incomplete_rows(profile: FrozenProfile, archive: Path, out: Path, stage: st
             }) + "\n")
 
 
-def _controlled_judgment(
+def _fact_diagnostics(
     profile: FrozenProfile, rows: list[Row], archive: Path, out: Path, rubric_path: Path, rubric_digest: str,
-    effective: AnnotationConfig, runtime: LabelingRuntime, repeats: int,
+    effective: AnnotationConfig, judgment_runtime: LabelingRuntime | None, repeats: int,
 ) -> dict[str, JsonValue]:
     rubric = FactRubric.load(rubric_path, rubric_digest, profile.pins, archive, [row.candidate.candidate_id for row in rows])
     rules = read_registered_spec((profile.path / "spec.json").read_bytes()).rules
     batch = effective.batch
     assert batch is not None
-    if batch.labeler_model is None or batch.jury is None or not batch.jury.bounded_inference:
-        raise IntegrityError("Controlled judgment requires a strict bounded producer")
     # Validate the whole sealed rubric and exact passages before any inference.
     packets = [
         (row, entry, entry.verify(row.candidate, row.facts, rules, batch.grounding))
         for row in rows for entry in (rubric[row.candidate.candidate_id],)
     ]
-    model = batch.labeler_model
-    transport = StrictHTTP(model, runtime.credential(model.api_key_env) if model.api_key_env else None)
-    if any(entry.expected is not None for _, entry, _ in packets):
-        transport.check_credential()
     sufficiency: Counter[str] = Counter()
     gap_locations: Counter[str] = Counter()
     pin_support: Counter[str] = Counter()
-    outcomes: list[list[JsonValue]] = []
-    with (out / "paired-judgment.jsonl").open("x", encoding="utf-8") as stream:
-        for row, entry, passages in packets:
-            results = paired_judgments(
-                row.candidate, row.attempt.row_input_fingerprint, row.facts, entry, passages, rules, batch.grounding, transport,
-                out / "judgment" / f"{row.ordinal:03}", repeats,
-            )
-            outcomes.append(results)
+    with (out / "fact-coverage.jsonl").open("x", encoding="utf-8") as stream:
+        for row, entry, _ in packets:
             sufficiency[entry.collected_sufficiency] += 1
             pin_support.update(entry.pin_support.values())
             locations = ["in_extracted_passages" if gap.passages else "not_identified_in_extracted_passages"
@@ -552,13 +540,33 @@ def _controlled_judgment(
             _ = stream.write(json.dumps({
                 "ordinal": row.ordinal, "candidate_id": row.candidate.candidate_id,
                 "collected_sufficiency": entry.collected_sufficiency, "pin_support": entry.pin_support,
-                "missing_fact_locations": locations, "judgments": results,
+                "missing_fact_locations": locations, "independently_decidable": entry.expected is not None,
             }, ensure_ascii=False) + "\n")
-    return {
+    result: dict[str, JsonValue] = {
         "rubric_sha256": rubric_digest, "fact_sufficiency": dict(sufficiency), "pin_support": dict(pin_support),
         "missing_fact_locations": dict(gap_locations),
-        "controlled_judgment": summarize_judgments(outcomes, repeats),
     }
+    if judgment_runtime is None:
+        return result
+    model = batch.labeler_model
+    if model is None or batch.jury is None or not batch.jury.bounded_inference:
+        raise IntegrityError("Controlled judgment requires a strict bounded producer")
+    transport = StrictHTTP(model, judgment_runtime.credential(model.api_key_env) if model.api_key_env else None)
+    if any(entry.expected is not None for _, entry, _ in packets):
+        transport.check_credential()
+    outcomes: list[list[JsonValue]] = []
+    with (out / "paired-judgment.jsonl").open("x", encoding="utf-8") as stream:
+        for row, entry, passages in packets:
+            results = paired_judgments(
+                row.candidate, row.attempt.row_input_fingerprint, row.facts, entry, passages, rules, batch.grounding,
+                transport, out / "judgment" / f"{row.ordinal:03}", repeats,
+            )
+            outcomes.append(results)
+            _ = stream.write(json.dumps({
+                "ordinal": row.ordinal, "candidate_id": row.candidate.candidate_id, "judgments": results,
+            }, ensure_ascii=False) + "\n")
+    result["controlled_judgment"] = summarize_judgments(outcomes, repeats)
+    return result
 
 
 def _export_fact_review(profile: FrozenProfile, rows: list[Row], archive: Path, out: Path) -> None:
@@ -591,8 +599,9 @@ def main() -> None:
     _ = parser.add_argument("--archive-pass", type=Path, help="Verify and rescore a native pass and its blind receipts")
     _ = parser.add_argument("--audit-writing", action="store_true", help="Request a blind, prose-only review of each label")
     _ = parser.add_argument("--export-fact-review", action="store_true", help="Export private evidence for blind adjudication")
-    _ = parser.add_argument("--fact-rubric", type=Path, help="Add paired, no-retrieval judgments against independent facts")
+    _ = parser.add_argument("--fact-rubric", type=Path, help="Score fact coverage against sealed independent adjudication")
     _ = parser.add_argument("--fact-rubric-sha256", help="SHA-256 of the sealed independent fact rubric")
+    _ = parser.add_argument("--compare-judgments", action="store_true", help="Run both no-retrieval judgment arms")
     _ = parser.add_argument("--judgment-repeats", type=int, choices=range(1, 5), default=3)
     args = parser.parse_args()
     if bool(args.archive) != bool(args.support_reviews):
@@ -603,6 +612,8 @@ def main() -> None:
         parser.error("--fact-rubric and --fact-rubric-sha256 must be provided together")
     if args.fact_rubric and not args.archive_pass:
         parser.error("--fact-rubric requires --archive-pass so that evidence is frozen before adjudication")
+    if args.compare_judgments and not args.fact_rubric:
+        parser.error("--compare-judgments requires --fact-rubric")
     profile_dir = Path(args.profile).expanduser()
     if not profile_dir.is_dir() and len(profile_dir.parts) == 1:
         data = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share")))
@@ -621,7 +632,7 @@ def main() -> None:
     stage = "evaluation"
     runtime = None
     try:
-        if not replay or args.audit_writing or args.fact_rubric:
+        if not replay or args.audit_writing or args.compare_judgments:
             home = os.environ.get("CODEBENCH_HOME")
             if not home:
                 raise ValueError("CODEBENCH_HOME must point to the labeling dataset home")
@@ -662,12 +673,11 @@ def main() -> None:
         if archived_pass is not None:
             metrics["evaluated_revision"] = _read(archived_pass / "metrics.json")["runner_revision"]
         if args.fact_rubric:
-            stage = "controlled_judgment"
-            assert runtime is not None
+            stage = "controlled_judgment" if args.compare_judgments else "fact_diagnostics"
             diagnostics = OBJECT.validate_python(metrics["diagnostics"])
-            metrics["diagnostics"] = diagnostics | _controlled_judgment(
+            metrics["diagnostics"] = diagnostics | _fact_diagnostics(
                 profile, rows, archive, out, args.fact_rubric, args.fact_rubric_sha256, effective,
-                runtime, args.judgment_repeats,
+                runtime if args.compare_judgments else None, args.judgment_repeats,
             )
         revision = os.environ.get("CODEBENCH_EVAL_REVISION")
         if revision is None and (git_path := which("git")) is not None:
@@ -698,6 +708,8 @@ def main() -> None:
     print(f"Judgment (live, axes and route): {diagnostics['jointly_correct_axes_and_route']}/{metrics['rows']}  "
           f"Writing readable: {diagnostics.get('writing_readability_readable', 0)}/{metrics['rows']}")
     if args.fact_rubric:
+        print(f"Fact coverage: {out / 'fact-coverage.jsonl'}")
+    if args.compare_judgments:
         print(f"Paired judgments: {out / 'paired-judgment.jsonl'}")
     print(f"Metrics: {out / 'metrics.json'}\nTraces:  {out / 'rows.jsonl'}")
     if metrics["status"] != "complete":

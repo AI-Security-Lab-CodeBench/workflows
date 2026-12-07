@@ -779,18 +779,29 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
             "rows": adjudications,
         }).encode()
         fact_rubric.write_bytes(fact_bytes)
+        rubric_args = ["--fact-rubric", str(fact_rubric), "--fact-rubric-sha256", hashlib.sha256(fact_bytes).hexdigest()]
+        coverage_out = tmp_path / "coverage"
+        with monkeypatch.context() as offline:
+            offline.delenv("CODEBENCH_HOME")
+            offline.setattr(sys, "argv", [*archive_args, str(coverage_out), *rubric_args])
+            run_labeling_pass()
+        assert wire.calls == before
+        coverage = json.loads((coverage_out / "metrics.json").read_bytes())["diagnostics"]
+        assert coverage["fact_sufficiency"] == {"insufficient": 1, "unresolved": 1}
+        assert coverage["controlled_judgment"] == "unmeasured"
+        assert not (coverage_out / "paired-judgment.jsonl").exists()
         diagnostics_out = tmp_path / "diagnostics"
-        diagnostic_args = [
-            *archive_args, str(diagnostics_out), "--fact-rubric", str(fact_rubric), "--judgment-repeats", "2",
-            "--audit-writing", "--fact-rubric-sha256",
-        ]
-        monkeypatch.setattr(sys, "argv", [*diagnostic_args, hashlib.sha256(fact_bytes).hexdigest()])
+        monkeypatch.setattr(sys, "argv", [
+            *archive_args, str(diagnostics_out), *rubric_args, "--compare-judgments", "--judgment-repeats", "2",
+            "--audit-writing",
+        ])
         run_labeling_pass()
         assert wire.calls - before == Counter({"labeling_judgment": 4, "writing_assessment": 1})
         split = json.loads((diagnostics_out / "metrics.json").read_bytes())
         assert split["quality"] == 1
         measured = split["diagnostics"]
-        assert measured["fact_sufficiency"] == {"insufficient": 1, "unresolved": 1}
+        assert measured["fact_sufficiency"] == coverage["fact_sufficiency"]
+        assert (diagnostics_out / "fact-coverage.jsonl").read_bytes() == (coverage_out / "fact-coverage.jsonl").read_bytes()
         assert measured["missing_fact_locations"] == {"in_extracted_passages": 1}
         assert measured["writing_support_unsupported_claims"] == measured["writing_readability_clipped"] == 1
         paired = measured["controlled_judgment"]
