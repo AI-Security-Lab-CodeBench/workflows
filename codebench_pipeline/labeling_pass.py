@@ -35,6 +35,7 @@ from codebench_pipeline.labeling_decision_handoff import (
 from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
 from codebench_pipeline.labeling_jury import verify_jury_receipt
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
+from codebench_pipeline.labeling_local_retrieval import RETURNED, SavedSpan
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.labeling_pass_diagnostics import (
     AXES,
@@ -151,6 +152,8 @@ class Row:
     citations: int
     jury_disposition: str | None
     handoff: DecisionHandoff | None = None
+    searched_saved_docs: bool = False
+    saved_passage_ids: frozenset[str] = frozenset()
 
 
 def _verify_handoff_turns(
@@ -221,7 +224,8 @@ def _row(
     if not isinstance(conversation, str) or Path(conversation).name != conversation:
         raise IntegrityError("Invalid conversation reference")
     batch = inference / "batches" / conversation
-    operations = _OPERATIONS.validate_python(_read(directory / "grounding.json")["provider_receipts"], strict=False)
+    grounding = _read(directory / "grounding.json")
+    operations = _OPERATIONS.validate_python(grounding["provider_receipts"], strict=False)
     if [operation.index for operation in operations] != list(range(len(operations))):
         raise IntegrityError("Grounding operations are missing or out of sequence")
     pages: dict[str, LivePage] = {}
@@ -232,6 +236,17 @@ def _row(
         page = LivePage.model_validate_json((batch / "grounding" / "pages" / f"{operation.page_id}.json").read_bytes())
         passages.update(verified_page_passages(candidate, config, operation, page))
         pages[page.identity] = page
+    saved = TypeAdapter(dict[str, SavedSpan]).validate_json(json.dumps(grounding.get("saved_spans", {})))
+    searched = grounding.get("searched_saved_docs", False)
+    if type(searched) is not bool or (searched and not batch_config.saved_doc_recovery) or (
+        saved and (not searched or len(saved) > RETURNED)
+    ):
+        raise IntegrityError("Unexpected archived saved-document search result")
+    for ref, span in saved.items():
+        if ref != span.reference(candidate.candidate_id) or span.page_id not in pages:
+            raise IntegrityError("Archived saved-document passage lacks its original fetch")
+        page = pages[span.page_id]
+        passages[ref] = FetchedPassage(page, span.quote(candidate.candidate_id, page))
     claims_path = directory / "claims.json"
     history = ClaimHistory.model_validate_json(claims_path.read_bytes()) if claims_path.is_file() else None
     state = history.replay() if history else None
@@ -264,6 +279,8 @@ def _row(
         support.verify(candidate, attempt, config)
         if any(pages.get(page.identity) != page for page in support.pages.values()):
             raise IntegrityError("A final citation has no matching fetch receipt")
+        if support.saved_spans != {ref: saved[ref] for ref in support.quotes if ref in saved}:
+            raise IntegrityError("A final citation has no matching saved-document passage")
         if history is None:
             raise IntegrityError("Blind support review requires a verified fact revision")
         if batch_config.single_agent:
@@ -293,6 +310,13 @@ def _row(
         })
     evidence = decision.evidence if decision is not None else jury.original_evidence if jury is not None else None
     if evidence is not None:
+        offered_passages = evidence.citable_passages() if saved else {}
+        if saved and any(
+            (offered := offered_passages.get(ref)) is None
+            or offered.url != passages[ref].page.url or offered.quotes != (passages[ref].quote,)
+            for ref in saved
+        ):
+            raise IntegrityError("Archived saved-document passage does not match the producer's evidence")
         requests = {sha256(path.read_bytes()).hexdigest() for path in batch.glob("turn-*/request.json")}
         if not set(evidence.strict_request_sha256) <= requests:
             raise IntegrityError("An evidence request digest does not match its archived producer turn")
@@ -309,7 +333,7 @@ def _row(
         ordinal, candidate, attempt, directory, batch, operations,
         {ref: passage.subject() for ref, passage in passages.items()}, subject, charge, budget.calls,
         CollectedFacts(pins, passages, state is not None and state.conflict is not None),
-        citations, jury.disposition if jury else None, handoff,
+        citations, jury.disposition if jury else None, handoff, searched, frozenset(saved),
     )
 
 
@@ -499,6 +523,12 @@ def score(
                 "jointly_correct_axes_and_route": int(exact and route == expected_route),
                 "fact_conflicts": int(row.facts.conflict),
             })
+            recovery: dict[str, int] = {}
+            if row.searched_saved_docs:
+                used = sum(bool(set(pin.passages) & row.saved_passage_ids) for pin in row.facts.pins)
+                recovery = {"saved_doc_searches": 1, "saved_passages": len(row.saved_passage_ids),
+                            "pins_using_saved_passages": used, "rows_with_saved_passage_pins": int(used > 0)}
+                diagnostics.update(recovery)
             writing_readability = prose.readability.verdict if prose else "unmeasured"
             if writing is None and verdict:
                 writing_readability = verdict.readability
@@ -576,6 +606,7 @@ def score(
                 "charged_tokens": row.charge, "generation_calls": row.generation_calls,
                 "jury_disposition": row.jury_disposition, "traces": _trace_paths(row, out, archived_pass),
                 **({"handoff": handoff_diagnostics} if handoff_diagnostics else {}),
+                **({"saved_doc_recovery": recovery} if recovery else {}),
             }, ensure_ascii=False) + "\n")
     (out / "rows.jsonl.partial").rename(out / "rows.jsonl")
     target = (4 * len(rows) + 4) // 5
@@ -711,7 +742,10 @@ def main() -> None:
     _ = parser.add_argument("--workflow", choices=("jury", "single-agent"), default="jury")
     _ = parser.add_argument(
         "--direct-finalization", action="store_true",
-        help="Single-agent development control: wider final fields without a readiness turn",
+        help="Use one finalization call (the default for a fresh single-agent pass)",
+    )
+    _ = parser.add_argument(
+        "--saved-doc-recovery", action="store_true", help="Search saved pages for missing facts in a fresh single-agent pass",
     )
     _ = parser.add_argument("--out", type=Path, help="Fresh private output path (default: a new temporary directory)")
     _ = parser.add_argument("--archive", type=Path, help="Rescore an existing evaluator directory without inference")
@@ -731,6 +765,8 @@ def main() -> None:
         parser.error("--archive-pass cannot be combined with --archive")
     if args.direct_finalization and (args.workflow != "single-agent" or args.archive or args.archive_pass):
         parser.error("--direct-finalization requires a fresh --workflow single-agent pass")
+    if args.saved_doc_recovery and (args.workflow != "single-agent" or args.archive or args.archive_pass):
+        parser.error("--saved-doc-recovery requires a fresh --workflow single-agent pass")
     if bool(args.fact_rubric) != bool(args.fact_rubric_sha256):
         parser.error("--fact-rubric and --fact-rubric-sha256 must be provided together")
     if args.fact_rubric and not args.archive_pass:
@@ -763,9 +799,9 @@ def main() -> None:
         if not replay:
             assert runtime is not None
             _ = run_evaluation(profile.path / "cohort.json", profile.path / "annotation.json", archive,
-                                "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted",
-                                single_agent=args.workflow == "single-agent",
-                                single_agent_finalization="direct" if args.direct_finalization else "committed")
+                                 "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted",
+                                 single_agent=args.workflow == "single-agent",
+                                 saved_doc_recovery=args.saved_doc_recovery)
         stage = "verification"
         rows = read_rows(profile, archive)
         if args.export_fact_review:
@@ -796,6 +832,8 @@ def main() -> None:
         metrics["workflow"] = "single-agent" if effective.batch is not None and effective.batch.single_agent else "jury"
         if effective.batch is not None and effective.batch.single_agent:
             metrics["finalization"] = effective.batch.single_agent_finalization or "legacy"
+            if effective.batch.saved_doc_recovery:
+                metrics["saved_doc_recovery"] = True
         if archived_pass is not None:
             metrics["evaluated_revision"] = _read(archived_pass / "metrics.json")["runner_revision"]
         if args.fact_rubric:

@@ -317,9 +317,38 @@ remain inside the durable 40,960-token row budget. The receipt
 `handoff.json` binds the decision and explanation turns; `decision.json` binds
 that receipt to the final label. The evaluator reports the proposed axes and
 route separately from the original support, readability, and evidence-full
-scores. Prior archives remain readable. The development `--direct-finalization`
-control still offers the single wide `finalize` call. Publication defaults to
-`jury`.
+scores. Prior archives remain readable. Fresh `--workflow single-agent`
+passes use the single wide `finalize` call by default; `--direct-finalization`
+remains an explicit spelling. Publication defaults to `jury`.
+
+#### Search saved documents for a missing fact
+
+For a development pass, add `--saved-doc-recovery` to `--workflow
+single-agent`. The existing fact collector can make one local search per
+row, including when a saved publisher page has no extracted passages or
+web retrieval is exhausted. It supplies the missing factual question and
+can limit the search to one document. Search is available only when there
+is capacity for another fact review. The usual fact verifier must approve
+any new draft; known facts stay pinned and conflicts stay terminal.
+
+The local search uses exact source offsets, case-sensitive option tokens,
+BM25 and dense ranking, reciprocal rank fusion, and a cross-encoder. It
+reranks up to 20 distinct candidates and offers up to four verbatim
+passages. The new span references are recorded separately from the
+original fetch; the fetch and previous citation IDs remain unchanged.
+Retries use the saved search result and archive verification needs neither
+local model files nor a provider.
+
+Install the CPU dependencies with `uv sync --locked --extra labeling-retrieval`.
+Set `CODEBENCH_LABELING_RETRIEVAL_MODELS` to a directory with:
+
+| Subdirectory | Hugging Face model | Revision | Files |
+|---|---|---|---|
+| `embed` | `BAAI/bge-small-en-v1.5` | `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a` | `tokenizer.json`, `onnx/model.onnx` saved as `model.onnx` |
+| `rerank` | `cross-encoder/ms-marco-MiniLM-L6-v2` | `233902d25c440f23af6f7d6e94d2946bac0bee0a` | `tokenizer.json`, `onnx/model.onnx` saved as `model.onnx` |
+
+File digests are verified on load. The application does not download the
+models at runtime or send the recovered text to an embedding service.
 
 #### Separate facts, judgment and writing
 

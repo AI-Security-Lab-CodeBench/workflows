@@ -77,6 +77,7 @@ class BatchLabelingConfig(BatchPromptConfig):
     single_agent_finalization: SingleAgentFinalization | None = Field(
         default=None, exclude_if=lambda mode: mode is None,
     )
+    saved_doc_recovery: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
     @model_validator(mode="after")
     def guarded_requires_capacity(self) -> "BatchLabelingConfig":
@@ -84,6 +85,8 @@ class BatchLabelingConfig(BatchPromptConfig):
             raise ValueError("The single labeling agent requires bounded incremental fact verification")
         if self.single_agent_finalization is not None and not self.single_agent:
             raise ValueError("The finalization experiment requires the single labeling agent")
+        if self.saved_doc_recovery and self.single_agent_finalization != "direct":
+            raise ValueError("Saved-document recovery requires direct single-agent finalization")
         if self.jury is not None and self.jury.bounded_inference and self.labeler_model is None:
             raise ValueError("Bounded inference requires a strict alternate labeler")
         if self.labeler_model is not None and self.inference_mode != "plain":

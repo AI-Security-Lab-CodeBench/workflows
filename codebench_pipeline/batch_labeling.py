@@ -106,6 +106,14 @@ from codebench_pipeline.labeling_jury_protocol import (
     JuryModelIdentity,
     JuryReceipt,
 )
+from codebench_pipeline.labeling_local_retrieval import (
+    RETURNED,
+    SEARCH_TOOL,
+    SavedDocQuery,
+    SavedSpan,
+    passage_heading,
+    recover_spans,
+)
 from codebench_pipeline.labeling_outcomes import (
     LabelingAttempt,
     failed_attempt,
@@ -392,6 +400,7 @@ class VerifiedFacts:
     history: ClaimHistory
     evidence: ProducerEvidence
     pages: tuple[LivePage, ...]
+    saved_spans: dict[str, SavedSpan] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -409,6 +418,8 @@ class _Conversation:
     started_monotonic_ns: int = field(default_factory=time.monotonic_ns)
     tool_wave_sizes: list[int] = field(default_factory=list)
     offered_passages: dict[str, OfferedPassages] = field(default_factory=dict)
+    saved_spans: dict[str, SavedSpan] = field(default_factory=dict)
+    searched_saved_docs: bool = False
     evidence_delivery: EvidenceDelivery | None = None
     scoring_attempts: int = 0
     scoring_outcome: str | None = None
@@ -459,7 +470,12 @@ class _Conversation:
                     contract=FACT_CONTRACT, candidate_id=self.identity, row_input_fingerprint=self.row.fingerprint
                 )
                 self.crawl_messages = [
-                    {"role": "system", "content": _CRAWL},
+                    {"role": "system", "content": _CRAWL + (
+                        "\nIf the passages do not answer a material factual question, first use "
+                        "search_saved_docs when offered. Ask for the missing fact in English, preserving exact "
+                        "operation and flag spellings. Use a returned passage only if it answers the question."
+                        if self.model.config.saved_doc_recovery else ""
+                    )},
                     {"role": "user", "content": _encoded(self.fact_row()).decode()},
                 ]
                 return
@@ -558,7 +574,9 @@ class _Conversation:
     def verified_facts(self) -> VerifiedFacts:
         if self.claim_history is None or self.evidence_delivery is None or self.crawl_answer is None:
             raise IntegrityError("No fact crawl completed successfully")
-        return VerifiedFacts(self.claim_history, self.evidence_delivery.freeze(), tuple(self.broker.pages.values()))
+        return VerifiedFacts(
+            self.claim_history, self.evidence_delivery.freeze(), tuple(self.broker.pages.values()), self.saved_spans,
+        )
 
     def compose_from(self, facts: VerifiedFacts) -> LabelingAttempt | None:
         """Evaluate decision composition on frozen input in a fresh conversation."""
@@ -572,9 +590,16 @@ class _Conversation:
         self.offered_passages = facts.evidence.citable_passages()
         pages = {ref: (page.url, quote) for page in facts.pages
                  for ref, quote in extracted_passages(self.row.candidate, page).items()}
+        original_pages = {page.identity: page for page in facts.pages}
+        for ref, span in facts.saved_spans.items():
+            page = original_pages[span.page_id]
+            if span.reference(self.identity) != ref:
+                raise IntegrityError("Frozen facts carry a changed saved passage ID")
+            pages[ref] = page.url, span.quote(self.identity, page)
         if any((p.url, p.quotes[0]) != pages.get(key) for key, p in self.offered_passages.items()):
             raise IntegrityError("Frozen facts do not match the publisher pages")
         self.broker.pages.update((page.identity, page) for page in facts.pages)
+        self.saved_spans = facts.saved_spans.copy()
         self.evidence_delivery = EvidenceDelivery.for_composition(facts.evidence)
         self.claim_history = facts.history
         return self.compose_facts()
@@ -731,6 +756,13 @@ class _Conversation:
         )
 
     @property
+    def saved_docs_available(self) -> bool:
+        return (
+            self.model.config.saved_doc_recovery and not self.searched_saved_docs
+            and bool(self.broker.pages) and self.fact_reviews_left
+        )
+
+    @property
     def available_tree(self) -> EnabledTree | None:
         return (
             self.model.rules.scoring_tree
@@ -744,7 +776,7 @@ class _Conversation:
         return (
             self.phase == "compose" and self.handoff is None
             and self.allow_crawl_request and self.fact_reviews_left
-            and (bool(self.offered_passages) or self.retrieval_available)
+            and (bool(self.offered_passages) or self.saved_docs_available or self.retrieval_available)
             and len(self.questions) < self.model.config.maximum_grounding_turns
         )
 
@@ -815,6 +847,7 @@ class _Conversation:
         turn = state["turn"] + 1
         config, model = self.model.config, self.model.model
         grounding_open, tree = self.grounding_open, self.available_tree
+        search_open = self.phase == "crawl" and self.saved_docs_available
         edit_open, request_open = self.claim_review_open, self.request_open
         pending_drafts = False
         awaiting_commit = self.phase == "compose" and self.commits_policy and self.handoff is None
@@ -839,6 +872,9 @@ class _Conversation:
                     "grounding": grounding_open and budget.fits(
                         EDIT, remaining=reserve + EDIT.total + VERIFY.total + LIGHT.total,
                     ),
+                    **({"saved_docs": search_open and budget.fits(
+                        EDIT, remaining=reserve + EDIT.total + VERIFY.total + LIGHT.total,
+                    )} if self.model.config.saved_doc_recovery else {}),
                     "edit": edit_open and budget.fits(EDIT, remaining=reserve + VERIFY.total + LIGHT.total),
                     "score": tree is not None and budget.fits(
                         compose_profile, remaining=reserve + compose_profile.total,
@@ -853,6 +889,7 @@ class _Conversation:
                 if self.journal else choose_tools(),
             )
             grounding_open, edit_open, request_open = map(bool, (menu["grounding"], menu["edit"], menu["question"]))
+            search_open = bool(menu.get("saved_docs"))
             if pending_drafts and not edit_open:
                 if self.claim_review_open:
                     return self.stop(
@@ -864,11 +901,11 @@ class _Conversation:
             if not menu["score"]:
                 tree = None
             if self.phase == "crawl":
-                if grounding_open or edit_open:
+                if grounding_open or edit_open or search_open:
                     reserve += VERIFY.total + LIGHT.total
                 elif self.claim_history is not None and set(self.claim_history.replay().offered) != self.offered_passages.keys():
                     reserve += VERIFY.total
-        final_turn = not (grounding_open or tree is not None or edit_open or request_open)
+        final_turn = not (grounding_open or search_open or tree is not None or edit_open or request_open)
         if self.phase == "crawl":
             tools: list[dict[str, JsonValue]] = []
             if not pending_drafts:
@@ -925,6 +962,13 @@ class _Conversation:
         if tree is not None:
             tools.append(self.row.score_tree_tool(
                 tree, self.composition_passages() if self.phase == "compose" else self.offered_passages
+            ))
+        if search_open:
+            tools.append(tool_schema(
+                SEARCH_TOOL,
+                "Search only this row's saved publisher pages for a missing fact. Choose a saved document ID "
+                "to search one page, or null to search them all. Returns exact, citable passages.",
+                _OBJECT.validate_python(SavedDocQuery.model_json_schema()),
             ))
         if edit_open:
             claims = self.claims()
@@ -1095,11 +1139,20 @@ class _Conversation:
                 if self.journal else retrieve()
             )
             receipts = dict(zip(retrievals, observations, strict=True))
-        claim_edit = False
+        claim_edit = searched = False
         for call in calls:
             result: dict[str, JsonValue]
             if call.id in receipts:
                 result = self.observation(receipts[call.id])
+            elif (len(calls) == 1 and call.function.name == SEARCH_TOOL
+                  and self.phase == "crawl" and self.saved_docs_available):
+                try:
+                    result = self.search_saved_documents(
+                        SavedDocQuery.model_validate_json(call.function.arguments), state["turn"],
+                    )
+                    searched = True
+                except (OSError, ValueError, IntegrityError, ImportError) as error:
+                    return self.stop("saved_doc_search_failed", f"Saved-document search failed: {type(error).__name__}.")
             elif len(calls) == 1 and (
                 call.function.name == "edit_claims" and self.claim_review_open
                 or call.function.name == "finish_facts" and self.phase == "crawl"
@@ -1184,7 +1237,7 @@ class _Conversation:
             return Command(goto=END)
         if self.handoff is not None and self.result is None:
             return Command(goto="complete")
-        if grounding_open and score_call is None and self.result is None and not claim_edit:
+        if grounding_open and score_call is None and self.result is None and not (claim_edit or searched):
             self.tool_wave_sizes.append(len(self.broker.history) - admitted_before)
         if not grounding_open and tree is not None and score_call is None and self.result is None:
             self.scoring_outcome = "reservation_invalid_call"
@@ -1194,8 +1247,45 @@ class _Conversation:
         ):
             return Command(goto="reconcile")
         return Command(goto=END if self.result is not None or not (
-            grounding_open or tree is not None or claim_edit
+            grounding_open or tree is not None or claim_edit or searched
         ) else "complete")
+
+    def search_saved_documents(self, query: SavedDocQuery, turn: int) -> dict[str, JsonValue]:
+        pages = self.broker.pages
+        if query.document is not None and query.document not in pages:
+            raise IntegrityError("Choose a saved document offered for this row")
+        if self.model.execution.contains_secret(query.question.encode()):
+            raise IntegrityError("Sensitive saved-document query")
+        spans_schema = TypeAdapter(tuple[SavedSpan, ...])
+        exclude = sorted({quote for offer in self.offered_passages.values() for quote in offer.quotes})
+        request = _encoded(_ARRAY.validate_python([query.model_dump(mode="json"), sorted(pages), exclude]))
+
+        def find() -> bytes:
+            return spans_schema.dump_json(recover_spans(query, pages.values(), exclude))
+
+        spans = spans_schema.validate_json(
+            self.journal.operation(f"saved-docs-{turn}.json", request, find) if self.journal else find()
+        )
+        if len(set((span.page_id, span.span.start, span.span.end) for span in spans)) != len(spans) or (
+            len(spans) > RETURNED
+        ):
+            raise IntegrityError("Saved-document search returned an invalid shortlist")
+        passages: dict[str, JsonValue] = {}
+        offered: dict[str, OfferedPassages] = {}
+        for span in spans:
+            if span.page_id not in pages or (query.document is not None and span.page_id != query.document):
+                raise IntegrityError("Saved-document search returned a passage outside its scope")
+            page = pages[span.page_id]
+            quote = span.quote(self.identity, page)
+            ref = span.reference(self.identity)
+            if quote in exclude:
+                raise IntegrityError("Saved-document search repeated a previously offered passage")
+            passages[ref] = {"url": page.url, "quote": quote, "heading": passage_heading(page, span)}
+            offered[ref] = OfferedPassages(page.url, (quote,))
+        self.saved_spans.update((span.reference(self.identity), span) for span in spans)
+        self.offered_passages.update(offered)
+        self.searched_saved_docs = True
+        return {"passages": passages}
 
     def finish_facts(self, answer: FactAnswer) -> dict[str, JsonValue]:
         if self.claim_history is None:
@@ -1270,6 +1360,8 @@ class _Conversation:
                 "verbatim_passages": list[JsonValue](passages),
                 "evidence_ids": {self.identity: identity} if passages else {},
             }
+            if self.model.config.saved_doc_recovery:
+                page_result["document"] = page.identity
             if selected:
                 page_result["passage_ids"] = list[JsonValue](selected)
             if passages and self.model.rules.scoring_tree is not None:
@@ -1398,7 +1490,8 @@ class _Conversation:
                 raise InvalidRevision("Submit a written factual basis for each decision")
             state.require_fact_basis(outcome.reasons, set(outcome.evidence_ids))
             pages = {k: pg for pg in pages.values() for k in extracted_passages(candidate, pg)}
-        support, docs = row.support(outcome, pages, self.broker.config)
+            pages.update((ref, self.broker.pages[span.page_id]) for ref, span in self.saved_spans.items())
+        support, docs = row.support(outcome, pages, self.broker.config, saved_spans=self.saved_spans)
         if self.evidence_delivery is not None:
             support = support.model_copy(
                 update={"producer_evidence_sha256": self.evidence_delivery.freeze().sha256}
@@ -1651,7 +1744,10 @@ class _Conversation:
             "transcript.json": transcript,
             "response.json": attempt.model_dump_json().encode(),
             "grounding.json": _encoded(
-                {"provider_receipts": [receipt.model_dump(mode="json") for receipt in self.broker.history]}
+                {"provider_receipts": [receipt.model_dump(mode="json") for receipt in self.broker.history],
+                 **({"saved_spans": {ref: span.model_dump(mode="json") for ref, span in self.saved_spans.items()}}
+                    if self.saved_spans else {}),
+                 **({"searched_saved_docs": True} if self.searched_saved_docs else {})}
             ),
             "provider-incidents.json": _encoded(
                 {
@@ -1693,6 +1789,10 @@ class _Conversation:
                 files["conflict-pages.json"] = _encoded({
                     identity: page.model_dump(mode="json") for identity, page in self.broker.pages.items()
                 })
+                if self.saved_spans:
+                    files["conflict-saved-spans.json"] = _encoded({
+                        ref: span.model_dump(mode="json") for ref, span in self.saved_spans.items()
+                    })
         if self.handoff is not None:
             self.handoff.verify(self.claims(), attempt)
             files["handoff.json"] = self.handoff.model_dump_json().encode()
@@ -1758,6 +1858,7 @@ def _run_conversation(conversation: _Conversation) -> None:
                 + 1
                 + int(model.config.jury is not None)
                 + (2 if conversation.phase == "compose" and conversation.commits_policy else 0)
+                + (2 if conversation.phase == "crawl" and model.config.saved_doc_recovery else 0)
                 + (2 * (1 + model.config.jury.max_reconciliation_rounds) if broker.structured_fetch and model.config.jury else 0)
             },
         )
@@ -1926,11 +2027,18 @@ def _verify_conflict(result: BatchRow) -> None:
     history = ClaimHistory.model_validate_json(result.files["claims.json"])
     state = history.replay()
     pages = TypeAdapter(dict[str, LivePage]).validate_json(result.files["conflict-pages.json"])
+    spans = TypeAdapter(dict[str, SavedSpan]).validate_json(result.files.get("conflict-saved-spans.json", b"{}"))
+    recovered = {
+        span.reference(result.attempt.candidate_id): span.quote(result.attempt.candidate_id, pages[span.page_id])
+        for span in spans.values()
+    }
     if (
         state.conflict is None or state.candidate_id != result.attempt.candidate_id
         or state.row_input_fingerprint != result.attempt.row_input_fingerprint
         or any(key != page.identity for key, page in pages.items())
-        or set(state.offered) != {k for page in pages.values() for k in extracted_passages(result.attempt, page)}
+        or recovered.keys() != spans.keys()
+        or set(state.offered) != ({k for page in pages.values() for k in extracted_passages(result.attempt, page)}
+                                 | recovered.keys())
         or result.attempt.label is not None
     ):
         raise IntegrityError("Conflicting row lost its audit evidence")
@@ -2053,6 +2161,8 @@ def annotate_batches_bound(
             sources += ("labeling_bounded_schema.py", "labeling_budget.py", "labeling_quality.py")
     if config.single_agent:
         sources += ("labeling_agent_receipt.py",)
+    if config.saved_doc_recovery:
+        sources += ("labeling_local_retrieval.py", "labeling_retrieval_models.py")
     if config.single_agent_finalization == "committed":
         sources += ("labeling_decision_handoff.py", "review_policy.py")
     implementation = fingerprint({name: digest(Path(__file__).with_name(name)) for name in sources})

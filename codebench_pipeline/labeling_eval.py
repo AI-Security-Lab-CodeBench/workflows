@@ -384,7 +384,8 @@ def run_evaluation(
     runtime: LabelingRuntime | None = None,
     unrestricted_public: bool = False,
     single_agent: bool = False,
-    single_agent_finalization: SingleAgentFinalization = "committed",
+    single_agent_finalization: SingleAgentFinalization = "direct",
+    saved_doc_recovery: bool = False,
 ) -> dict[str, JsonValue]:
     cohort_bytes = cohort_path.read_bytes()
     cohort = EvaluationCohort.model_validate_json(cohort_bytes)
@@ -408,8 +409,11 @@ def run_evaluation(
             raise ValueError("The single labeling-agent experiment requires the development split")
         batch = type(batch).model_validate(batch.model_dump(round_trip=True) | {
             "single_agent": True, "single_agent_finalization": single_agent_finalization,
+            "saved_doc_recovery": saved_doc_recovery,
         })
         config = config.model_copy(update={"batch": batch})
+    elif saved_doc_recovery:
+        raise ValueError("Saved-document recovery requires a direct single-agent development pass")
     spec_bytes = (cohort_path.parent / "spec.json").read_bytes()
     spec = read_registered_spec(spec_bytes)
     if spec.dataset_id != cohort.dataset:

@@ -10,6 +10,7 @@ from codebench_pipeline.batch_labeling_rows import RowEvidence
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision, LabelPolicy, label_risk_ids
 from codebench_pipeline.grounding_tools import GroundingOrigins
 from codebench_pipeline.labeling_claims import DecisionReasons, Digest
+from codebench_pipeline.labeling_local_retrieval import SavedSpan
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.live_grounding import LivePage, trusted_live_url
 from codebench_pipeline.models import SemanticSnippet
@@ -289,16 +290,26 @@ class LiveSupport(_Strict):
     quotes: dict[str, str]
     rationale: str
     producer_evidence_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    saved_spans: dict[str, SavedSpan] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     def documentation(self, candidate: CandidateRecord, grounding: GroundingOrigins) -> list[SemanticSnippet]:
-        if not self.pages or self.pages.keys() != self.quotes.keys() or not self.rationale.strip():
+        if (not self.pages or self.pages.keys() != self.quotes.keys() or not self.rationale.strip()
+                or not self.saved_spans.keys() <= self.pages.keys()):
             raise IntegrityError("Missing candidate-bound fetched documentation support")
         docs: list[SemanticSnippet] = []
         for evidence_id, page in sorted(self.pages.items()):
             quote = self.quotes[evidence_id]
+            saved = self.saved_spans.get(evidence_id)
+            if saved is not None:
+                matches = saved.reference(candidate.candidate_id) == evidence_id and saved.quote(
+                    candidate.candidate_id, page
+                ) == quote
+            elif page.extracted_ranges is not None:
+                matches = extracted_passages(candidate, page).get(evidence_id) == quote
+            else:
+                matches = evidence_id == page_evidence_id(candidate, page)
             if (
-                (extracted_passages(candidate, page).get(evidence_id) != quote
-                 if page.extracted_ranges is not None else evidence_id != page_evidence_id(candidate, page))
+                not matches
                 or candidate.candidate_id not in page.candidate_ids
                 or not trusted_live_url(grounding, page.request_url)
                 or not trusted_live_url(grounding, page.url)
@@ -535,7 +546,8 @@ class RowInput:
         return outcome
 
     def support(
-        self, outcome: SubmittedOutcome, pages: dict[str, LivePage], grounding: GroundingOrigins
+        self, outcome: SubmittedOutcome, pages: dict[str, LivePage], grounding: GroundingOrigins,
+        *, saved_spans: dict[str, SavedSpan] | None = None,
     ) -> tuple[LiveSupport, list[SemanticSnippet]]:
         ids = set(outcome.evidence_ids)
         if outcome.failure_code or outcome.failure_detail:
@@ -557,6 +569,7 @@ class RowInput:
             pages={identity: pages[identity] for identity in outcome.evidence_ids},
             quotes=outcome.grounding_quotes,
             rationale=outcome.grounding_rationale,
+            saved_spans={ref: span for ref, span in (saved_spans or {}).items() if ref in ids},
         )
         return support, support.documentation(self.candidate, grounding)
 
