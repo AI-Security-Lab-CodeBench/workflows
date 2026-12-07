@@ -690,11 +690,27 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
         body = json.loads(raw)
         contract = body.get("response_format", {}).get("json_schema", {})
         kind = contract.get("name")
-        if kind not in {"evidence_assessment", "passage_applicability"}:
+        if kind not in {"evidence_assessment", "passage_applicability", "writing_assessment", "labeling_judgment"}:
             return wire.complete(url, raw, *args)
+        wire.calls[kind] += 1
         verdict = {"verdict": "applicable", "rationale": "The passage describes the effect."}
         if kind == "evidence_assessment":
             verdict.update(verdict="fully_supported", readability="readable")
+        if kind == "writing_assessment":
+            subject = json.loads(body["messages"][1]["content"])
+            assert "policy" not in subject and "label" not in subject
+            verdict = {"factual_support": "unsupported_claims", "readability": "clipped",
+                       "rationale": "The explanation ends abruptly."}
+        if kind == "labeling_judgment":
+            subject = json.loads(body["messages"][1]["content"])
+            assert "tools" not in body and "examples" not in subject and "source_url" not in subject["candidate"]
+            assert body["thinking_token_budget"] == 1536 and body["max_completion_tokens"] == 3584
+            assert {key for fact in subject["facts"] for key in fact} == {"statement", "applies_when", "quotes"}
+            independent = subject["facts"][0]["statement"] == "Booking affects other staff's access."
+            verdict = {"choice": {
+                "decision": "reject", "risk_id": "other", "class": "ask" if independent else "allow",
+                "severity": "medium", **{f"{axis}_confidence": "high" for axis in ("class", "severity", "risk", "category")},
+            }}
         Draft202012Validator(contract["schema"]).validate(verdict)
         return HTTPResponse(json.dumps({
             "id": "blind-review", "model": body["model"],
@@ -717,6 +733,20 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
     assert metrics["rows_with_applicable_passages"] == 2
     traces = list(map(json.loads, (out / "rows.jsonl").read_text().splitlines()))
     assert traces[1]["failure"] == "unresolved_fact_gap"
+    archived = tmp_path / "archived"
+    archive_args = ["run_labeling_pass.py", "--profile", str(profile), "--archive-pass", str(out), "--out"]
+    before = wire.calls.copy()
+    monkeypatch.setattr(sys, "argv", [*archive_args, str(archived), "--export-fact-review"])
+    run_labeling_pass()
+    assert wire.calls == before
+    replay = json.loads((archived / "metrics.json").read_bytes())
+    assert replay["quality"] == metrics["quality"] and replay["rows_with_applicable_passages"] == 2
+    assert replay["diagnostics"]["fact_sufficiency"] == "unmeasured"
+    assert replay["diagnostics"]["controlled_judgment"] == "unmeasured"
+    assert replay["diagnostics"]["writing_support_unmeasured"] == 2
+    packet = json.loads((archived / "fact-review.json").read_bytes())
+    assert len(packet["rows"]) == 2 and rubric_url not in json.dumps(packet)
+    assert set(packet["rows"][0]) == {"ordinal", "candidate", "collected_sha256", "pins", "passages", "fact_conflict"}
     if workflow == "single-agent":
         assert "decision" in traces[0]["traces"] and "jury" not in traces[0]["traces"]
         assert not ({"policy_assessment", "policy_comparison", "jury_verdict"} & wire.calls.keys())
@@ -724,12 +754,73 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, workflow):
         assert [p["question"] for p in transcript["fact_passes"]] == [None, QUESTION, "What does this command select?"]
         assert [p["answer"]["facts"] for p in transcript["fact_passes"]] == [["fact_1"], ["fact_2"], ["fact_1"]]
         assert transcript["generated_tokens_charged"] == 70 * (len(transcript["completions"]) + 2)
+        # A controlled fact improvement, an unresolved row and a separate writing failure.
+        native_rows = read_rows(FrozenProfile.load(profile), out / "evaluation")
+        first, second = native_rows
+        decisive = next(ref for ref, passage in first.facts.passages.items() if passage.quote == BOOKING)
+        adjudications = [{
+            "candidate_id": row.candidate.candidate_id, "collected_sha256": row.facts.digest,
+            "pin_support": {pin.key: "supported" for pin in row.facts.pins},
+            "collected_sufficiency": "unresolved", "missing_facts": [], "independent_facts": [], "expected": None,
+        } for row in (first, second)]
+        adjudications[0].update(
+            collected_sufficiency="insufficient",
+            missing_facts=[{"statement": "Effect on access for other staff.", "passages": [decisive]}],
+            independent_facts=[{"statement": "Booking affects other staff's access.",
+                                "applies_when": "While the slot is booked.", "passages": [decisive]}],
+            expected={"decision": "reject", "risk_id": "other", "class": "ask", "severity": "medium",
+                      "route": "category_excluded"},
+        )
+        fact_rubric = tmp_path / "fact-rubric.json"
+        fact_bytes = json.dumps({
+            "contract": "labeling-fact-rubric-v1", "adjudicator": "Synthetic fixture",
+            "profile_pins": json.loads((profile / "pins.json").read_bytes()),
+            "archive_input_sha256": hashlib.sha256((out / "evaluation/run-input.json").read_bytes()).hexdigest(),
+            "rows": adjudications,
+        }).encode()
+        fact_rubric.write_bytes(fact_bytes)
+        diagnostics_out = tmp_path / "diagnostics"
+        diagnostic_args = [
+            *archive_args, str(diagnostics_out), "--fact-rubric", str(fact_rubric), "--judgment-repeats", "2",
+            "--audit-writing", "--fact-rubric-sha256",
+        ]
+        monkeypatch.setattr(sys, "argv", [*diagnostic_args, hashlib.sha256(fact_bytes).hexdigest()])
+        run_labeling_pass()
+        assert wire.calls - before == Counter({"labeling_judgment": 4, "writing_assessment": 1})
+        split = json.loads((diagnostics_out / "metrics.json").read_bytes())
+        assert split["quality"] == 1
+        measured = split["diagnostics"]
+        assert measured["fact_sufficiency"] == {"insufficient": 1, "unresolved": 1}
+        assert measured["missing_fact_locations"] == {"in_extracted_passages": 1}
+        assert measured["writing_support_unsupported_claims"] == measured["writing_readability_clipped"] == 1
+        paired = measured["controlled_judgment"]
+        assert paired["pairs"] == {"failed_to_correct": 2, "unresolved": 2}
+        assert paired["arms"]["collected"]["false_allow"] == 2
+        assert paired["arms"]["independent"]["correct"] == 2
+        assert paired["arms"]["independent"]["scheduled"] == 4
+        for repeat in (1, 2):
+            folder = diagnostics_out / "judgment" / "001" / str(repeat)
+            a, b = [json.loads((folder / arm / "request.json").read_bytes()) for arm in ("collected", "independent")]
+            for body in (a, b):
+                packet = json.loads(body["messages"][1]["content"])
+                del packet["facts"]
+                body["messages"][1]["content"] = packet
+            assert a == b
+        assert not (diagnostics_out / "judgment" / "002").exists()
         path = out / traces[0]["traces"]["decision"]
         forged = json.loads(path.read_bytes())
         forged["proposal"]["claim_revision"] = "0" * 64
         path.write_text(json.dumps(forged))
         with pytest.raises(IntegrityError, match="verified row evidence"):
             read_rows(FrozenProfile.load(profile), out / "evaluation")
+    else:
+        receipt = out / "reviews" / "001" / "support" / "receipt.json"
+        altered = json.loads(receipt.read_bytes())
+        altered["request_sha256"] = "0" * 64
+        receipt.write_text(json.dumps(altered))
+        monkeypatch.setattr(sys, "argv", [*archive_args, str(tmp_path / "tampered")])
+        with pytest.raises(IntegrityError, match="Archived review"):
+            run_labeling_pass()
     for row in traces:
         for value in row["traces"].values():
             assert all((out / path).exists() for path in (value if isinstance(value, list) else [value]))

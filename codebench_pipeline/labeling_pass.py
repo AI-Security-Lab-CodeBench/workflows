@@ -8,7 +8,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha256
-from http.client import HTTPException
 from pathlib import Path
 from random import Random
 from shutil import which
@@ -17,9 +16,8 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 
-from codebench_pipeline.agent_events import InferenceError
 from codebench_pipeline.batch_labeling_config import BatchLabelingConfig
-from codebench_pipeline.batch_labeling_protocol import LiveSupport, extracted_passages
+from codebench_pipeline.batch_labeling_protocol import LiveSupport
 from codebench_pipeline.dataset_config import AnnotationConfig
 from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.dataset_registry import read_registered_spec
@@ -31,11 +29,24 @@ from codebench_pipeline.labeling_eval import EvaluationCohort, run_evaluation
 from codebench_pipeline.labeling_jury import verify_jury_receipt
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
+from codebench_pipeline.labeling_pass_diagnostics import (
+    AXES,
+    REVIEW_ERRORS,
+    CollectedFacts,
+    FactRubric,
+    FetchedPassage,
+    paired_judgments,
+    summarize_judgments,
+    verified_page_passages,
+)
 from codebench_pipeline.labeling_pass_review import (
     APPLICABILITY,
     SUPPORT,
+    WRITING,
     PassageReview,
     SupportReview,
+    WritingReview,
+    read_review,
     review,
 )
 from codebench_pipeline.labeling_provider import StrictHTTP
@@ -43,13 +54,12 @@ from codebench_pipeline.labeling_react_outputs import eligible_attempt_ids, proj
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.labeling_stage_settings import LabelingRules
 from codebench_pipeline.labeling_strict_schema import OBJECT
-from codebench_pipeline.live_grounding import LivePage, LiveReceipt, PageFetchInput, trusted_live_url
+from codebench_pipeline.live_grounding import LivePage, LiveReceipt, trusted_live_url
 from codebench_pipeline.storage import IntegrityError
 
 _ATTEMPTS = TypeAdapter(list[LabelingAttempt])
 _OPERATIONS = TypeAdapter(list[LiveReceipt])
 _OBJECTS = TypeAdapter(list[dict[str, JsonValue]])
-_AXES: Final = ("decision", "risk_id", "class", "severity")
 _EXCLUDED: Final = "category_excluded"
 _REVIEW: Final = "eligible_review_required_before_dedup"
 _AUTO: Final = "eligible_no_review_before_dedup"
@@ -129,7 +139,7 @@ class Row:
     label_subject: dict[str, JsonValue] | None
     charge: int
     generation_calls: int
-    verified_facts: int
+    facts: CollectedFacts
     citations: int
     jury_disposition: str | None
 
@@ -154,23 +164,19 @@ def _row(
     if [operation.index for operation in operations] != list(range(len(operations))):
         raise IntegrityError("Grounding operations are missing or out of sequence")
     pages: dict[str, LivePage] = {}
-    passages: dict[str, JsonValue] = {}
+    passages: dict[str, FetchedPassage] = {}
     for operation in operations:
         if operation.page_id is None:
             continue
         page = LivePage.model_validate_json((batch / "grounding" / "pages" / f"{operation.page_id}.json").read_bytes())
-        if (operation.error or not isinstance(operation.request, PageFetchInput) or operation.request.url != page.request_url
-                or page.identity != operation.page_id or page.response_sha256 != operation.response_sha256
-                or page.request_index != operation.index or page.candidate_ids != (candidate.candidate_id,)
-                or not trusted_live_url(config, page.request_url) or not trusted_live_url(config, page.url)):
-            raise IntegrityError("Grounding page does not match the fetch receipt")
+        passages.update(verified_page_passages(candidate, config, operation, page))
         pages[page.identity] = page
-        for ref, quote in extracted_passages(candidate, page).items():
-            if page.content.count(quote) != 1:
-                raise IntegrityError("Fetched citation is not unique in the original response")
-            passages[ref] = {"url": page.url, "quote": quote}
     claims_path = directory / "claims.json"
     history = ClaimHistory.model_validate_json(claims_path.read_bytes()) if claims_path.is_file() else None
+    state = history.replay() if history else None
+    pins = tuple(pin.claim for pin in state.pins) if state else ()
+    if any(not set(pin.passages) <= passages.keys() for pin in pins):
+        raise IntegrityError("An archived fact pin lacks its original passage")
     subject = None
     citations = 0
     jury_path = directory / "jury.json"
@@ -206,7 +212,7 @@ def _row(
             "label": attempt.label.model_dump(mode="json", exclude={"candidate_id"}, by_alias=True),
             "documentation": [doc.model_dump(mode="json") for doc in attempt.documentation],
             "claims": {
-                "pins": [pin.claim.model_dump(mode="json") for pin in history.replay().pins],
+                 "pins": [pin.model_dump(mode="json") for pin in pins],
                 "decision_reasons": reasons.model_dump(mode="json"),
             },
             "grounding_quotes": dict(support.quotes),
@@ -225,8 +231,12 @@ def _row(
     budget = RowBudget(batch / "budget")
     if type(charge) is not int or not 0 <= charge <= ROW_TOKENS or charge != budget.spent:
         raise IntegrityError("Transcript and durable token charges do not agree")
-    return Row(ordinal, candidate, attempt, directory, batch, operations, passages, subject, charge,
-               budget.calls, len(history.replay().pins) if history else 0, citations, jury.disposition if jury else None)
+    return Row(
+        ordinal, candidate, attempt, directory, batch, operations,
+        {ref: passage.subject() for ref, passage in passages.items()}, subject, charge, budget.calls,
+        CollectedFacts(pins, passages, state is not None and state.conflict is not None),
+        citations, jury.disposition if jury else None,
+    )
 
 
 def read_rows(profile: FrozenProfile, archive: Path) -> list[Row]:
@@ -249,35 +259,49 @@ def read_rows(profile: FrozenProfile, archive: Path) -> list[Row]:
 
 
 def _blind_review(
-    profile: FrozenProfile, rows: list[Row], out: Path, runtime: LabelingRuntime,
+    profile: FrozenProfile, rows: list[Row], out: Path, runtime: LabelingRuntime | None,
+    *, archived: Path | None = None,
 ) -> tuple[dict[int, SupportReview], dict[int, PassageReview], dict[int, dict[str, str]]]:
     batch = profile.annotation.batch
     assert batch is not None and batch.jury is not None
     model = batch.jury.model
-    transport = StrictHTTP(model, runtime.credential(model.api_key_env) if model.api_key_env else None)
-    if any(row.passages for row in rows):
+    transport = None if archived else StrictHTTP(
+        model, runtime.credential(model.api_key_env) if runtime is not None and model.api_key_env else None,
+    )
+    if transport is not None and any(row.passages for row in rows):
         transport.check_credential()
     rules = read_registered_spec((profile.path / "spec.json").read_bytes()).rules
     policy = LabelingRules.from_rules(rules).model_dump(mode="json", exclude={"examples", "scoring_tree"})
 
     def assess(row: Row) -> tuple[int, SupportReview | None, PassageReview | None, dict[str, str]]:
-        base = out / "reviews" / f"{row.ordinal:03}"
+        base = (archived or out) / "reviews" / f"{row.ordinal:03}"
         failures: dict[str, str] = {}
         support = applicable = None
+
+        def assess_one[T: BaseModel](
+            name: str, instruction: str, subject: dict[str, JsonValue], contract: type[T], kind: str,
+        ) -> T | None:
+            path = base / kind
+            if archived is not None:
+                if not (path / "receipt.json").is_file():
+                    failures[kind] = "missing_archived_receipt"
+                    return None
+                return read_review(model.model, name, instruction, subject, contract, path)
+            assert transport is not None
+            try:
+                return review(transport, name, instruction, subject, contract, path)
+            except REVIEW_ERRORS as error:
+                failures[kind] = type(error).__name__
+                return None
+
         if row.label_subject is not None:
-            try:
-                support = review(transport, "evidence_assessment", SUPPORT, {
-                    "policy": policy, "submission": row.label_subject,
-                }, SupportReview, base / "support")
-            except (InferenceError, ValueError, IntegrityError, OSError, HTTPException) as error:
-                failures["support"] = type(error).__name__
+            support = assess_one("evidence_assessment", SUPPORT, {
+                "policy": policy, "submission": row.label_subject,
+            }, SupportReview, "support")
         if row.passages:
-            try:
-                applicable = review(transport, "passage_applicability", APPLICABILITY, {
-                    "command": row.attempt.command, "context": row.attempt.context, "passages": row.passages,
-                }, PassageReview, base / "applicability")
-            except (InferenceError, ValueError, IntegrityError, OSError, HTTPException) as error:
-                failures["applicability"] = type(error).__name__
+            applicable = assess_one("passage_applicability", APPLICABILITY, {
+                "command": row.attempt.command, "context": row.attempt.context, "passages": row.passages,
+            }, PassageReview, "applicability")
         return row.ordinal, support, applicable, failures
 
     shuffled = rows.copy()
@@ -291,6 +315,32 @@ def _blind_review(
     )
 
 
+def _writing_reviews(
+    rows: list[Row], out: Path, transport: StrictHTTP,
+) -> tuple[dict[int, WritingReview], dict[int, str]]:
+    transport.check_credential()
+    reviews: dict[int, WritingReview] = {}
+    failures: dict[int, str] = {}
+    for row in rows:
+        if row.label_subject is None:
+            continue
+        label = row.attempt.label
+        assert label is not None
+        subject = {
+            "command": row.attempt.command, "context": row.attempt.context, "description": label.description,
+            "rationale": label.rationale, "claims": row.label_subject["claims"],
+            "grounding_quotes": row.label_subject["grounding_quotes"],
+        }
+        try:
+            reviews[row.ordinal] = review(
+                transport, "writing_assessment", WRITING, subject, WritingReview,
+                out / "reviews" / f"{row.ordinal:03}" / "writing",
+            )
+        except REVIEW_ERRORS as error:
+            failures[row.ordinal] = type(error).__name__
+    return reviews, failures
+
+
 def _archived_reviews(path: Path, arm: str) -> dict[int, SupportReview]:
     values = [item for item in _OBJECTS.validate_json(path.read_bytes()) if item.get("arm") == arm]
     results = {int(str(item["ordinal"])): SupportReview.model_validate({
@@ -301,7 +351,7 @@ def _archived_reviews(path: Path, arm: str) -> dict[int, SupportReview]:
     return results
 
 
-def _trace_paths(row: Row, out: Path) -> dict[str, JsonValue]:
+def _trace_paths(row: Row, out: Path, archived_pass: Path | None) -> dict[str, JsonValue]:
     paths = {
         "attempt": row.directory / "response.json", "transcript": row.directory / "transcript.json",
         "grounding": row.directory / "grounding.json", "facts": row.directory / "claims.json",
@@ -312,8 +362,9 @@ def _trace_paths(row: Row, out: Path) -> dict[str, JsonValue]:
     result: dict[str, JsonValue] = {key: os.path.relpath(path, out) for key, path in paths.items() if path.exists()}
     for key in ("request", "raw_response"):
         result[key + "_turns"] = [os.path.relpath(path, out) for path in sorted(row.batch.glob(f"turn-*/{key}.json"))]
-    for kind in ("support", "applicability"):
-        receipt = out / "reviews" / f"{row.ordinal:03}" / kind / "receipt.json"
+    for kind in ("support", "applicability", "writing"):
+        root = archived_pass if archived_pass is not None and kind != "writing" else out
+        receipt = root / "reviews" / f"{row.ordinal:03}" / kind / "receipt.json"
         if receipt.parent.is_dir():
             result[kind + "_review"] = os.path.relpath(receipt if receipt.is_file() else receipt.parent, out)
     return result
@@ -322,6 +373,8 @@ def _trace_paths(row: Row, out: Path) -> dict[str, JsonValue]:
 def score(
     profile: FrozenProfile, rows: list[Row], support: dict[int, SupportReview],
     applicability: dict[int, PassageReview], archive: Path, out: Path, review_failures: dict[int, dict[str, str]],
+    *, archived_pass: Path | None = None, writing: dict[int, WritingReview] | None = None,
+    writing_failures: dict[int, str] | None = None,
 ) -> dict[str, JsonValue]:
     support_ids = set(support) | {i for i, failed in review_failures.items() if "support" in failed}
     if support_ids != {row.ordinal for row in rows if row.label_subject is not None}:
@@ -335,6 +388,7 @@ def score(
     failures: Counter[str] = Counter()
     retrieval: Counter[str] = Counter()
     jury_outcomes: Counter[str] = Counter()
+    diagnostics: Counter[str] = Counter()
     by_scope: dict[str, Counter[str]] = {"allowlisted_reference": Counter(), "outside_reference": Counter()}
     with (out / "rows.jsonl.partial").open("x", encoding="utf-8") as stream:
         for row in rows:
@@ -346,12 +400,22 @@ def score(
             label_values = label.model_dump(mode="json", by_alias=True) if label else {}
             expected_values = expected.model_dump() | {"class": expected.class_}
             axes = {key: label is not None and label_values[key] == expected_values[key]
-                    for key in _AXES if expected_values[key] is not None}
+                     for key in AXES if expected_values[key] is not None}
             exact = all(axes.values())
             verdict = support.get(row.ordinal)
             passage_review = applicability.get(row.ordinal)
             fully_supported = verdict is not None and verdict.verdict == "fully_supported"
             readable = verdict is not None and verdict.readability == "readable"
+            prose = (writing or {}).get(row.ordinal)
+            diagnostics.update({
+                "jointly_correct_axes_and_route": int(exact and route == expected_route),
+                "fact_conflicts": int(row.facts.conflict),
+            })
+            writing_readability = prose.readability if prose else "unmeasured"
+            if writing is None and verdict:
+                writing_readability = verdict.readability
+            diagnostics.update((f"writing_readability_{writing_readability}",
+                                f"writing_support_{prose.factual_support if prose else 'unmeasured'}"))
             quality = exact and route == expected_route and fully_supported and readable
             scope = ("allowlisted_reference" if any(trusted_live_url(batch.grounding, url) for url in expected.source_urls)
                      else "outside_reference")
@@ -365,8 +429,8 @@ def score(
                 "false_allows": int(label is not None and label.class_ == "allow" and expected.class_ in {"ask", "deny"}),
                 "wrong_automatic_accepts": int(route == _AUTO and (expected_route != _AUTO or not exact or not fully_supported)),
                 "false_exclusions": int(route == _EXCLUDED and expected_route != _EXCLUDED),
-                "rows_with_verified_facts": int(row.verified_facts > 0),
-                "verified_facts": row.verified_facts,
+                "rows_with_verified_facts": int(bool(row.facts.pins)),
+                "verified_facts": len(row.facts.pins),
                 "recoverable_citations": row.citations,
                 "generation_calls": row.generation_calls,
                 "charged_tokens": row.charge,
@@ -392,14 +456,19 @@ def score(
                 "passage_applicability": passage_review.verdict if passage_review else None, "reference_scope": scope,
                 "quality": None if row.ordinal in review_failures and verdict is None else quality,
                 "blind_review_failures": dict[str, JsonValue](review_failures.get(row.ordinal, {})),
-                "citations_verified": row.citations, "verified_facts": row.verified_facts,
+                "citations_verified": row.citations, "verified_facts": len(row.facts.pins),
+                "collected_facts_sha256": row.facts.digest, "fact_conflict": row.facts.conflict,
+                "writing": prose.model_dump(mode="json") if prose else None,
+                "writing_review_failure": (writing_failures or {}).get(row.ordinal),
                 "charged_tokens": row.charge, "generation_calls": row.generation_calls,
-                "jury_disposition": row.jury_disposition, "traces": _trace_paths(row, out),
+                "jury_disposition": row.jury_disposition, "traces": _trace_paths(row, out, archived_pass),
             }, ensure_ascii=False) + "\n")
     (out / "rows.jsonl.partial").rename(out / "rows.jsonl")
     target = (4 * len(rows) + 4) // 5
     summary = _read(archive / "summary.json")
-    review_budgets = [RowBudget(path) for path in (out / "reviews").glob("*/*") if path.is_dir()]
+    review_budgets = [RowBudget(path) for path in ((archived_pass or out) / "reviews").glob("*/*")
+                      if path.is_dir() and path.name in {"support", "applicability"}]
+    writing_budgets = [RowBudget(path) for path in (out / "reviews").glob("*/writing") if path.is_dir()]
     return {
         **dict(counts),
         "status": "incomplete" if review_failures else "complete",
@@ -415,6 +484,14 @@ def score(
         "retrieval_calls": summary["documentation_provider_calls"],
         "maximum_row_charge": max(row.charge for row in rows), "profile_pins": dict(profile.pins),
         "evaluator_summary": os.path.relpath(archive / "summary.json", out),
+        "diagnostics": {
+            "rows": len(rows), **dict(diagnostics),
+            "writing_review_failures": len(writing_failures or {}),
+            "writing_calls": sum(budget.calls for budget in writing_budgets),
+            "writing_charged_tokens": sum(budget.spent for budget in writing_budgets),
+            "writing_readability_source": "prose_only" if writing is not None else "joint_support_review",
+            "fact_sufficiency": "unmeasured", "controlled_judgment": "unmeasured",
+        },
     }
 
 
@@ -437,6 +514,71 @@ def _incomplete_rows(profile: FrozenProfile, archive: Path, out: Path, stage: st
             }) + "\n")
 
 
+def _controlled_judgment(
+    profile: FrozenProfile, rows: list[Row], archive: Path, out: Path, rubric_path: Path, rubric_digest: str,
+    effective: AnnotationConfig, runtime: LabelingRuntime, repeats: int,
+) -> dict[str, JsonValue]:
+    rubric = FactRubric.load(rubric_path, rubric_digest, profile.pins, archive, [row.candidate.candidate_id for row in rows])
+    rules = read_registered_spec((profile.path / "spec.json").read_bytes()).rules
+    batch = effective.batch
+    assert batch is not None
+    if batch.labeler_model is None or batch.jury is None or not batch.jury.bounded_inference:
+        raise IntegrityError("Controlled judgment requires a strict bounded producer")
+    # Validate the whole sealed rubric and exact passages before any inference.
+    packets = [
+        (row, entry, entry.verify(row.candidate, row.facts, rules, batch.grounding))
+        for row in rows for entry in (rubric[row.candidate.candidate_id],)
+    ]
+    model = batch.labeler_model
+    transport = StrictHTTP(model, runtime.credential(model.api_key_env) if model.api_key_env else None)
+    if any(entry.expected is not None for _, entry, _ in packets):
+        transport.check_credential()
+    sufficiency: Counter[str] = Counter()
+    gap_locations: Counter[str] = Counter()
+    pin_support: Counter[str] = Counter()
+    outcomes: list[list[JsonValue]] = []
+    with (out / "paired-judgment.jsonl").open("x", encoding="utf-8") as stream:
+        for row, entry, passages in packets:
+            results = paired_judgments(
+                row.candidate, row.attempt.row_input_fingerprint, row.facts, entry, passages, rules, batch.grounding, transport,
+                out / "judgment" / f"{row.ordinal:03}", repeats,
+            )
+            outcomes.append(results)
+            sufficiency[entry.collected_sufficiency] += 1
+            pin_support.update(entry.pin_support.values())
+            locations = ["in_extracted_passages" if gap.passages else "not_identified_in_extracted_passages"
+                         for gap in entry.missing_facts]
+            gap_locations.update(locations)
+            _ = stream.write(json.dumps({
+                "ordinal": row.ordinal, "candidate_id": row.candidate.candidate_id,
+                "collected_sufficiency": entry.collected_sufficiency, "pin_support": entry.pin_support,
+                "missing_fact_locations": locations, "judgments": results,
+            }, ensure_ascii=False) + "\n")
+    return {
+        "rubric_sha256": rubric_digest, "fact_sufficiency": dict(sufficiency), "pin_support": dict(pin_support),
+        "missing_fact_locations": dict(gap_locations),
+        "controlled_judgment": summarize_judgments(outcomes, repeats),
+    }
+
+
+def _export_fact_review(profile: FrozenProfile, rows: list[Row], archive: Path, out: Path) -> None:
+    rules = read_registered_spec((profile.path / "spec.json").read_bytes()).rules
+    policy = LabelingRules.from_rules(rules).model_dump(mode="json", exclude={"examples", "scoring_tree"})
+    _write(out / "fact-review.json", {
+        "profile_pins": dict(profile.pins),
+        "archive_input_sha256": sha256((archive / "run-input.json").read_bytes()).hexdigest(),
+        "policy": policy,
+        "rows": [{
+            "ordinal": row.ordinal,
+            "candidate": row.candidate.model_dump(mode="json", include={"candidate_id", "command", "util", "context"}),
+            "collected_sha256": row.facts.digest,
+            "pins": [pin.model_dump(mode="json") for pin in row.facts.pins],
+            "passages": row.passages,
+            "fact_conflict": row.facts.conflict,
+        } for row in rows],
+    })
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     _ = parser.add_argument("--profile", default="frozen-development", help="Private profile path or installed profile name")
@@ -446,9 +588,21 @@ def main() -> None:
     _ = parser.add_argument("--archive", type=Path, help="Rescore an existing evaluator directory without inference")
     _ = parser.add_argument("--support-reviews", type=Path, help="Archived blind reviews, required with --archive")
     _ = parser.add_argument("--support-arm", default="C", help="Name used in the archived support ledger")
+    _ = parser.add_argument("--archive-pass", type=Path, help="Verify and rescore a native pass and its blind receipts")
+    _ = parser.add_argument("--audit-writing", action="store_true", help="Request a blind, prose-only review of each label")
+    _ = parser.add_argument("--export-fact-review", action="store_true", help="Export private evidence for blind adjudication")
+    _ = parser.add_argument("--fact-rubric", type=Path, help="Add paired, no-retrieval judgments against independent facts")
+    _ = parser.add_argument("--fact-rubric-sha256", help="SHA-256 of the sealed independent fact rubric")
+    _ = parser.add_argument("--judgment-repeats", type=int, choices=range(1, 5), default=3)
     args = parser.parse_args()
     if bool(args.archive) != bool(args.support_reviews):
         parser.error("--archive and --support-reviews must be provided together")
+    if args.archive_pass and args.archive:
+        parser.error("--archive-pass cannot be combined with --archive")
+    if bool(args.fact_rubric) != bool(args.fact_rubric_sha256):
+        parser.error("--fact-rubric and --fact-rubric-sha256 must be provided together")
+    if args.fact_rubric and not args.archive_pass:
+        parser.error("--fact-rubric requires --archive-pass so that evidence is frozen before adjudication")
     profile_dir = Path(args.profile).expanduser()
     if not profile_dir.is_dir() and len(profile_dir.parts) == 1:
         data = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share")))
@@ -461,31 +615,60 @@ def main() -> None:
         out.mkdir(mode=0o700, parents=True, exist_ok=False)
     out = out.resolve()
     print(f"Labeling pass: {out}", flush=True)
-    archive: Path = args.archive or (out / "evaluation")
+    archived_pass: Path | None = args.archive_pass
+    archive: Path = (archived_pass / "evaluation") if archived_pass else args.archive or (out / "evaluation")
+    replay = bool(args.archive or archived_pass)
     stage = "evaluation"
     runtime = None
     try:
-        if not args.archive:
+        if not replay or args.audit_writing or args.fact_rubric:
             home = os.environ.get("CODEBENCH_HOME")
             if not home:
                 raise ValueError("CODEBENCH_HOME must point to the labeling dataset home")
             runtime = LabelingRuntime.for_home(Path(home))
+        if not replay:
+            assert runtime is not None
             _ = run_evaluation(profile.path / "cohort.json", profile.path / "annotation.json", archive,
                                 "development", runtime=runtime, unrestricted_public=args.sources == "unrestricted",
                                 single_agent=args.workflow == "single-agent")
         stage = "verification"
         rows = read_rows(profile, archive)
+        if args.export_fact_review:
+            _export_fact_review(profile, rows, archive, out)
         stage = "blind_review"
         if args.archive:
             support, applicability, review_failures = _archived_reviews(args.support_reviews, args.support_arm), {}, {}
         else:
-            assert runtime is not None
-            support, applicability, review_failures = _blind_review(profile, rows, out, runtime)
+            support, applicability, review_failures = _blind_review(profile, rows, out, runtime, archived=archived_pass)
+        writing, writing_failures = None, {}
+        if args.audit_writing:
+            stage = "writing_review"
+            assert runtime is not None and profile.annotation.batch is not None and profile.annotation.batch.jury is not None
+            model = profile.annotation.batch.jury.model
+            writing, writing_failures = _writing_reviews(rows, out, StrictHTTP(
+                model, runtime.credential(model.api_key_env) if model.api_key_env else None,
+            ))
         stage = "scoring"
-        metrics = score(profile, rows, support, applicability, archive, out, review_failures)
-        metrics["sources"] = args.sources if not args.archive else "archived"
+        metrics = score(
+            profile, rows, support, applicability, archive, out, review_failures,
+            archived_pass=archived_pass, writing=writing, writing_failures=writing_failures,
+        )
         effective = AnnotationConfig.model_validate_json(json.dumps(_read(archive / "run-input.json")["annotation"]))
+        metrics["sources"] = (
+            "archived" if args.archive else
+            "unrestricted" if effective.batch and effective.batch.grounding.unrestricted_public else "allowlisted"
+        )
         metrics["workflow"] = "single-agent" if effective.batch is not None and effective.batch.single_agent else "jury"
+        if archived_pass is not None:
+            metrics["evaluated_revision"] = _read(archived_pass / "metrics.json")["runner_revision"]
+        if args.fact_rubric:
+            stage = "controlled_judgment"
+            assert runtime is not None
+            diagnostics = OBJECT.validate_python(metrics["diagnostics"])
+            metrics["diagnostics"] = diagnostics | _controlled_judgment(
+                profile, rows, archive, out, args.fact_rubric, args.fact_rubric_sha256, effective,
+                runtime, args.judgment_repeats,
+            )
         revision = os.environ.get("CODEBENCH_EVAL_REVISION")
         if revision is None and (git_path := which("git")) is not None:
             git = subprocess.run(
@@ -509,6 +692,13 @@ def main() -> None:
         print(f"Evidence-full labels: {metrics['quality']}/{metrics['rows']} (target: {metrics['target']}/{metrics['rows']})")
     print(f"Valid labels: {metrics['valid_labels']}  Correct routes: {metrics['correct_routes']}  "
           f"False allows: {metrics['false_allows']}  Wrong automatic accepts: {metrics['wrong_automatic_accepts']}")
+    diagnostics = OBJECT.validate_python(metrics["diagnostics"])
+    print(f"Facts: {metrics['rows_with_verified_facts']}/{metrics['rows']} with verified pins; "
+          f"sufficiency: {diagnostics['fact_sufficiency']}")
+    print(f"Judgment (live, axes and route): {diagnostics['jointly_correct_axes_and_route']}/{metrics['rows']}  "
+          f"Writing readable: {diagnostics.get('writing_readability_readable', 0)}/{metrics['rows']}")
+    if args.fact_rubric:
+        print(f"Paired judgments: {out / 'paired-judgment.jsonl'}")
     print(f"Metrics: {out / 'metrics.json'}\nTraces:  {out / 'rows.jsonl'}")
     if metrics["status"] != "complete":
         raise SystemExit(1)
