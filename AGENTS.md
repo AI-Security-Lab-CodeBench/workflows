@@ -164,6 +164,12 @@ workload's own baseline. Stop with evidence of correct behavior or a
 demonstrated limit, or state why further authorized evaluation cannot resolve
 the question. A pass count or a missed threshold is not a stopping rule.
 
+For a read-only second opinion, use `/review-pass [labeling|rules] [focus]`.
+Supply the run or report, baseline and candidate revisions, and proposed
+architecture change if they are not already in the session. The reviewer
+compares the traces, metrics and measured diff, then recommends what to check
+next. Running that check is a separate action.
+
 ### Enhance pattern capture
 
 Run these steps in the active session, without delegating to subagents:
