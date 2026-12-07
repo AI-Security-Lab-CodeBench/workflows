@@ -48,7 +48,7 @@ from codebench_pipeline.labeling_claims import FACT_CONTRACT, ClaimHistory
 from codebench_pipeline.labeling_completion import BatchExecution
 from codebench_pipeline.labeling_eval import CohortRecord, EvaluationCohort
 from codebench_pipeline.labeling_jury_protocol import GroundedProposal, JuryReceipt
-from codebench_pipeline.labeling_local_retrieval import search_passages
+from codebench_pipeline.labeling_local_retrieval import SavedSpan, search_passages
 from codebench_pipeline.labeling_pass import FrozenProfile, read_rows
 from codebench_pipeline.labeling_pass import main as run_labeling_pass
 from codebench_pipeline.labeling_stage_settings import ProposalRules
@@ -200,13 +200,17 @@ class _FactWire:
         url = json.loads(req.content)["urls"][0]
         self.calls["fetch", url] += 1
         content = self.content(url)
-        quotes = [] if self.scenario == "saved-docs" else [content]
+        quotes = {"saved-docs": [], "saved-conflict": [BOOKING], "saved-spent": [BOOKING]}.get(
+            self.scenario, [content],
+        )
         return httpx.Response(200, json={"results": [{"url": url, "content": content, "structured": {"quotes": quotes}}]})
 
     def content(self, url):
         if url == URL:
             if self.scenario == "saved-docs":
                 return f"# Selection\n\n{BASIC}\n\n## Booking\n\n{BOOKING}\n\nRelease is a separate operation."
+            if self.scenario in {"saved-conflict", "saved-spent"}:
+                return f"# Booking\n\n{BOOKING}\n\n{CONTRARY}"
             return (BASIC + " " + {
                 "preview": PREVIEW, "standalone": PREVIEW, "conflict": BOOKING, "compatible": BOOKING,
                 "retained": BOOKING,
@@ -244,9 +248,17 @@ class _FactWire:
                     assert validator.is_valid({"facts": facts, "gap": gap}) == (question is None)
             target = URL if question is None else SUPPLEMENT
             self.calls["crawl", question] += 1
-            if self.scenario == "saved-docs":
+            if self.scenario in {"saved-docs", "saved-conflict", "saved-spent"}:
                 delivered = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
-                if "search_saved_docs" in tools:
+                if self.scenario != "saved-docs" and state["pins"]:
+                    if self.scenario == "saved-conflict" and "search_saved_docs" in tools:
+                        return tool_reply("search_saved_docs", {"document": None, "question": QUESTION})
+                    if self.scenario == "saved-conflict":
+                        assert any(p["quote"] == CONTRARY for p in delivered[-1]["passages"].values())
+                    else:
+                        assert "search_saved_docs" not in tools
+                    return tool_reply("finish_facts", {"facts": ["fact_1"], "gap": ""})
+                if self.scenario == "saved-docs" and "search_saved_docs" in tools:
                     assert not {"query", "page_fetch"} & tools
                     page = delivered[-1]["page"]
                     assert not page["verbatim_passages"]
@@ -260,7 +272,8 @@ class _FactWire:
                     if self.crash_after_saved_search and not self.crashed:
                         self.crashed = True
                         raise FixtureCrash("after durable saved-document search")
-                    ref = next(ref for ref, passage in delivered[-1]["passages"].items() if passage["quote"] == BOOKING)
+                    ref = (next(ref for ref, passage in delivered[-1]["passages"].items() if passage["quote"] == BOOKING)
+                           if self.scenario == "saved-docs" else state["offered"][0])
                     schema = next(tool["function"]["parameters"] for tool in request["tools"]
                                   if tool["function"]["name"] == "edit_claims")
                     draft = {
@@ -534,7 +547,7 @@ class _FactWire:
         self.calls[kind] += 1
         if kind == "claim_review":
             assert "allowed_risk_ids" not in packet and "policy judgments are not facts" in body["messages"][0]["content"]
-            opposing = packet["new_passages"] if self.scenario == "conflict" and state["pins"] else []
+            opposing = packet["new_passages"] if self.scenario in {"conflict", "saved-conflict"} and state["pins"] else []
             answer = {
                 "revision": packet["revision"],
                 "findings": None if opposing else {
@@ -909,6 +922,17 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, mode):
         first.write_text(json.dumps(original))
         with pytest.raises(IntegrityError, match="original fetch"):
             read_rows(FrozenProfile.load(profile), out / "evaluation")
+        invalid["span"]["end"] -= 1
+        first.write_text(json.dumps(original))
+        failed_grounding = json.loads(second.read_bytes())
+        ref, data = next(iter(failed_grounding["saved_spans"].items()))
+        changed = SavedSpan.model_validate(data | {"span": data["span"] | {"start": data["span"]["start"] + 1}})
+        state = FrozenProfile.load(profile)
+        del failed_grounding["saved_spans"][ref]
+        failed_grounding["saved_spans"][changed.reference(state.candidates[1].candidate_id)] = changed.model_dump(mode="json")
+        second.write_text(json.dumps(failed_grounding))
+        with pytest.raises(IntegrityError, match="does not match the producer"):
+            read_rows(state, out / "evaluation")
         return
     if workflow == "single-agent":
         assert "decision" in traces[0]["traces"] and "jury" not in traces[0]["traces"]
@@ -1045,6 +1069,36 @@ def test_single_agent_delegated_failure(tmp_path, monkeypatch, scenario, expecte
     assert returned.get("failure_code") == expected if scenario == "conflict" else returned["answer"]["gap"]
     assert wire.calls["compose", False] == 1
     assert not trace.with_name("decision.json").exists() and not trace.with_name("jury.json").exists()
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_saved_search_preserves_review_boundaries(tmp_path, monkeypatch, conflict):
+    scenario = "saved-conflict" if conflict else "saved-spent"
+    wire = _FactWire(scenario, monkeypatch, discovered=True, single_agent=True, finalization="direct")
+    runner, _ = _runner(tmp_path, strict=True, bounded=True, reviews=int(conflict), turns=2)
+    config = runner.batch.model_copy(update={
+        "single_agent": True, "single_agent_finalization": "direct", "saved_doc_recovery": True,
+    })
+
+    def find(query, pages, exclude):
+        wire.calls["saved_docs"] += 1
+        return tuple(p.source for p in search_passages(query, pages, mode="keyword", exclude=exclude).results)
+
+    monkeypatch.setattr(engine, "recover_spans", find)
+    attempt, = engine.annotate_batches_bound(
+        [_candidate("labeled")], make_rules(), config.labeler_model, config, tmp_path / "run",
+        execution=runner.execution,
+    )
+    trace = tmp_path / "run" / attempt.attempt_evidence_reference
+    assert wire.calls["saved_docs"] == int(conflict)
+    assert wire.calls["claim_review"] == 1 + int(conflict)
+    if conflict:
+        assert attempt.failure_code == "pinned_evidence_conflict" and attempt.label is None
+        assert trace.with_name("conflict-saved-spans.json").is_file()
+        assert wire.calls["compose", False] == 0
+    else:
+        assert attempt.label is not None, attempt.failure_detail
+        assert wire.calls["compose", False] == 1
 
 
 @pytest.mark.parametrize("scenario, failure", [

@@ -5,7 +5,7 @@ from typing import Annotated, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from codebench_pipeline.batch_labeling_protocol import OfferedPassages, ToolCall
-from codebench_pipeline.labeling_local_retrieval import SEARCH_TOOL
+from codebench_pipeline.labeling_local_retrieval import SEARCH_TOOL, SavedDocQuery
 from codebench_pipeline.storage import IntegrityError, fingerprint
 
 EvidenceDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -62,19 +62,27 @@ class ProducerEvidence(_Frozen):
         ):
             raise IntegrityError("Producer evidence transcript does not match its row binding or digest")
 
+    def saved_document_search(self) -> tuple[SavedDocQuery, dict[str, OfferedPassages]] | None:
+        results = [observation for delivery in self.deliveries for observation in delivery.observations
+                   if observation.tool == SEARCH_TOOL]
+        if not results:
+            return None
+        if len(results) != 1:
+            raise IntegrityError("Producer transcript contains more than one saved-document search")
+        result, = results
+        found = TypeAdapter(dict[EvidenceDigest, _SavedPassage]).validate_python(
+            _OBJECT.validate_json(result.content)["passages"]
+        )
+        return SavedDocQuery.model_validate_json(result.arguments), {
+            ref: OfferedPassages(passage.url, (passage.quote,)) for ref, passage in found.items()
+        }
+
     def citable_passages(self) -> dict[str, OfferedPassages]:
         """Only passages offered from an original fetch can authorize a citation."""
-        pages: dict[str, OfferedPassages] = {}
+        saved = self.saved_document_search()
+        pages = saved[1] if saved is not None else {}
         for delivery in self.deliveries:
             for observation in delivery.observations:
-                if observation.tool == SEARCH_TOOL:
-                    found = TypeAdapter(dict[EvidenceDigest, _SavedPassage]).validate_python(
-                        _OBJECT.validate_json(observation.content)["passages"]
-                    )
-                    for ref, passage in found.items():
-                        item = OfferedPassages(passage.url, (passage.quote,))
-                        if pages.setdefault(ref, item) != item:
-                            raise IntegrityError("Inconsistent saved passage delivery")
                 if observation.tool not in _FETCH_TOOLS:
                     continue
                 result = _OBJECT.validate_json(observation.content)
