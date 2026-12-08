@@ -159,6 +159,31 @@ group membership, selected IDs, and parser exclusions to the filter input.
 Distance measures syntax and can treat spelling aliases as distinct forms.
 An omitted row never inherits a representative's label.
 
+CAT-3's declared dataset can apply `command_similarity.operation_catalog`
+in the existing Bashguard parse pass, before similarity or a labeling budget.
+CEL matches reviewed command paths on parsed invocations, including pipeline
+stages and statically resolved `sudo`, `env` and `command` wrappers. Catalog
+options declare which flags consume a word so that an option value is not
+mistaken for a subcommand. A row is excluded only when every parsed call
+matches an explicitly unrelated entry. Unknown CLI paths, options before the
+selector, interpreters and dynamic targets remain unresolved. Parser failures
+and empty statements retain their separate dispositions.
+
+The selection receipt binds the catalog, analyzer digest, and matched call
+spans and selectors. With the catalog enabled, selected rows carry the CEL
+family hints; the upstream `filtered_commands` table still exposes the legacy
+prefix hints for comparison. These hints do not constrain the model's label.
+Existing registrations without a catalog (including frozen shortlists) keep
+their original behavior. A frozen shortlist and the catalog are mutually
+exclusive.
+
+To find selectors, run `python3 scripts/crawl_labeling_cli.py aws ec2 --operation
+describe-vpcs` or `python3 scripts/crawl_labeling_cli.py docker volume --operation ls`.
+The crawler emits the publisher index and operation page digests plus any alias
+candidates. Review the documented object and operation before updating the
+versioned catalog. Missing entries are coverage gaps; do not infer exclusions
+from the names or automatically use mutable crawl results at runtime.
+
 The optional dataset `command_similarity.shortlist` spends a labeling budget
 *after* masked selection. Older CAT-3 registrations requested 3,000 rows. Each family supplies
 retrieval terms for targets, actions, neighboring objects, tools and example

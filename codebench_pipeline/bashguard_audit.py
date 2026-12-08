@@ -12,7 +12,7 @@ from typing import Final, Literal, get_args
 
 import pandera.pandas as pa
 from pandera.typing import DataFrame, Series
-from pydantic import ConfigDict, TypeAdapter, ValidationError
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 
 from codebench_pipeline.category_rules import StrictModel, Text
 from codebench_pipeline.dataframe_schemas import (
@@ -21,6 +21,7 @@ from codebench_pipeline.dataframe_schemas import (
     model_records,
     validated_frame,
 )
+from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
 from codebench_pipeline.rules_capture_facts import NativeAnalysis
 from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.typed_config import ConfigArtifact
@@ -117,6 +118,17 @@ class NativeAnalysisRejection(ConfigArtifact):
     error: Literal["size", "utf8", "nul", "parse", "complexity"]
 
 
+class OperationCall(ConfigArtifact):
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    program: str = ""
+    selector: str = ""
+
+
+class LabelingCommandAnalysis(NativeAnalysis):
+    operation_calls: tuple[OperationCall, ...]
+
+
 type CommandAnalysis = NativeAnalysis | NativeAnalysisRejection
 
 
@@ -147,13 +159,18 @@ class BashGuardAnalyzer:
             if before.st_ctime_ns != after.st_ctime_ns:
                 raise IntegrityError("Native command analyzer changed during selection")
 
-    def command_analyses(self, commands: Iterable[str]) -> Iterator[CommandAnalysis]:
-        contract = TypeAdapter(CommandAnalysis)
-        for batch in batched(commands, 16):
+    def command_analyses(
+        self, commands: Iterable[str], catalog: LabelingOperationCatalog | None = None,
+    ) -> Iterator[CommandAnalysis]:
+        contract = TypeAdapter[CommandAnalysis](
+            CommandAnalysis if catalog is None else LabelingCommandAnalysis | NativeAnalysisRejection
+        )
+        header = "" if catalog is None else json.dumps(catalog.native_selectors()) + "\n"
+        for batch in batched(commands, 16 if catalog is None else 64):
             try:
                 result = subprocess.run(
-                    [self.binary, "--analyze"],
-                    input="".join(f"{json.dumps(command)}\n" for command in batch),
+                    [self.binary, "--analyze" if catalog is None else "--labeling"],
+                    input=header + "".join(f"{json.dumps(command)}\n" for command in batch),
                     text=True,
                     encoding="utf-8",
                     capture_output=True,

@@ -87,6 +87,7 @@ from codebench_pipeline.finalization_table_asset import (
 )
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.input_provenance import current_materialization
+from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.object_store import safe_key
 from codebench_pipeline.source_evidence import (
@@ -313,9 +314,11 @@ class FinalizationTableIO(IOManager):
         evidence = frame.attrs.get(COMMAND_SELECTION_EVIDENCE)
         return cast(dict[str, object], evidence).get("analyzer_sha256") if isinstance(evidence, dict) else None
 
-    def _analyze_commands(self, digest: str, commands: Iterable[str]) -> Iterator[CommandAnalysis]:
+    def _analyze_commands(
+        self, digest: str, catalog: LabelingOperationCatalog | None, commands: Iterable[str],
+    ) -> Iterator[CommandAnalysis]:
         with self.analyzer.pinned_command_analysis(digest) as analyzer:
-            yield from analyzer.command_analyses(commands)
+            yield from analyzer.command_analyses(commands, catalog)
 
     def _load_collection(
         self, context: InputContext, step: _FinalizationStep
@@ -417,7 +420,7 @@ class FinalizationTableIO(IOManager):
                 config = mapped
                 inputs = {"commands": loaded.commands}
                 loaded.analyzer_digest = self.analyzer.command_analysis_digest()
-                loaded.analyze = partial(self._analyze_commands, loaded.analyzer_digest)
+                loaded.analyze = partial(self._analyze_commands, loaded.analyzer_digest, mapped.operation_catalog)
             case FilteringInput():
                 if not isinstance(mapped, FilterConfig):
                     return
