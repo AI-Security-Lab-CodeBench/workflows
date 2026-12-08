@@ -35,19 +35,22 @@ class LabelingPriorityTests(TestCase):
         docs = "# Fixture\n\n" + "\n\n".join(f"- {manual}\n\n`{command}`" for command in commands)
         fixture = LabelingFixture(self, home, native=True, documentation_corpus=docs.encode())
         self.enterContext(live_mcp_fixture({LIVE_URL: "\n\n".join([manual, *LIVE_QUOTES.values()])}))
-        self.enterContext(patch.dict(LIVE_QUOTES, dict.fromkeys(commands, manual)))
+        self.enterContext(patch.dict(LIVE_QUOTES, dict.fromkeys(commands[:4], manual)))
         risk = fixture.rules.risks[0]
         source = "https://docs.example.org/fixture"
         related = {"source": source, "families": [risk.id]}
         catalog = LabelingOperationCatalog.model_validate({
             "revision": "synthetic",
-            "programs": {"fixture": {"operations": {
-                "inspect": related,
-                "show": {**related, "canonical": "inspect"},
-                "scan": related,
-                "version": {"source": source},
-                "maybe": {"source": source, "ambiguous": True},
-            }}},
+            "programs": {
+                "fixture": {"operations": {
+                    "inspect": related,
+                    "show": {**related, "canonical": "inspect"},
+                    "scan": related,
+                    "version": {"source": source},
+                    "maybe": {"source": source, "ambiguous": True},
+                }},
+                **{util: {"operations": {"*": {"source": source}}} for util in ("docker", "kubectl", "terraform")},
+            },
         })
         policy = PriorityScreen(
             screening_enabled=False,
