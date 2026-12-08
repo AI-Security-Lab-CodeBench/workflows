@@ -46,7 +46,7 @@ def _literal_size(value: JsonValue) -> int:
 
 def finite_schema(
     schema: dict[str, JsonValue], *, visible: int, tool_name: str | None = None, expand_prose: bool = False,
-    prose_limits: dict[str, int] | None = None,
+    prose_limits: dict[str, tuple[int, int]] | None = None,
 ) -> dict[str, JsonValue]:
     """Prove a conservative visible-token upper bound before inference.
 
@@ -56,7 +56,7 @@ def finite_schema(
     """
     definitions = OBJECT.validate_python(schema.get("$defs", {}))
     prose_percent = 100
-    limits: dict[str, int] = {}
+    limits: dict[str, tuple[int, int]] = {}
 
     def limit(
         node: dict[str, JsonValue], field: str, *, xml: bool = False,
@@ -110,7 +110,7 @@ def finite_schema(
                             size = min(size, maximum)
                     if field in _COMPLETE_SENTENCE:
                         pattern = f"^(?:{_ASCII_PROSE}{{1,{size - 1}}}|{_PROSE}{{1,{size // 2 - 1}}})[.!?]$"
-                        limits[field] = size // 2
+                        limits[field] = (size, size // 2)
                     elif field == "gap" and minimum:
                         pattern = (
                             f"^(?:{_ASCII}{_ASCII_PROSE}{{{minimum - 1},{size - 1}}}|"

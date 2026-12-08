@@ -33,6 +33,21 @@ from codebench_pipeline.storage import fingerprint
 _OBJECTS = TypeAdapter(list[dict[str, JsonValue]])
 
 
+def _direct_prose_guidance(prose_limits: dict[str, tuple[int, int]]) -> str:
+    limits = ", ".join(
+        f"{field}: {russian} Russian / {ascii_only} ASCII"
+        for field, (ascii_only, russian) in sorted(prose_limits.items())
+    )
+    return (
+        f"Maximum characters per field (including punctuation): {limits}. "
+        "Keep it sharp. Write one short, complete sentence per explanation field. "
+        "For each decision, state the decisive fact and why it supports that decision. "
+        "Keep any condition that could change the decision. Skip background, repeated command text, "
+        "and secondary reasons. Finish comfortably below the field limit. "
+        "If a sentence won't fit, rewrite it shorter; never cut it off."
+    )
+
+
 class _Wire(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True)
 
@@ -351,13 +366,15 @@ class StrictSolo:
             if (len(tools) != len(request.tools) or (len(terminators) != 1 and not editing)
                 or (isinstance(request.tool_choice, _Forced) and set(tools) != {request.tool_choice.function.name})):
                 raise InferenceError("Invalid tool selection for alternate labeler")
-            prose_limits: dict[str, int] = {}
+            direct_finalization = profile == FINALIZE and "finalize" in tools
+            prose_limits: dict[str, tuple[int, int]] = {}
             schemas = {
                 name: (
                     finite_schema(
                         function.parameters, visible=profile.visible, tool_name=name,
                         expand_prose=profile == FINALIZE and name in {"finalize", EXPLAIN_TOOL},
-                        prose_limits=prose_limits if name == EXPLAIN_TOOL else None,
+                        prose_limits=prose_limits if name == EXPLAIN_TOOL or (direct_finalization and name == "finalize")
+                        else None,
                     )
                     if profile is not None else strict_tool_parameters(name, function.parameters)
                 )
@@ -366,11 +383,15 @@ class StrictSolo:
             outgoing = OBJECT.validate_python(parse_json(body.decode()))
             if prose_limits:
                 messages = _OBJECTS.validate_python(outgoing["messages"])
-                limits = ", ".join(f"{field}: {size}" for field, size in sorted(prose_limits.items()))
-                messages.append({"role": "user", "content": (
-                    f"Maximum characters per field with Russian text (pure ASCII permits up to twice these): {limits}. "
-                    "Aim well below the limit by stating the decisive reason. Finish each sentence."
-                )})
+                if direct_finalization:
+                    guidance = _direct_prose_guidance(prose_limits)
+                else:
+                    limits = ", ".join(f"{field}: {russian}" for field, (_, russian) in sorted(prose_limits.items()))
+                    guidance = (
+                        f"Maximum characters per field with Russian text (pure ASCII permits up to twice these): {limits}. "
+                        "Aim well below the limit by stating the decisive reason. Finish each sentence."
+                    )
+                messages.append({"role": "user", "content": guidance})
                 outgoing["messages"] = list[JsonValue](messages)
             outgoing.pop("chat_template_kwargs", None)
             outgoing["tools"] = [
