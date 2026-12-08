@@ -187,9 +187,12 @@ versioned catalog. Missing entries are coverage gaps; do not infer exclusions
 from the names or automatically use mutable crawl results at runtime.
 Use `python3 scripts/crawl_labeling_cli.py aws --inventory` to walk the AWS
 reference's service indexes and list unreviewed operation links. The `docker`,
-`helm`, `kubectl` and `pulumi` inventory modes collect command paths from their
-reference indexes. Discovery reports index digests and failed AWS index reads.
-An index listing is neither an alias verification nor a classification.
+`git`, `helm`, `kubectl`, `pulumi` and `terraform` modes extract command paths from
+publisher navigation. The `tofu` mode follows links within the command
+reference. The `podman` mode follows the manual pages and records alternate
+spellings listed in the same synopsis. Conflicting spellings stay unresolved.
+Discovery reports page digests and failed reads. An index listing is not a
+relevance classification.
 To build a candidate registration offline, give the crawler
 `--dataset-config` and `--catalog-revision`, and repeat
 `--merge-inventory PATH=SHA256` for the pinned inventories. It emits the
