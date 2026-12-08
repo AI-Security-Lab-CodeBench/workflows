@@ -165,6 +165,7 @@ demonstrated limit, or state why further authorized evaluation cannot resolve
 the question. A pass count or a missed threshold is not a stopping rule.
 
 For a read-only second opinion, use `/review-pass [labeling|rules] [focus]`.
+It switches the current session to Plan at `xhigh` and leaves it in Plan afterward.
 Supply the run or report, baseline and candidate revisions, and proposed
 architecture change if they are not already in the session. The reviewer
 compares the traces, metrics and measured diff, then recommends what to check
