@@ -9,46 +9,82 @@ from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from http.client import HTTPMessage
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, TypedDict, cast
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 PUBLISHERS = {
     "aws": ("docs.aws.amazon.com", "/cli/latest/reference/"),
     "docker": ("docs.docker.com", "/reference/cli/docker/"),
+    "git": ("git-scm.com", "/docs/"),
     "helm": ("helm.sh", "/docs/helm/"),
     "kubectl": ("kubernetes.io", "/docs/reference/kubectl/generated/"),
+    "podman": ("docs.podman.io", "/en/latest/"),
     "pulumi": ("www.pulumi.com", "/docs/iac/cli/commands/"),
+    "terraform": ("developer.hashicorp.com", "/terraform/cli/commands/"),
+    "tofu": ("opentofu.org", "/docs/cli/commands/"),
 }
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 MAX_BYTES = 2_000_000
+
+
+class PublisherInventory(TypedDict):
+    publisher: str
+    indexes: list[dict[str, str]]
+    unreadable_indexes: list[dict[str, str]]
+    unreviewed: list[dict[str, str]]
+    aliases: list[dict[str, str]]
+    unresolved_aliases: list[str]
 
 
 class ReferencePage(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.links: list[str] = []
+        self.git_manual_links: list[str] = []
         self.headings: list[str] = []
         self.code: list[str] = []
+        self.synopsis: list[str] = []
+        self.next_data: list[str] = []
         self.description = ""
         self._tags: list[str] = []
+        self._in_synopsis = False
+        self._in_next_data = False
+        self._in_git_command_list = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
         if tag == "a" and (href := values.get("href")):
             self.links.append(href)
+            if self._in_git_command_list:
+                self.git_manual_links.append(href)
+        if tag == "h2":
+            self._in_git_command_list = values.get("id") in {
+                "_high_level_commands_porcelain", "_low_level_commands_plumbing",
+            }
         if tag == "meta" and values.get("name") == "description":
             self.description = values.get("content") or ""
-        if tag in {"h1", "code"}:
+        if tag == "section" and values.get("id") == "synopsis":
+            self._in_synopsis = True
+        if tag == "script" and values.get("id") == "__NEXT_DATA__":
+            self._in_next_data = True
+        if tag in {"h1", "code"} or (tag == "strong" and self._in_synopsis):
             self._tags.append(tag)
 
     def handle_endtag(self, tag: str) -> None:
         if self._tags and self._tags[-1] == tag:
             self._tags.pop()
+        if tag == "section":
+            self._in_synopsis = False
+        if tag == "script":
+            self._in_next_data = False
 
     def handle_data(self, data: str) -> None:
         if self._tags:
-            (self.headings if self._tags[-1] == "h1" else self.code).append(data.strip())
+            target = {"h1": self.headings, "code": self.code, "strong": self.synopsis}
+            target[self._tags[-1]].append(data.strip())
+        if self._in_next_data:
+            self.next_data.append(data)
 
 
 def allowed(url: str, publisher: str) -> bool:
@@ -75,7 +111,8 @@ def fetch(url: str, publisher: str) -> tuple[ReferencePage, str, str]:
     if not allowed(url, publisher):
         raise ValueError("Reference URL is outside the selected publisher")
     opener = build_opener(PublisherRedirects(publisher))
-    with opener.open(url, timeout=15) as reply:
+    request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with opener.open(request, timeout=15) as reply:
         data = reply.read(MAX_BYTES + 1)
         final_url = reply.geturl()
     if len(data) > MAX_BYTES:
@@ -101,11 +138,54 @@ def command_links(page: ReferencePage, index: str, publisher: str) -> dict[str, 
     return result
 
 
+def terraform_sidebar(page: ReferencePage) -> set[str]:
+    """Read command routes from the same navigation data used by the publisher."""
+    data = json.loads("".join(page.next_data))
+    sidebar = data["props"]["pageProps"]["layoutProps"]["sidebarNavDataLevels"]
+    routes: set[str] = set()
+    if not isinstance(sidebar, list):
+        raise ValueError("Terraform reference sidebar is not a list")
+    pending = list(cast(list[object], sidebar))
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            node = cast(dict[str, object], item)
+            title = node.get("title")
+            path = node.get("fullPath")
+            if isinstance(path, str) and isinstance(title, str) and (
+                title.startswith("<code>") or title.endswith("command reference")
+            ):
+                routes.add(path)
+            pending.extend(node.values())
+        elif isinstance(item, list):
+            pending.extend(cast(list[object], item))
+    return routes
+
+
+def selector_words(path: str) -> bool:
+    words = path.split()
+    return 1 <= len(words) <= 6 and path == " ".join(words) and all(SLUG.fullmatch(word) for word in words)
+
+
+def reviewed_prefix(path: str, reviewed: set[str]) -> bool:
+    words = path.split()
+    return any(" ".join(words[:end]) in reviewed for end in range(1, len(words) + 1))
+
+
+def supported_selector(path: str) -> bool:
+    return all(word[0].isalpha() and len(word) <= 64 for word in path.split())
+
+
 def inventory_links(page: ReferencePage, index: str, publisher: str) -> dict[str, str]:
     """Translate publisher reference paths into candidate subcommands, without classifying them."""
     root = PUBLISHERS[publisher][1]
     operations: dict[str, str] = {}
-    for link in page.links:
+    candidates = page.links
+    if publisher == "terraform":
+        candidates = sorted(terraform_sidebar(page))
+    elif publisher == "git":
+        candidates = page.git_manual_links
+    for link in candidates:
         url = urljoin(index, link)
         parts = urlsplit(url)
         if parts.query or parts.fragment or not allowed(url, publisher) or parts.path.rstrip("/") == root.rstrip("/"):
@@ -122,46 +202,87 @@ def inventory_links(page: ReferencePage, index: str, publisher: str) -> dict[str
             if not parts_of_path[-1].startswith(prefix):
                 continue
             words = parts_of_path[-1].removeprefix(prefix).split("_")
+        elif publisher == "git":
+            if not tail.startswith("git-"):
+                continue
+            words = [tail.removeprefix("git-")]
         else:
             words = tail.split("/")
-        if 1 <= len(words) <= 6 and all(SLUG.fullmatch(word) for word in words):
-            operations[" ".join(words)] = url
+        if selector_words(path := " ".join(words)):
+            operations[path] = url
     return operations
 
 
 def inventory_root(publisher: str) -> str:
     host, root = PUBLISHERS[publisher]
-    suffix = "index.html" if publisher == "aws" else ""
+    suffix = {"aws": "index.html", "git": "git", "podman": "Commands.html"}.get(publisher, "")
     return f"https://{host}{root}{suffix}"
 
 
-def inventory(publisher: str) -> dict[str, str | list[dict[str, str]]]:
-    root = inventory_root(publisher)
-    page, index, digest = fetch(root, publisher)
-    links = inventory_links(page, index, publisher)
+def podman_manuals(page: ReferencePage, index: str) -> set[str]:
+    return {
+        url for link in page.links if allowed(url := urljoin(index, link), "podman")
+        and re.fullmatch(r"/en/latest/markdown/podman-[a-z0-9-]+\.1\.html", urlsplit(url).path)
+        and not urlsplit(url).query and not urlsplit(url).fragment
+    }
+
+
+def inventory(publisher: str) -> PublisherInventory:
+    page, index, digest = fetch(inventory_root(publisher), publisher)
+    links: dict[str, str] = {} if publisher == "podman" else inventory_links(page, index, publisher)
     indexes = [{"url": index, "sha256": digest}]
     missing: list[dict[str, str]] = []
+    aliases: dict[str, set[str]] = {}
 
-    def read_index(url: str) -> tuple[str, str, dict[str, str]]:
-        child, final, child_digest = fetch(url, publisher)
-        return final, child_digest, inventory_links(child, final, publisher)
-
+    pending: set[str]
     if publisher == "aws":
-        # The top-level directory links to service indexes, not all service operations.
-        services = sorted({url for url in links.values() if url.endswith("/index.html") and url != index})
+        pending = {url for url in links.values() if url.endswith("/index.html")}
+    elif publisher == "podman":
+        pending = podman_manuals(page, index)
+    elif publisher == "tofu":
+        pending = set(links.values())
+    else:
+        pending = set()
+    visited = {index, inventory_root(publisher)}
+    while batch := sorted(pending - visited):
+        visited.update(batch)
         with ThreadPoolExecutor(max_workers=8) as executor:
-            results = {url: executor.submit(read_index, url) for url in services}
+            results = {url: executor.submit(fetch, url, publisher) for url in batch}
             for url, result in results.items():
                 try:
-                    final, child_digest, children = result.result()
+                    child, final, child_digest = result.result()
                 except (OSError, ValueError) as error:
                     missing.append({"url": url, "error": type(error).__name__})
+                    continue
+                indexes.append({"url": final, "sha256": child_digest})
+                visited.add(final)
+                if publisher == "podman":
+                    pending.update(podman_manuals(child, final))
+                    spellings = list(dict.fromkeys(
+                        text.removeprefix("podman ") for text in child.synopsis
+                        if text.startswith("podman ") and selector_words(text.removeprefix("podman "))
+                    ))
+                    if not spellings:
+                        missing.append({"url": final, "error": "NoCommandSynopsis"})
+                        continue
+                    canonical, *other_spellings = spellings
+                    links[canonical] = final
+                    for alias in other_spellings:
+                        aliases.setdefault(alias, set()).add(canonical)
                 else:
-                    indexes.append({"url": final, "sha256": child_digest})
+                    children = inventory_links(child, final, publisher)
                     links.update(children)
+                    if publisher == "tofu":
+                        pending.update(children.values())
+    if publisher == "aws":
         links = {path: url for path, url in links.items() if not url.endswith("/index.html")}
     if not links:
         raise ValueError(f"No command references were discovered for {publisher}")
+    resolved_aliases = {
+        spelling: next(iter(targets))
+        for spelling, targets in sorted(aliases.items())
+        if len(targets) == 1 and spelling not in links
+    }
     return {
         "publisher": publisher,
         "indexes": indexes,
@@ -170,6 +291,11 @@ def inventory(publisher: str) -> dict[str, str | list[dict[str, str]]]:
             {"selector": path, "url": url}
             for path, url in sorted(links.items())
         ],
+        "aliases": [
+            {"selector": spelling, "canonical": canonical, "url": links[canonical]}
+            for spelling, canonical in resolved_aliases.items()
+        ],
+        "unresolved_aliases": sorted(aliases.keys() - resolved_aliases.keys()),
     }
 
 
@@ -202,15 +328,24 @@ def merge_inventories(configuration: Path, inputs: list[str], revision: str) -> 
         unsupported = 0
         for entry in data["unreviewed"]:
             path, url = entry["selector"], entry["url"]
-            parts = path.split()
-            if not (1 <= len(parts) <= 6 and path == " ".join(parts)
-                    and all(SLUG.fullmatch(word) for word in parts) and allowed(url, publisher)):
+            if not (selector_words(path) and allowed(url, publisher)):
                 raise ValueError("Inventory contains an invalid operation reference")
-            if any(not word[0].isalpha() or len(word) > 64 for word in parts):
+            if not supported_selector(path):
                 unsupported += 1
                 continue
-            if not any(" ".join(parts[:end]) in reviewed for end in range(1, len(parts) + 1)):
+            if not reviewed_prefix(path, reviewed):
                 operations[path] = {"source": url, "unreviewed": True}
+        for entry in data.get("aliases", []):
+            spelling, canonical, url = entry["selector"], entry["canonical"], entry["url"]
+            if not (selector_words(spelling) and selector_words(canonical) and allowed(url, publisher)):
+                raise ValueError("Inventory contains an invalid alias reference")
+            target = operations.get(canonical)
+            if not supported_selector(spelling):
+                unsupported += 1
+                continue
+            if (target is not None and target.get("unreviewed") and target["source"] == url
+                    and spelling not in operations and not reviewed_prefix(spelling, reviewed)):
+                operations[spelling] = {"source": url, "unreviewed": True, "canonical": canonical}
         if unsupported:
             print(f"{publisher}: {unsupported} inventory paths need unsupported selector syntax", file=sys.stderr)
     return bundle
@@ -241,7 +376,11 @@ def main() -> None:
     if args.inventory:
         if args.scope or args.operation:
             parser.error("--inventory starts at the official root without a scope or operation")
-        print(json.dumps(inventory(args.publisher), indent=2))
+        try:
+            result = inventory(args.publisher)
+        except (OSError, KeyError, ValueError) as error:
+            parser.error(f"{args.publisher} inventory failed: {error}")
+        print(json.dumps(result, indent=2))
         return
     if args.publisher not in {"aws", "docker"} or not args.scope:
         parser.error("Directed review requires an AWS or Docker subcommand group; otherwise use --inventory")
