@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sys
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -395,6 +396,25 @@ class _FactWire:
             return tool_reply("explain_decision", {"prose": prose, "objection": None})
         if self.finalization == "direct" and "finalize" in tools:
             assert request["max_completion_tokens"] - request["thinking_token_budget"] == 4096
+            guidance = messages[-1]["content"]
+            assert "Keep it sharp. Write one short, complete sentence" in guidance
+            assert "Keep any condition that could change the decision." in guidance
+            finalize = next(tool["function"]["parameters"] for tool in request["tools"]
+                            if tool["function"]["name"] == "finalize")
+            fields = {}
+            for branch in finalize["properties"]["outcome"]["anyOf"]:
+                properties = branch["properties"]
+                if properties["label"]["type"] == "object":
+                    label = properties["label"]["properties"]
+                    fields.update(description=label["description"], rationale=label["rationale"],
+                                  grounding_rationale=properties["grounding_rationale"],
+                                  justification=properties["reasons"]["properties"]["membership"]["properties"]
+                                  ["justification"])
+                else:
+                    fields["failure_detail"] = properties["failure_detail"]
+            for name, field in fields.items():
+                ascii_only, russian = [int(n) + 1 for n in re.findall(r"\{1,(\d+)\}", field["pattern"])]
+                assert f"{name}: {russian} Russian / {ascii_only} ASCII" in guidance
         if parent_history:
             assert self.single_agent and b"Provisional booking interpretation" in raw
             assert row["grounding_passes"][0]["question"] is None

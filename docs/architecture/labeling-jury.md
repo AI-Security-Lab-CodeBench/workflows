@@ -319,7 +319,10 @@ that receipt to the final label. The evaluator reports the proposed axes and
 route separately from the original support, readability, and evidence-full
 scores. Prior archives remain readable. Fresh `--workflow single-agent`
 passes use the single wide `finalize` call by default; `--direct-finalization`
-remains an explicit spelling. Publication defaults to `jury`.
+remains an explicit spelling. Direct finalization receives the actual
+character limits for its prose fields and asks for one short, complete reason
+per field, keeping conditions that could change the decision. Publication
+defaults to `jury`.
 
 #### Search saved documents for a missing fact
 
