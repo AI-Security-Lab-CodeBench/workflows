@@ -45,7 +45,11 @@ class CommandSelectionTests(TestCase):
             b"- Show client version:\n\n`docker compose version`\n\n"
             b"- Invoke the version command with a flag from an unknown implementation:\n\n"
             b"`docker compose version --new-option`\n\n"
-            b"- List a plugin's entries:\n\n`docker unknown list`\n"
+            b"- List a plugin's entries:\n\n`docker unknown list`\n\n"
+            b"- List volumes using the long alias:\n\n`docker volume list`\n\n"
+            b"- Pass privileged service inventory to a helper:\n\n"
+            b"`sudo -n docker compose ps | fixture-reader`\n\n"
+            b"- Interrupted pipeline:\n\n`docker compose ps |`\n"
         ))
         source = "https://docs.example.org/cli"
         (risk,) = fixture.spec.rules.risks
@@ -57,6 +61,8 @@ class CommandSelectionTests(TestCase):
                     "ps": positive,
                     "compose ps": positive,
                     "compose version": {"source": source},
+                    "volume ls": positive,
+                    "volume list": positive,
                 }},
                 "kubectl": {"operations": {"get": positive}},
                 "terraform": {"operations": {"plan": positive}},
@@ -82,9 +88,14 @@ class CommandSelectionTests(TestCase):
         version_id = original_ids["docker compose version"]
         unknown_option_id = original_ids["docker compose version --new-option"]
         plugin_id = original_ids["docker unknown list"]
+        alias_id = original_ids["docker volume list"]
+        pipeline_id = original_ids["sudo -n docker compose ps | fixture-reader"]
+        invalid_id = original_ids["docker compose ps |"]
         assert version_id not in set(attempts["candidate_id"])
+        assert invalid_id not in set(attempts["candidate_id"])
         assert plugin_id in set(attempts["candidate_id"])
         assert unknown_option_id in set(attempts["candidate_id"])
+        assert {alias_id, pipeline_id} <= set(attempts["candidate_id"])
         assert set(attempts["candidate_id"]) == set(selected["candidate_id"])
         assert set(fixture.remote_rows) == set(attempts["candidate_id"])
         hints = {row["command"]: row["risk_candidates"] for row in frame_records(selected)}
@@ -95,8 +106,16 @@ class CommandSelectionTests(TestCase):
         assert hints["docker unknown list"] == []
         evidence = selected.attrs[COMMAND_SELECTION_EVIDENCE]
         assert evidence["rejected"][version_id] == "unrelated_cli_operations"
+        assert evidence["rejected"][invalid_id] == "parse"
         assert evidence["operation_admission"][plugin_id]["status"] == "unresolved"
         assert evidence["operation_admission"][unknown_option_id]["status"] == "unresolved"
+        assert evidence["operation_admission"][alias_id]["matches"][0]["selector"] == "volume list"
+        pipeline = evidence["operation_admission"][pipeline_id]
+        assert pipeline["status"] == "related"
+        assert pipeline["unresolved_calls"] == 1
+        assert pipeline["matches"] == [
+            {"start": 0, "end": len("sudo -n docker compose ps"), "program": "docker", "selector": "compose ps"},
+        ]
         allowed = set(filtered.loc[filtered["filter_decision"] == "eligible", "candidate_id"])
         assert selection_reconciles(allowed, selected)
         assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
