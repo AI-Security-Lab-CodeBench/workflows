@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -58,5 +59,29 @@ func TestLabelingUsesParsedInvocationsAndKnownOptionArity(t *testing.T) {
 	var invalid map[string]string
 	if err := decoder.Decode(&invalid); err != nil || invalid["error"] != "parse" {
 		t.Fatalf("invalid shell: %v, %v", invalid, err)
+	}
+}
+
+func TestLabelingFindsLongestSelectorInLargeCatalog(t *testing.T) {
+	selectors := []string{"tenant", "tenant inventory"}
+	for index := range 20_000 {
+		selectors = append(selectors, fmt.Sprintf("other service-%d", index))
+	}
+	var input, output bytes.Buffer
+	if err := json.NewEncoder(&input).Encode(map[string]cliSelectors{"orch": {Selectors: selectors}}); err != nil {
+		t.Fatal(err)
+	}
+	input.WriteString("\"orch tenant inventory demo\"\n")
+	if err := labelingStream(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	var row struct {
+		OperationCalls []operationCall `json:"operation_calls"`
+	}
+	if err := json.NewDecoder(&output).Decode(&row); err != nil {
+		t.Fatal(err)
+	}
+	if len(row.OperationCalls) != 1 || row.OperationCalls[0].Selector != "tenant inventory" {
+		t.Fatalf("expected the longest match, got %+v", row.OperationCalls)
 	}
 }

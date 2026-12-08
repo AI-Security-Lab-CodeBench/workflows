@@ -29,7 +29,7 @@ class LabelingPriorityTests(TestCase):
         home = Path(self.enterContext(TemporaryDirectory()))
         commands = (
             "fixture inspect", "fixture show", "fixture inspect | fixture scan",
-            "fixture scan", "fixture version", "fixture maybe", "fixture unknown", "another unknown",
+            "fixture scan", "fixture version", "fixture maybe", "fixture upcoming", "fixture unknown", "another unknown",
         )
         manual = "Inspect and scan show fixture resource inventory. Version reports only the client version."
         docs = "# Fixture\n\n" + "\n\n".join(f"- {manual}\n\n`{command}`" for command in commands)
@@ -48,13 +48,14 @@ class LabelingPriorityTests(TestCase):
                     "scan": related,
                     "version": {"source": source},
                     "maybe": {"source": source, "ambiguous": True},
+                    "upcoming": {"source": source, "unreviewed": True},
                 }},
                 **{util: {"operations": {"*": {"source": source}}} for util in ("docker", "kubectl", "terraform")},
             },
         })
         policy = PriorityScreen(
             screening_enabled=False,
-            subcommand_shortlist=SubcommandShortlist(limit=4, per_subcommand=1, unresolved_limit=1),
+            subcommand_shortlist=SubcommandShortlist(limit=5, per_subcommand=1, unresolved_limit=1),
             queries={risk.id: RetrievalQuery(objects="fixture inventory", actions="inspect scan")},
         )
         annotation = fixture.spec.annotation
@@ -73,14 +74,19 @@ class LabelingPriorityTests(TestCase):
         assert "fixture version" not in set(ranked.command)
         picked = ranked.loc[ranked.sample_position > 0].sort_values("sample_position")
         selected = set(picked.command)
-        assert "fixture maybe" in selected
+        assert {"fixture maybe", "fixture upcoming"} <= selected
+        variants = ranked.loc[ranked.command.isin({"fixture inspect", "fixture show"})]
+        best = variants.sort_values(["priority_score", "source_weight", "candidate_id"], ascending=[False, False, True])
+        assert best.iloc[0].command in selected or "fixture inspect | fixture scan" in selected
         assert len(selected & {"fixture inspect", "fixture show", "fixture inspect | fixture scan"}) == 1
         assert len(selected & {"fixture scan", "fixture inspect | fixture scan"}) == 1
         assert len(selected & {"fixture unknown", "another unknown"}) == 1
-        assert 3 <= len(picked) <= 4
+        assert 4 <= len(picked) <= 5
         assert list(picked.sample_position) == list(range(1, len(picked) + 1))
         receipt = ranked.attrs["ranking"]["subcommand_shortlist"]
-        assert receipt["selected_by_subcommand"] == {"fixture inspect": 1, "fixture maybe": 1, "fixture scan": 1}
+        assert receipt["selected_by_subcommand"] == {
+            "fixture inspect": 1, "fixture maybe": 1, "fixture scan": 1, "fixture upcoming": 1,
+        }
         assert receipt["selected_unresolved"] == 1
         attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
         assert set(picked.candidate_id) == set(attempts.candidate_id) == set(fixture.remote_rows)

@@ -54,9 +54,9 @@ def operation_admission(document: CommandAnalysis, catalog: LabelingOperationCat
         operation = cli.operations.get(call.selector) if cli else None
         if operation is None:
             raise IntegrityError("CLI match is outside the configured catalog")
-        if operation.families or operation.ambiguous:
+        if not operation.unrelated:
             quota_operations.add(f"{call.program} {operation.canonical or call.selector}")
-        if operation.ambiguous:
+        if operation.ambiguous or operation.unreviewed:
             unresolved += 1
         families.update(operation.families)
         matches.append({"start": call.start, "end": call.end, "program": call.program, "selector": call.selector})
