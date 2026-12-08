@@ -16,6 +16,8 @@ Family = Annotated[str, Field(pattern=r"^CAT-[1-9]\d*\.[1-9]\d*$")]
 class OperationReference(ConfigArtifact):
     source: Annotated[str, Field(pattern=r"^https://[^?#\s]+/?(?:#[^\s]+)?$")]
     families: list[Family] = Field(default_factory=list)
+    canonical: Selector | None = Field(default=None, exclude_if=lambda value: value is None)
+    ambiguous: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def public_reference(self) -> Self:
@@ -24,6 +26,8 @@ class OperationReference(ConfigArtifact):
             raise ValueError("An operation reference requires an HTTPS publisher URL")
         if len(set(self.families)) != len(self.families):
             raise ValueError("Operation reference families must be distinct")
+        if self.ambiguous and self.families:
+            raise ValueError("An ambiguous operation cannot assign a risk family")
         return self
 
 
@@ -37,8 +41,18 @@ class CLIReference(ConfigArtifact):
         options = (*self.switches, *self.values)
         if len(set(options)) != len(options):
             raise ValueError("A CLI option must have one declared arity")
-        if "*" in self.operations and (len(self.operations) != 1 or self.operations["*"].families):
+        if "*" in self.operations and (
+            len(self.operations) != 1 or self.operations["*"].families
+            or self.operations["*"].ambiguous or self.operations["*"].canonical is not None
+        ):
             raise ValueError("Only a fully unrelated CLI can use the whole-program selector")
+        for operation in self.operations.values():
+            if operation.canonical is None:
+                continue
+            target = self.operations.get(operation.canonical)
+            if (operation.canonical == "*" or target is None or target.canonical is not None
+                    or set(operation.families) != set(target.families) or operation.ambiguous != target.ambiguous):
+                raise ValueError("An alias must refer directly to a canonical operation with the same classification")
         return self
 
 
@@ -52,7 +66,10 @@ class LabelingOperationCatalog(ConfigArtifact):
                 "switches": list(cli.switches),
                 "values": list(cli.values),
                 "selectors": list(cli.operations),
-                "unrelated": [selector for selector, operation in cli.operations.items() if not operation.families],
+                "unrelated": [
+                    selector for selector, operation in cli.operations.items()
+                    if not operation.families and not operation.ambiguous
+                ],
             }
             for program, cli in self.programs.items()
         }

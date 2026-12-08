@@ -1,9 +1,9 @@
 from collections import Counter, defaultdict, deque
 
 from pandera.typing import DataFrame
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
-from codebench_pipeline.batch_labeling_config import ClusterSample
+from codebench_pipeline.batch_labeling_config import ClusterSample, SubcommandShortlist
 from codebench_pipeline.batch_labeling_ranked import priority_packets
 from codebench_pipeline.command_shortlist import score_operations
 from codebench_pipeline.dataframe_schemas import (
@@ -13,9 +13,13 @@ from codebench_pipeline.dataframe_schemas import (
     model_records,
     validated_frame,
 )
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE
 from codebench_pipeline.dataset_records import CandidateRecord, index_records
 from codebench_pipeline.stage_configuration import GuardedLabelingConfig
 from codebench_pipeline.storage import IntegrityError, fingerprint
+
+_ADMISSIONS = TypeAdapter(dict[str, dict[str, JsonValue]])
+_OPERATIONS = TypeAdapter(list[str])
 
 
 def cluster_sample_positions(
@@ -36,6 +40,41 @@ def cluster_sample_positions(
         if queue:
             queues.append(queue)
     return positions
+
+
+def subcommand_shortlist_positions(
+    records: list[dict[str, JsonValue]], admissions: dict[str, dict[str, JsonValue]], settings: SubcommandShortlist,
+) -> tuple[dict[str, int], dict[str, JsonValue]]:
+    positions: dict[str, int] = {}
+    counts: Counter[str] = Counter()
+    excluded = Counter[str]()
+    unresolved = 0
+    ordered = sorted(records, key=lambda row: (
+        -float(str(row["priority_score"])), -float(str(row.get("source_weight", 0))), str(row["candidate_id"]),
+    ))
+    for row in ordered:
+        identity = str(row["candidate_id"])
+        admission = admissions.get(identity)
+        if admission is None or admission.get("status") not in {"related", "unresolved"}:
+            raise IntegrityError("Subcommand shortlist requires catalog admission for every dedup winner")
+        operations = set(_OPERATIONS.validate_python(admission.get("quota_operations")))
+        if len(positions) == settings.limit:
+            excluded["total_limit"] += 1
+        elif not operations and unresolved >= settings.unresolved_limit:
+            excluded["unresolved_limit"] += 1
+        elif any(counts[operation] >= settings.per_subcommand for operation in operations):
+            excluded["subcommand_limit"] += 1
+        else:
+            positions[identity] = len(positions) + 1
+            counts.update(operations)
+            unresolved += not operations
+    return positions, {
+        **settings.model_dump(mode="json"),
+        "selected": len(positions),
+        "selected_by_subcommand": dict(sorted(counts.items())),
+        "selected_unresolved": unresolved,
+        "excluded": dict(sorted(excluded.items())),
+    }
 
 
 def rerank_commands(
@@ -77,5 +116,12 @@ def rerank_commands(
         table["sample_position"] = [positions.get(identity, 0) for identity in table["candidate_id"]]
         table = RerankedCommandsTable.validate(table)
         summary["cluster_sample"] = {**settings.model_dump(mode="json"), "selected": len(positions)}
+    if policy is not None and policy.subcommand_shortlist is not None:
+        selection = commands.attrs.get(COMMAND_SELECTION_EVIDENCE, {})
+        admissions = _ADMISSIONS.validate_python(selection.get("operation_admission"))
+        positions, receipt = subcommand_shortlist_positions(records, admissions, policy.subcommand_shortlist)
+        table["sample_position"] = [positions.get(identity, 0) for identity in table["candidate_id"]]
+        table = RerankedCommandsTable.validate(table)
+        summary["subcommand_shortlist"] = receipt
     table.attrs = {**commands.attrs, "ranking": summary}
     return table

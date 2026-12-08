@@ -185,6 +185,10 @@ class DatasetBuildSpec(StrictStageConfig):
     @model_validator(mode="after")
     def matching_collection_inputs(self) -> "DatasetBuildSpec":
         catalog = self.command_similarity.operation_catalog
+        batch = self.annotation.batch
+        priority = batch.priority_screen if batch is not None else None
+        if priority is not None and priority.subcommand_shortlist is not None and catalog is None:
+            raise ValueError("A subcommand shortlist requires a CLI catalog")
         if catalog is not None:
             known = {risk.id for risk in self.rules.risks}
             if any(set(operation.families) - known for cli in catalog.programs.values()

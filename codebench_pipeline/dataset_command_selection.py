@@ -34,6 +34,7 @@ class OperationAdmission:
     families: list[str]
     matches: list[dict[str, JsonValue]]
     unresolved_calls: int
+    quota_operations: list[str]
 
 
 def operation_admission(document: CommandAnalysis, catalog: LabelingOperationCatalog) -> OperationAdmission:
@@ -42,6 +43,7 @@ def operation_admission(document: CommandAnalysis, catalog: LabelingOperationCat
     if [(c.start, c.end) for c in document.operation_calls] != [(c.start, c.end) for c in document.calls]:
         raise IntegrityError("CLI catalog results do not account for every parsed call")
     families: set[str] = set()
+    quota_operations: set[str] = set()
     matches: list[dict[str, JsonValue]] = []
     unresolved = 0
     for call in document.operation_calls:
@@ -52,10 +54,14 @@ def operation_admission(document: CommandAnalysis, catalog: LabelingOperationCat
         operation = cli.operations.get(call.selector) if cli else None
         if operation is None:
             raise IntegrityError("CLI match is outside the configured catalog")
+        if operation.families or operation.ambiguous:
+            quota_operations.add(f"{call.program} {operation.canonical or call.selector}")
+        if operation.ambiguous:
+            unresolved += 1
         families.update(operation.families)
         matches.append({"start": call.start, "end": call.end, "program": call.program, "selector": call.selector})
     status = "related" if families else "unresolved" if unresolved or not matches else "unrelated"
-    return OperationAdmission(status, sorted(families), matches, unresolved)
+    return OperationAdmission(status, sorted(families), matches, unresolved, sorted(quota_operations))
 
 
 def select_commands(
@@ -84,6 +90,7 @@ def select_commands(
                 operation_evidence[identity] = {
                     "status": admission.status, "matches": list(admission.matches),
                     "unresolved_calls": admission.unresolved_calls,
+                    "quota_operations": list[JsonValue](admission.quota_operations),
                 }
                 if admission.status == "unrelated":
                     rejected[identity] = "unrelated_cli_operations"

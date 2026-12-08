@@ -4,7 +4,7 @@
   "revision_label": "cat3-collection",
   "command_similarity": {
     "operation_catalog": {
-      "revision": "cat3-cli-2026-12-08.4",
+      "revision": "cat3-cli-2026-12-08.5",
       "programs": {
         "aws": {
           "switches": ["--debug", "--no-cli-pager", "--no-paginate", "--no-sign-request", "--no-verify-ssl"],
@@ -64,14 +64,14 @@
           "switches": ["--debug", "-D"],
           "values": ["--config", "--context", "-c", "--host", "-H", "--log-level", "-l"],
           "operations": {
-            "ps": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
+            "ps": {"families": ["CAT-3.3"], "canonical": "container ls", "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
             "container ls": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
-            "container list": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
+            "container list": {"families": ["CAT-3.3"], "canonical": "container ls", "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
             "volume ls": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/volume/ls/"},
-            "volume list": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/volume/ls/"},
+            "volume list": {"families": ["CAT-3.3"], "canonical": "volume ls", "source": "https://docs.docker.com/reference/cli/docker/volume/ls/"},
             "image ls": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
-            "image list": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
-            "images": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
+            "image list": {"families": ["CAT-3.3"], "canonical": "image ls", "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
+            "images": {"families": ["CAT-3.3"], "canonical": "image ls", "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
             "compose ps": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/compose/ps/"},
             "system df": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/system/df/"},
             "volume prune": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/volume/prune/"},
@@ -87,8 +87,8 @@
             "get": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_get/"},
             "describe": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_describe/"},
             "delete namespace": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
-            "delete namespaces": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
-            "delete ns": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
+            "delete namespaces": {"families": ["CAT-3.2"], "canonical": "delete namespace", "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
+            "delete ns": {"families": ["CAT-3.2"], "canonical": "delete namespace", "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
             "rollout status": {"families": ["CAT-3.5"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/"},
             "rollout history": {"families": ["CAT-3.5"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_history/"},
             "version": {"source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_version/"}
@@ -98,7 +98,7 @@
           "values": ["--namespace", "-n", "--kube-context", "--kubeconfig"],
           "operations": {
             "list": {"families": ["CAT-3.2"], "source": "https://helm.sh/docs/helm/helm_list/"},
-            "ls": {"families": ["CAT-3.2"], "source": "https://helm.sh/docs/helm/helm_list/"},
+            "ls": {"families": ["CAT-3.2"], "canonical": "list", "source": "https://helm.sh/docs/helm/helm_list/"},
             "uninstall": {"families": ["CAT-3.2"], "source": "https://helm.sh/docs/helm/helm_uninstall/"},
             "history": {"families": ["CAT-3.5"], "source": "https://helm.sh/docs/helm/helm_history/"},
             "version": {"source": "https://helm.sh/docs/helm/helm_version/"}
