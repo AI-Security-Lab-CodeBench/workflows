@@ -48,6 +48,11 @@ class LabelingOperationCatalog(ConfigArtifact):
 
     def native_selectors(self) -> dict[str, JsonValue]:
         return {
-            program: {"switches": list(cli.switches), "values": list(cli.values), "selectors": list(cli.operations)}
+            program: {
+                "switches": list(cli.switches),
+                "values": list(cli.values),
+                "selectors": list(cli.operations),
+                "unrelated": [selector for selector, operation in cli.operations.items() if not operation.families],
+            }
             for program, cli in self.programs.items()
         }

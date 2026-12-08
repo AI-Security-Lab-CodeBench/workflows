@@ -17,6 +17,7 @@ type cliSelectors struct {
 	Switches  []string `json:"switches"`
 	Values    []string `json:"values"`
 	Selectors []string `json:"selectors"`
+	Unrelated []string `json:"unrelated"`
 }
 
 type operationCall struct {
@@ -77,6 +78,10 @@ func labelingStream(in io.Reader, out io.Writer) error {
 						match.Selector = path
 					}
 				}
+				if match.Selector != "*" && slices.Contains(syntax.Unrelated, match.Selector) &&
+					!hasKnownOptions(words[1:], syntax) {
+					match.Selector = ""
+				}
 			}
 			// Only registered command spellings leave the matcher; unresolved
 			// rows cannot leak argv or environment values in receipts.
@@ -116,6 +121,29 @@ func invocationPath(words []analyze.Word, syntax cliSelectors) string {
 		words = words[skip:]
 	}
 	return strings.Join(path, " ")
+}
+
+// An exclusion needs more than a path match: a trailing option or expansion
+// could ask the CLI to perform an operation outside the documented selector.
+func hasKnownOptions(words []analyze.Word, syntax cliSelectors) bool {
+	for len(words) > 0 {
+		word := words[0]
+		if !word.Static {
+			return false
+		}
+		if word.Value == "--" {
+			return true
+		}
+		count := 1
+		if strings.HasPrefix(word.Value, "-") && word.Value != "-" {
+			count = optionLength(words, syntax.Switches, syntax.Values)
+			if count == 0 {
+				return false
+			}
+		}
+		words = words[count:]
+	}
+	return true
 }
 
 func optionLength(words []analyze.Word, switches, valued []string) int {

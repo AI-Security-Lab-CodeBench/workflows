@@ -4,7 +4,7 @@
   "revision_label": "cat3-collection",
   "command_similarity": {
     "operation_catalog": {
-      "revision": "cat3-cli-2026-12-08.3",
+      "revision": "cat3-cli-2026-12-08.4",
       "programs": {
         "aws": {
           "switches": ["--debug", "--no-cli-pager", "--no-paginate", "--no-sign-request", "--no-verify-ssl"],
@@ -24,7 +24,7 @@
             "ec2 describe-instance-type-offerings": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-instance-type-offerings.html"},
             "ec2 describe-regions": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-regions.html"},
             "ec2 describe-availability-zones": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-availability-zones.html"},
-            "ec2 describe-tags": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-tags.html"},
+            "ec2 describe-tags": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-tags.html"},
             "cloudformation list-stacks": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/list-stacks.html"},
             "cloudformation describe-stacks": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/describe-stacks.html"},
             "cloudformation validate-template": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/validate-template.html"},
