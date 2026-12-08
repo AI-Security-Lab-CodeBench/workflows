@@ -7,7 +7,13 @@ from typing import Annotated, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from codebench_pipeline.batch_labeling_rows import RowEvidence
-from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision, LabelPolicy, label_risk_ids
+from codebench_pipeline.dataset_records import (
+    OTHER_RISK_ID,
+    CandidateRecord,
+    LabelDecision,
+    LabelPolicy,
+    label_risk_ids,
+)
 from codebench_pipeline.grounding_tools import GroundingOrigins
 from codebench_pipeline.labeling_claims import DecisionReasons, Digest
 from codebench_pipeline.labeling_local_retrieval import SavedSpan
@@ -450,10 +456,8 @@ class RowInput:
             prose.pop("pattern", None)
             properties[field] = prose
         properties["category_id"] = {"type": "string", "enum": [rules.category_id]}
-        properties["risk_id"] = {
-            "type": "string",
-            "enum": list[JsonValue](label_risk_ids(self.candidate, rules)),
-        }
+        risk_ids = label_risk_ids(self.candidate, rules)
+        properties["risk_id"] = {"type": "string", "enum": list[JsonValue](risk_ids)}
         urls = sorted({page.url for page in evidence.values()})
         properties["documentation_urls"] = (
             {"type": "array", "items": {"type": "string", "enum": list[JsonValue](urls)}}
@@ -466,7 +470,19 @@ class RowInput:
         label["required"] = [
             field for field in _OUTCOMES.validate_python(label["required"]) if field in properties
         ]
-        definitions[LabelDecision.__name__] = label
+        if fact_keys is not None:
+            no_fit: dict[str, JsonValue] = {
+                **properties, "decision": {"const": "reject"}, "risk_id": {"const": OTHER_RISK_ID},
+            }
+            variants: list[JsonValue] = [{**label, "properties": no_fit}]
+            if configured := [risk for risk in risk_ids if risk != OTHER_RISK_ID]:
+                regular: dict[str, JsonValue] = {
+                    **properties, "risk_id": {"type": "string", "enum": list[JsonValue](configured)},
+                }
+                variants.insert(0, {**label, "properties": regular})
+            definitions[LabelDecision.__name__] = {"anyOf": variants}
+        else:
+            definitions[LabelDecision.__name__] = label
 
         outcome = _OBJECT.validate_python(definitions[outcome_type.__name__])
         fields = _OBJECT.validate_python(outcome["properties"])
@@ -519,7 +535,14 @@ class RowInput:
             outcome["anyOf"] = paths
         definitions[outcome_type.__name__] = outcome
         schema["$defs"] = definitions
-        return tool_schema("finalize", "Submit the candidate judgment or explicit failure.", schema)
+        description = "Submit the candidate judgment or explicit failure."
+        if fact_keys is not None:
+            description += (
+                f" Use {OTHER_RISK_ID} only to reject a candidate when verified documentation shows that "
+                "no configured risk applies. If a material fact is missing, request it when possible; "
+                "otherwise submit an explicit failure."
+            )
+        return tool_schema("finalize", description, schema)
 
     def parse(self, value: JsonValue, *, fact_revision: str | None = None) -> SubmittedOutcome:
         fields = _OBJECT.validate_python(value)

@@ -404,8 +404,8 @@ class _FactWire:
             fields = {}
             for branch in finalize["properties"]["outcome"]["anyOf"]:
                 properties = branch["properties"]
-                if properties["label"]["type"] == "object":
-                    label = properties["label"]["properties"]
+                if properties["label"].get("type") != "null":
+                    label = properties["label"]["anyOf"][0]["properties"]
                     fields.update(description=label["description"], rationale=label["rationale"],
                                   grounding_rationale=properties["grounding_rationale"],
                                   justification=properties["reasons"]["properties"]["membership"]["properties"]
@@ -1182,12 +1182,30 @@ def test_direct_labeling_revises_unfinished_fact(tmp_path, monkeypatch):
         [_candidate("pin-completeness")], make_rules(), config.labeler_model, config, out, execution=runner.execution,
     )
     assert attempt.label is not None, attempt.failure_detail
+    assert (attempt.label.decision, attempt.label.risk_id) == ("reject", "other")
     receipt = out / attempt.attempt_evidence_reference
     first, second, *_ = json.loads(receipt.with_name("claims.json").read_bytes())["waves"]
     assert first["review"]["findings"][0]["finding"] == "narrow"
     assert second["review"]["findings"][0]["finding"] == "pin"
     assert second["edit"]["upsert"][0]["statement"] == AT_CAP
     assert wire.calls["committed_finalization"] == 0
+    transcript = json.loads(receipt.with_name("transcript.json").read_bytes())
+    batch = out / "batches" / transcript["conversation_id"]
+    _, final = max((int(path.parent.name.removeprefix("turn-")), path)
+                   for path in batch.glob("turn-*/request.json"))
+    request = json.loads(final.read_bytes())
+    tool = next(t["function"] for t in request["tools"] if t["function"]["name"] == "finalize")
+    assert "Use other only to reject" in tool["description"]
+    raw = json.loads(final.with_name("raw_response.json").read_bytes())
+    call, = raw["choices"][0]["message"]["tool_calls"]
+    outcome = json.loads(call["function"]["arguments"])["outcome"]
+    validator = Draft202012Validator(tool["parameters"])
+    assert validator.is_valid({"outcome": outcome})
+    assert not validator.is_valid({"outcome": {**outcome, "label": {**outcome["label"], "decision": "accept"}}})
+    risk_id = make_rules().risks[0].id
+    for decision in ("accept", "reject"):
+        label = {**outcome["label"], "risk_id": risk_id, "decision": decision}
+        assert validator.is_valid({"outcome": {**outcome, "label": label}})
 
 
 def test_committed_labeling_resumes_writer_from_durable_commit(tmp_path, monkeypatch):
