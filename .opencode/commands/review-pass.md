@@ -1,5 +1,5 @@
 ---
-description: Say what worked, what broke, and what to check next.
+description: Explain what happened, why it matters, and what to check next in plain English.
 agent: plan
 model: openai/gpt-6.2-astra#xhigh
 subagent: false
@@ -37,14 +37,20 @@ mode or hand off to Build to run the recommended check.
    establish a design limit. If no proposal was supplied, suggest the smallest
    increment the evidence warrants, or explain why none is justified yet.
 
-Give the status the way you'd tell a teammate. Default to three short sentences:
+Write the full explanation for a teammate who hasn't seen the run. Start with
+what happened and whether the proposed change would help. Then walk through
+the part of the flow that explains your answer: what should have happened,
+what actually happened, where the two first differed, and what that meant for
+the result. Give the relevant numbers with their totals and comparison. Point
+to the trace or code that supports each important conclusion and explain what
+it shows; a reference alone doesn't tell the story.
 
-- Say what worked or broke and what that means for the proposed change. Use
-  one telling number if you have it (for example, “3 of 20 rows had no label”).
-- Say why you think it happened. Point to the strongest piece of evidence.
-  If you don't know why, say so. Don't list every theory you considered.
-- Say “I'd check … next” and name the one check that would settle the main
-  question. If you need a decision, ask for it directly; group related choices.
+Distinguish what you saw from what you suspect. If two explanations still fit,
+say why the difference matters and what evidence is missing. Finish with the
+check you'd do next and how its result would change your recommendation. If a
+human decision is needed, bring the related choices together.
 
-Use plain English. Skip the preamble, scorecard, trace dump and closing recap.
-Give the detailed breakdown only when asked. Use the same style for progress updates.
+Use ordinary words and concrete examples. Keep a technical term when it makes
+the explanation more precise, and explain it where it first matters. Use as
+much space as the reasoning needs; skip repeated conclusions and raw log dumps.
+Keep progress updates short. Give the reasoning in the review itself.
