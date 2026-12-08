@@ -59,6 +59,7 @@ from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS
 from codebench_pipeline.dataset_assets_annotations import annotation_assets
 from codebench_pipeline.dataset_config import PublicationConfig, require_declared_annotation
 from codebench_pipeline.dataset_registry import DatasetRegistry
+from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.dataset_tables import publication
 from codebench_pipeline.definitions import build_definitions, dataset_run_config
 from codebench_pipeline.finalization_table_asset import FINALIZATION_TABLE_IO, LabelingInput
@@ -200,11 +201,12 @@ class LabelingTableTests(unittest.TestCase):
             update={"annotation": spec.annotation.model_copy(update={"batch": batch, "workers": 1})}
         )
         DatasetRegistry(home).register(spec)
+        partition = spec.rules.category_id
+        refresh_registered_configuration(spec.dataset_id, home)
         cycle = NativeDatasetCycle(home)
         with dataset_instance(home) as instance:
-            self.refresh(cycle, instance, spec.dataset_id)
-            preparation = cycle.drain(instance, prepare_only=True, partition=spec.dataset_id)
-            self.assertIn("filtered_commands", preparation)
+            preparation = cycle.drain(instance, prepare_only=True, partition=partition)
+            self.assertIn("deduplicated_commands", preparation)
 
         requests: list[str] = []
         interrupted = False
@@ -226,7 +228,7 @@ class LabelingTableTests(unittest.TestCase):
             return fixture.infer(url, body, key, timeout, capacity, path)
 
         asset_key = AssetKey(["datasets", "labeling_attempts"])
-        selection = configured_selection([asset_key])
+        selection = configured_selection([AssetKey(["datasets", "reranked_commands"]), asset_key])
         with (
             dataset_instance(home) as instance,
             patch("codebench_pipeline.batch_labeling.guarded_complete", side_effect=infer),
@@ -240,14 +242,14 @@ class LabelingTableTests(unittest.TestCase):
                     native_job,
                     instance=instance,
                     reexecution_options=ReexecutionOptions.from_failure(run_id, instance),
-                    tags={PARTITION_NAME_TAG: spec.dataset_id, RESUME_RETRY_TAG: "true"},
+                    tags={PARTITION_NAME_TAG: partition, RESUME_RETRY_TAG: "true"},
                     raise_on_error=False,
                 )
 
             def materialize_labeling():
                 return job.execute_in_process(
                     instance=instance,
-                    partition_key=spec.dataset_id,
+                    partition_key=partition,
                     asset_selection=selection,
                     run_config=dataset_run_config(spec),
                     raise_on_error=False,
@@ -271,13 +273,13 @@ class LabelingTableTests(unittest.TestCase):
             (failure,) = [
                 item.asset_observation
                 for item in instance.fetch_observations(
-                    AssetRecordsFilter(asset_key=asset_key, asset_partitions=[spec.dataset_id]), limit=10
+                    AssetRecordsFilter(asset_key=asset_key, asset_partitions=[partition]), limit=10
                 ).records
                 if item.run_id == failed.run_id and item.asset_observation is not None
             ]
             failed_attempt_id = failure.metadata["inference_attempt"].value
             signature = recovered_event.metadata["input_fingerprint"].value
-            prefix = f"{spec.dataset_id}/labeling_attempts/{signature}/{failed_attempt_id}"
+            prefix = f"{partition}/labeling_attempts/{signature}/{failed_attempt_id}"
             storage = DataFrameIOManager(storage=DatasetRegistry(home).storage(spec.dataset_id))
             retained = json.loads(storage.read_evidence(f"{prefix}/receipts.json"))
             self.assertTrue(retained)
@@ -290,7 +292,7 @@ class LabelingTableTests(unittest.TestCase):
             )
             self.assertFalse(storage.exists(f"{prefix}/evidence-index.json"))
             self.assertEqual(requests, fresh_requests[1:])
-            downstream = cycle.drain(instance, partition=spec.dataset_id)
+            downstream = cycle.drain(instance, partition=partition)
             self.assertIn("proposed_annotations", downstream)
             self.assertNotIn("labeling_attempts", downstream)
             self.assertEqual(requests, fresh_requests[1:])
@@ -301,7 +303,7 @@ class LabelingTableTests(unittest.TestCase):
                 native_job,
                 instance=instance,
                 reexecution_options=ReexecutionOptions(failed.run_id),
-                tags={PARTITION_NAME_TAG: spec.dataset_id},
+                tags={PARTITION_NAME_TAG: partition},
                 raise_on_error=False,
             )
             self.assertTrue(explicit.success)
@@ -309,9 +311,14 @@ class LabelingTableTests(unittest.TestCase):
             (event,) = explicit.asset_materializations_for_node("datasets__labeling_attempts")
             self.assertFalse(event.metadata["cache_hit"].value)
 
+            handle_output = FinalizationTableIO.handle_output
+
             def interrupt_publication(
-                _manager: FinalizationTableIO, context: OutputContext, _table: pd.DataFrame
+                manager: FinalizationTableIO, context: OutputContext, table: pd.DataFrame
             ) -> Iterator[DagsterEvent]:
+                if context.asset_key != asset_key:
+                    handle_output(manager, context, table)
+                    return
                 yield DagsterEvent.asset_materialization(
                     context.step_context,
                     AssetMaterialization(
@@ -328,10 +335,10 @@ class LabelingTableTests(unittest.TestCase):
             self.assertFalse(draft.success)
             self.assertCountEqual(requests, candidates)
             (raw,) = instance.fetch_materializations(
-                AssetRecordsFilter(asset_key=asset_key, asset_partitions=[spec.dataset_id]), limit=1
+                AssetRecordsFilter(asset_key=asset_key, asset_partitions=[partition]), limit=1
             ).records
             self.assertEqual(raw.run_id, draft.run_id)
-            completion = resolve_labeling_completion(instance, asset_key, spec.dataset_id)
+            completion = resolve_labeling_completion(instance, asset_key, partition)
             assert completion is not None
             record, reference = completion
             self.assertEqual(record.run_id, explicit.run_id)
