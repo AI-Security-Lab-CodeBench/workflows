@@ -238,7 +238,20 @@ identify its risk and operation cluster. Filter on a family and page by ascendin
 interleaves the family queues; `unassigned` retains ambiguous rows. The labeler
 consumes these saved scores and clusters and adjusts scheduling using grounded credits.
 
-**Bounded labeling runs.** To try 200 commands, add this field to
+**CAT-3 subcommand shortlist.** `labeling.batch.priority_screen.subcommand_shortlist`
+defaults to 4,000 ranked rows (maximum 5,000), up to 20 per canonical
+subcommand, and up to 20 rows with no recognized eligible subcommand.
+Pick the highest priority scores first, breaking ties by source trust and
+stable ID. Documented aliases share a quota. A pipeline uses one slot in
+each distinct relevant or explicitly ambiguous subcommand it contains.
+An ambiguous catalog entry stays eligible without contributing a risk hint.
+If the caps prevent filling the shortlist, leave the remaining slots empty.
+The reranked table keeps every dedup winner and records the admitted order
+in `sample_position` (zero is outside the cohort) and the quota counts in its
+ranking receipt. Only the admitted IDs reach labeling or release accounting.
+
+**Seeded labeling samples.** As an alternative to the subcommand shortlist,
+to try 200 commands add this field to
 `labeling.batch.priority_screen` in the dataset registration:
 
 ```json

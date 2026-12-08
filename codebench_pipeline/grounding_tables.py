@@ -149,9 +149,14 @@ class GuardedLabeling:
     ) -> DataFrame[LabelingAttemptsTable]:
         eligible = commands.loc[commands["filter_decision"] == "eligible"]
         policy = self.batch.priority_screen
-        if policy is not None and policy.cluster_sample is not None:
+        if policy is not None and (policy.cluster_sample is not None or policy.subcommand_shortlist is not None):
             if "sample_position" not in eligible:
-                raise IntegrityError("Materialize the configured cluster sample before labeling")
+                raise IntegrityError("Materialize the configured labeling cohort before labeling")
+            if policy.subcommand_shortlist is not None:
+                receipt = commands.attrs.get("ranking", {}).get("subcommand_shortlist", {})
+                if any(receipt.get(key) != value
+                       for key, value in policy.subcommand_shortlist.model_dump(mode="json").items()):
+                    raise IntegrityError("The ranked labeling cohort does not match the configured shortlist")
             eligible = eligible.loc[eligible["sample_position"] > 0]
         candidates = model_records(eligible, CandidateRecord)
         if candidates and "source_weight" not in eligible:

@@ -45,13 +45,26 @@ class ClusterSample(ConfigArtifact):
     seed: int = 0
 
 
+class SubcommandShortlist(ConfigArtifact):
+    limit: int = Field(default=4000, ge=1, le=5000)
+    per_subcommand: int = Field(default=20, ge=1)
+    unresolved_limit: int = Field(default=20, ge=0)
+
+
 class PriorityScreen(OperationRanking):
     cluster_sample: ClusterSample | None = Field(default=None, exclude_if=lambda value: value is None)
+    subcommand_shortlist: SubcommandShortlist | None = Field(default=None, exclude_if=lambda value: value is None)
     screening_enabled: bool = Field(default=True, exclude_if=lambda enabled: enabled)
     target_per_subrisk: int = Field(default=250, ge=1)
     maximum_rows: int = Field(default=128, ge=1)
     # Accept legacy gate registrations; the labeling runner always revisits low-priority rows.
     mode: Literal["prioritize", "gate"] = "prioritize"
+
+    @model_validator(mode="after")
+    def one_cohort(self) -> "PriorityScreen":
+        if self.cluster_sample is not None and self.subcommand_shortlist is not None:
+            raise ValueError("Choose either a cluster sample or a subcommand shortlist")
+        return self
 
 
 class BatchPromptConfig(TypedConfig):

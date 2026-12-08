@@ -183,6 +183,7 @@ def reconciled_counts(
         if not selection_reconciles(filter_ids, selected):
             raise HumanReviewError("stale", "Command selection evidence does not reconcile with the filter")
     not_sampled = 0
+    shortlist = False
     if "reranked_commands" in inputs.resolved.manifest.references:
         ranked = RerankedCommandsTable.validate(inputs.frame("reranked_commands"))
         if _identity_set(ranked) != selected_ids:
@@ -191,6 +192,7 @@ def reconciled_counts(
             sampled = ranked.loc[ranked["sample_position"] > 0]
             selected_ids = _identity_set(sampled)
             not_sampled = len(ranked) - len(sampled)
+            shortlist = "subcommand_shortlist" in ranked.attrs.get("ranking", {})
     if (
         _identity_set(merged) != _identity_set(filtered)
         or selected_ids != attempts_ids
@@ -229,7 +231,7 @@ def reconciled_counts(
         "candidates": len(merged),
         "eligible_to_label": len(attempts),
         "removed_before_labeling": len(filter_ids) - len(selected_ids),
-        **({"outside_cluster_sample": not_sampled} if not_sampled else {}),
+        **({"outside_subcommand_shortlist" if shortlist else "outside_cluster_sample": not_sampled} if not_sampled else {}),
         "filter_decisions": {str(k): int(v) for k, v in filtered["filter_decision"].value_counts().items()},
         "supported": len(proposed),
         "unsupported": len(failures) - deferred - screened_out - pending,

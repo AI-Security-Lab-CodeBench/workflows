@@ -11,19 +11,78 @@ from native_dataset_cycle import NativeDatasetCycle
 from test_batch_labeling import live_mcp_fixture, tool_reply
 from test_dataset_rules import make_rules
 
-from codebench_pipeline.batch_labeling_config import ClusterSample, PriorityScreen
+from codebench_pipeline.batch_labeling_config import ClusterSample, PriorityScreen, SubcommandShortlist
 from codebench_pipeline.batch_labeling_protocol import SubmittedLabel
-from codebench_pipeline.command_shortlist import RetrievalQuery, score_operations
+from codebench_pipeline.command_shortlist import CommandSelectionSettings, RetrievalQuery, score_operations
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, RerankedCommandsTable, frame_records
 from codebench_pipeline.dataset_config import require_declared_annotation
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
+from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
 from codebench_pipeline.openai_transport import HTTPResponse
 from codebench_pipeline.runtime_instance import dataset_instance
 
 
 class LabelingPriorityTests(TestCase):
+    def test_subcommand_shortlist_caps_aliases_and_reaches_release(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        commands = (
+            "fixture inspect", "fixture show", "fixture inspect | fixture scan",
+            "fixture scan", "fixture version", "fixture maybe", "fixture unknown", "another unknown",
+        )
+        manual = "Inspect and scan show fixture resource inventory. Version reports only the client version."
+        docs = "# Fixture\n\n" + "\n\n".join(f"- {manual}\n\n`{command}`" for command in commands)
+        fixture = LabelingFixture(self, home, native=True, documentation_corpus=docs.encode())
+        self.enterContext(live_mcp_fixture({LIVE_URL: "\n\n".join([manual, *LIVE_QUOTES.values()])}))
+        self.enterContext(patch.dict(LIVE_QUOTES, dict.fromkeys(commands, manual)))
+        risk = fixture.rules.risks[0]
+        source = "https://docs.example.org/fixture"
+        related = {"source": source, "families": [risk.id]}
+        catalog = LabelingOperationCatalog.model_validate({
+            "revision": "synthetic",
+            "programs": {"fixture": {"operations": {
+                "inspect": related,
+                "show": {**related, "canonical": "inspect"},
+                "scan": related,
+                "version": {"source": source},
+                "maybe": {"source": source, "ambiguous": True},
+            }}},
+        })
+        policy = PriorityScreen(
+            screening_enabled=False,
+            subcommand_shortlist=SubcommandShortlist(limit=4, per_subcommand=1, unresolved_limit=1),
+            queries={risk.id: RetrievalQuery(objects="fixture inventory", actions="inspect scan")},
+        )
+        annotation = fixture.spec.annotation
+        batch = require_declared_annotation(annotation).model_copy(update={"priority_screen": policy})
+        spec = fixture.spec.model_copy(update={
+            "annotation": annotation.model_copy(update={"batch": batch}),
+            "command_similarity": CommandSelectionSettings(operation_catalog=catalog),
+        })
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        NativeDatasetCycle(home).drain(instance, partition=spec.rules.category_id)
+        data = DatasetDataService(home, instance)
+
+        ranked = RerankedCommandsTable.validate(data.read_current(spec.dataset_id, "reranked_commands").value)
+        assert "fixture version" not in set(ranked.command)
+        picked = ranked.loc[ranked.sample_position > 0].sort_values("sample_position")
+        selected = set(picked.command)
+        assert "fixture maybe" in selected
+        assert len(selected & {"fixture inspect", "fixture show", "fixture inspect | fixture scan"}) == 1
+        assert len(selected & {"fixture scan", "fixture inspect | fixture scan"}) == 1
+        assert len(selected & {"fixture unknown", "another unknown"}) == 1
+        assert 3 <= len(picked) <= 4
+        assert list(picked.sample_position) == list(range(1, len(picked) + 1))
+        receipt = ranked.attrs["ranking"]["subcommand_shortlist"]
+        assert receipt["selected_by_subcommand"] == {"fixture inspect": 1, "fixture maybe": 1, "fixture scan": 1}
+        assert receipt["selected_unresolved"] == 1
+        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        assert set(picked.candidate_id) == set(attempts.candidate_id) == set(fixture.remote_rows)
+        assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
+
     def test_200_cluster_sample_reaches_screen_and_grounded_labels(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         probes = [f"probe-{i:03d} inspect --{view}" for i in range(110) for view in ("brief", "full", "wide")]
