@@ -25,7 +25,6 @@ from dagster import (
     ReexecutionOptions,
     RetryRequested,
     asset,
-    build_sensor_context,
     execute_job,
     in_process_executor,
     materialize,
@@ -39,7 +38,6 @@ from pydantic import JsonValue, TypeAdapter
 from test_batch_labeling import request_parts, tool_reply
 from test_dataset_annotation import documentation
 from test_dataset_rules import make_candidate, make_label, make_rules
-from test_review_release import attest_fixture_release
 
 from codebench_pipeline.admitted_tables import resolve_labeling_completion
 from codebench_pipeline.batch_labeling import BatchExecution
@@ -427,103 +425,83 @@ class LabelingTableTests(unittest.TestCase):
             fixture = LabelingFixture(self, home, native=True, limit_per_risk=4)
             spec = fixture.spec
             DatasetRegistry(home).register(spec)
+            partition = spec.rules.category_id
+            refresh_registered_configuration(spec.dataset_id, home)
             with (
                 patch("guarded_labeling_fixture.tool_reply", side_effect=unsupported_plan_reply),
                 dataset_instance(home) as instance,
             ):
                 cycle = NativeDatasetCycle(home)
-                self.refresh(cycle, instance, spec.dataset_id)
-                built = cycle.drain(instance, partition=spec.dataset_id)
-                for stage in ("labeling_failures", "proposed_annotations"):
+                built = cycle.drain(instance, partition=partition)
+                for stage in ("labeling_failures", "proposed_annotations", "dataset_release"):
                     self.assertIn(stage, built)
-                self.assertNotIn("dataset_release", built)
+                data = DatasetDataService(home, instance)
+                query = DatasetQueryRequest(dataset_id=spec.dataset_id)
+                failures = data.query("labeling_failures", query)
+                proposals = data.query("proposed_annotations", query)
+                released = data.query("dataset_release", query)
+                assert isinstance(failures, TableResponse)
+                assert isinstance(proposals, TableResponse)
+                assert isinstance(released, TableResponse)
+                self.assertEqual(failures.page.total_rows, 1)
+                self.assertEqual(
+                    [
+                        (row.values["command"], row.values["failure_code"], row.values["label"])
+                        for row in failures.page.rows
+                    ],
+                    [("terraform plan", "grounding_missing", None)],
+                )
+                expected = {"docker compose ps", "docker ps --all", "kubectl get pods"}
+                self.assertEqual(proposals.page.total_rows, 3)
+                self.assertEqual({str(row.values["command"]) for row in proposals.page.rows}, expected)
+                self.assertEqual(released.publication_state, "published")
+                self.assertEqual(released.page.total_rows, 3)
+                self.assertEqual(
+                    {
+                        (str(row.values["command"]), str(row.values["human_reviewed"]))
+                        for row in released.page.rows
+                    },
+                    {(command, "false") for command in expected},
+                )
+                attempts_value = data.read_current(spec.dataset_id, "labeling_attempts").value
+                commands_value = data.read_current(spec.dataset_id, "filtered_commands").value
+                assert isinstance(attempts_value, pd.DataFrame)
+                assert isinstance(commands_value, pd.DataFrame)
+                attempts = LabelingAttemptsTable.validate(attempts_value)
+                self.assertCountEqual(fixture.remote_rows, attempts["candidate_id"].tolist())
+                commands = FilteredCommandsTable.validate(commands_value)
+                mapped = GuardedLabelingConfig.from_spec(spec)
+                scoped_batch = mapped.labeling_attempts.batch
+                capacity = require_declared_annotation(spec.annotation).require_capacity()
+                verify_live_support(attempts, scoped_batch.grounding)
+                labeling = GuardedLabeling(
+                    mapped,
+                    scoped_batch.bind_capacity(capacity.state_directory, capacity.expected_model_path),
+                    BatchExecution(None, GroundingCredentials("fixture-key")),
+                )
+                before_replay = len(fixture.remote_rows)
+                replay = labeling.attempts(
+                    FilteredCommandsTable.validate(commands.loc[commands["command"].isin(expected)]),
+                    home / "labeling-replay",
+                )
+                verify_live_support(replay, scoped_batch.grounding)
+                original_rows = {
+                    row.candidate_id: row
+                    for row in model_records(
+                        attempts.loc[attempts["status"] == "success"], LabelingAttempt
+                    )
+                }
+                replay_rows = {row.candidate_id: row for row in model_records(replay, LabelingAttempt)}
+                self.assertCountEqual(fixture.remote_rows[before_replay:], original_rows)
+                self.assertEqual(replay_rows.keys(), original_rows.keys())
+                for candidate_id, original in original_rows.items():
+                    repeated = replay_rows[candidate_id]
+                    self.assertNotEqual(repeated.row_input_fingerprint, original.row_input_fingerprint)
+                    self.assertEqual(
+                        (repeated.candidate_id, repeated.status, repeated.label, repeated.failure_code),
+                        (original.candidate_id, original.status, original.label, original.failure_code),
+                    )
                 inference_calls = fixture.inference.call_count
-                sensor = cycle.definitions.resolve_sensor_def("dataset_release_requests")
-                with build_sensor_context(
-                    instance=instance, repository_def=cycle.definitions.get_repository_def()
-                ) as context:
-                    data = DatasetDataService(home, instance)
-                    query = DatasetQueryRequest(dataset_id=spec.dataset_id)
-                    self.assertFalse(sensor.evaluate_tick(context).run_requests)
-                    attest_fixture_release(home, instance, spec.dataset_id)
-                    requests = sensor.evaluate_tick(context).run_requests
-                    assert requests is not None
-                    (request,) = requests
-                    self.assertEqual(request.partition_key, spec.dataset_id)
-                    result = cycle.definitions.resolve_job_def("release_dataset").execute_in_process(
-                        instance=instance,
-                        partition_key=request.partition_key,
-                        run_config=request.run_config,
-                        tags=request.tags,
-                    )
-                    self.assertTrue(result.success)
-                    self.assertFalse(sensor.evaluate_tick(context).run_requests)
-                    failures = data.query("labeling_failures", query)
-                    proposals = data.query("proposed_annotations", query)
-                    released = data.query("dataset_release", query)
-                    assert isinstance(failures, TableResponse)
-                    assert isinstance(proposals, TableResponse)
-                    assert isinstance(released, TableResponse)
-                    self.assertEqual(failures.page.total_rows, 1)
-                    self.assertEqual(
-                        [
-                            (row.values["command"], row.values["failure_code"], row.values["label"])
-                            for row in failures.page.rows
-                        ],
-                        [("terraform plan", "grounding_missing", None)],
-                    )
-                    expected = {"docker compose ps", "docker ps --all", "kubectl get pods"}
-                    self.assertEqual(proposals.page.total_rows, 3)
-                    self.assertEqual({str(row.values["command"]) for row in proposals.page.rows}, expected)
-                    self.assertEqual(released.publication_state, "published")
-                    self.assertEqual(released.page.total_rows, 3)
-                    self.assertEqual(
-                        {
-                            (str(row.values["command"]), str(row.values["human_reviewed"]))
-                            for row in released.page.rows
-                        },
-                        {(command, "false") for command in expected},
-                    )
-                    attempts_value = data.read_current(spec.dataset_id, "labeling_attempts").value
-                    commands_value = data.read_current(spec.dataset_id, "filtered_commands").value
-                    assert isinstance(attempts_value, pd.DataFrame)
-                    assert isinstance(commands_value, pd.DataFrame)
-                    attempts = LabelingAttemptsTable.validate(attempts_value)
-                    self.assertCountEqual(fixture.remote_rows, attempts["candidate_id"].tolist())
-                    commands = FilteredCommandsTable.validate(commands_value)
-                    mapped = GuardedLabelingConfig.from_spec(spec)
-                    scoped_batch = mapped.labeling_attempts.batch
-                    capacity = require_declared_annotation(spec.annotation).require_capacity()
-                    verify_live_support(attempts, scoped_batch.grounding)
-                    labeling = GuardedLabeling(
-                        mapped,
-                        scoped_batch.bind_capacity(capacity.state_directory, capacity.expected_model_path),
-                        BatchExecution(None, GroundingCredentials("fixture-key")),
-                    )
-                    self.assertEqual(fixture.inference.call_count, inference_calls)
-                    before_replay = len(fixture.remote_rows)
-                    replay = labeling.attempts(
-                        FilteredCommandsTable.validate(commands.loc[commands["command"].isin(expected)]),
-                        home / "labeling-replay",
-                    )
-                    verify_live_support(replay, scoped_batch.grounding)
-                    original_rows = {
-                        row.candidate_id: row
-                        for row in model_records(
-                            attempts.loc[attempts["status"] == "success"], LabelingAttempt
-                        )
-                    }
-                    replay_rows = {row.candidate_id: row for row in model_records(replay, LabelingAttempt)}
-                    self.assertCountEqual(fixture.remote_rows[before_replay:], original_rows)
-                    self.assertEqual(replay_rows.keys(), original_rows.keys())
-                    for candidate_id, original in original_rows.items():
-                        repeated = replay_rows[candidate_id]
-                        self.assertNotEqual(repeated.row_input_fingerprint, original.row_input_fingerprint)
-                        self.assertEqual(
-                            (repeated.candidate_id, repeated.status, repeated.label, repeated.failure_code),
-                            (original.candidate_id, original.status, original.label, original.failure_code),
-                        )
-                    inference_calls = fixture.inference.call_count
                 self.assertEqual(cycle.tick(instance), ())
                 self.assertEqual(fixture.inference.call_count, inference_calls)
 
