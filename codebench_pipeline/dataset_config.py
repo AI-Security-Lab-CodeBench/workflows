@@ -184,6 +184,12 @@ class DatasetBuildSpec(StrictStageConfig):
 
     @model_validator(mode="after")
     def matching_collection_inputs(self) -> "DatasetBuildSpec":
+        catalog = self.command_similarity.operation_catalog
+        if catalog is not None:
+            known = {risk.id for risk in self.rules.risks}
+            if any(set(operation.families) - known for cli in catalog.programs.values()
+                   for operation in cli.operations.values()):
+                raise ValueError("CLI catalog uses a family outside the dataset category")
         if self.config_directory is not None and (
             self.has_declared_collection and self.config_directory.category_id != self.rules.category_id
         ):

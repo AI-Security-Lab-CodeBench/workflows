@@ -1,0 +1,54 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestLabelingUsesParsedInvocationsAndKnownOptionArity(t *testing.T) {
+	input := strings.NewReader(`{
+		"orch": {"values":["--profile"],"selectors":["tenant list","version"]},
+		"echo": {"selectors":["*"]}
+	}
+	"sudo -u nobody env X=y orch --profile 'private profile' tenant list | echo done"
+	"echo 'orch tenant list'"
+	"orch --unrecognized tenant list"
+	"orch --profile tenant list"
+	"orch \"$operation\""
+	"echo $(orch tenant list)"
+	"echo(){ orch tenant list; }; echo ignored"
+	"orch tenant list |"
+	`)
+	var out bytes.Buffer
+	if err := labelingStream(input, &out); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&out)
+	for id, expected := range [][]string{
+		{"tenant list", "*"}, {"*"}, {""}, {""}, {""}, {"*", "tenant list"}, {"", ""},
+	} {
+		var row struct {
+			OperationCalls []operationCall `json:"operation_calls"`
+		}
+		if err := decoder.Decode(&row); err != nil {
+			t.Fatal(err)
+		}
+		selectors := make([]string, 0, len(row.OperationCalls))
+		for _, call := range row.OperationCalls {
+			selectors = append(selectors, call.Selector)
+			if call.Start >= call.End {
+				t.Fatalf("case %d: invalid call span: %d..%d", id, call.Start, call.End)
+			}
+		}
+		if !slices.Equal(selectors, expected) {
+			t.Fatalf("case %d: got %q, want %q", id, selectors, expected)
+		}
+	}
+	var invalid map[string]string
+	if err := decoder.Decode(&invalid); err != nil || invalid["error"] != "parse" {
+		t.Fatalf("invalid shell: %v, %v", invalid, err)
+	}
+}

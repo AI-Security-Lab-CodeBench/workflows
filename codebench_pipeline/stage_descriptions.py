@@ -63,9 +63,13 @@ Quarantined records remain here, not in the downstream human-review queue.
 in conservative similarity groups and retain up to three distinct forms per group by
 default, prioritizing the farthest pair and then the largest distance to the nearest
 selected form. Unavailable syntax and rows without a command are recorded separately.
+When a CLI catalog is configured, explicitly unrelated invocations are excluded
+before grouping; unresolved calls remain eligible. The receipt records the
+matched command paths and call spans.
 
 **Input:** Filter-eligible originals and command similarity settings.
 **Output:** Selected original rows with unchanged command values, context and provenance.
+When configured, catalog matches supply advisory family hints.
 An optional labeling budget ranks the winners by family relevance, local context
 and diversity of command prefixes. The receipt records groups and the final ranked IDs. Only these rows are
 eligible for labeling.

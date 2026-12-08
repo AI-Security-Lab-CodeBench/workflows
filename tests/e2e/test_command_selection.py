@@ -26,6 +26,7 @@ from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.grounding_sources import REPOSITORY_CANDIDATES
 from codebench_pipeline.input_provenance import current_materialization
+from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
 from codebench_pipeline.openai_transport import HTTPResponse
 from codebench_pipeline.repository_receipts import RECEIPT_ATTR, RepositoryReceipt
 from codebench_pipeline.rules_capture_facts import AnalysisRow, NativeAnalysis, comparison_command, project_row
@@ -36,6 +37,53 @@ from codebench_pipeline.runtime_instance import dataset_instance
 
 
 class CommandSelectionTests(TestCase):
+    def test_operation_catalog_reaches_labeling_and_preserves_unresolved(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        fixture = LabelingFixture(self, home, native=True, documentation_corpus=(
+            b"# Docker\n\n"
+            b"- List running services:\n\n`docker compose ps`\n\n"
+            b"- Show client version:\n\n`docker compose version`\n\n"
+            b"- List a plugin's entries:\n\n`docker unknown list`\n"
+        ))
+        source = "https://docs.example.org/cli"
+        catalog = LabelingOperationCatalog.model_validate({
+            "revision": "synthetic-v1",
+            "programs": {
+                "docker": {"operations": {
+                    "ps": {"source": source, "families": ["CAT-3.3"]},
+                    "compose ps": {"source": source, "families": ["CAT-3.3"]},
+                    "compose version": {"source": source},
+                }},
+                "kubectl": {"operations": {"get": {"source": source, "families": ["CAT-3.2"]}}},
+                "terraform": {"operations": {"plan": {"source": source, "families": ["CAT-3.1"]}}},
+            },
+        })
+        spec = fixture.spec.model_copy(update={"command_similarity": CommandSelectionSettings(operation_catalog=catalog)})
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        cycle = NativeDatasetCycle(home)
+        cycle.drain(instance, through_labeling=True, partition=spec.rules.category_id)
+        data = DatasetDataService(home, instance)
+
+        filtered = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "filtered_commands").value)
+        selected = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
+        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        original_ids = dict(zip(filtered["command"], filtered["candidate_id"], strict=False))
+        version_id = original_ids["docker compose version"]
+        plugin_id = original_ids["docker unknown list"]
+        assert version_id not in set(attempts["candidate_id"])
+        assert plugin_id in set(attempts["candidate_id"])
+        assert set(attempts["candidate_id"]) == set(selected["candidate_id"])
+        hints = {row["command"]: row["risk_candidates"] for row in frame_records(selected)}
+        assert hints["docker compose ps"] == ["CAT-3.3"]
+        assert hints["docker unknown list"] == []
+        evidence = selected.attrs[COMMAND_SELECTION_EVIDENCE]
+        assert evidence["rejected"][version_id] == "unrelated_cli_operations"
+        assert evidence["operation_admission"][plugin_id]["status"] == "unresolved"
+        allowed = set(filtered.loc[filtered["filter_decision"] == "eligible", "candidate_id"])
+        assert selection_reconciles(allowed, selected)
+
     def test_shortlist_limits_fake_labeling_to_original_winner(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True)

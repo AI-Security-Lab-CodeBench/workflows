@@ -1,10 +1,16 @@
 from collections.abc import Callable, Iterable, Iterator
-from typing import Final
+from dataclasses import dataclass
+from typing import Final, Literal
 
+import pandas as pd
 from pandera.typing import DataFrame
 from pydantic import JsonValue, TypeAdapter
 
-from codebench_pipeline.bashguard_audit import CommandAnalysis, NativeAnalysisRejection
+from codebench_pipeline.bashguard_audit import (
+    CommandAnalysis,
+    LabelingCommandAnalysis,
+    NativeAnalysisRejection,
+)
 from codebench_pipeline.command_shortlist import CommandSelectionSettings, rank_commands
 from codebench_pipeline.command_similarity import (
     SIMILARITY_REVISION,
@@ -13,11 +19,43 @@ from codebench_pipeline.command_similarity import (
     command_similarity_groups,
 )
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, frame_records
+from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
 from codebench_pipeline.rules_capture_facts import comparison_command
+from codebench_pipeline.storage import IntegrityError
 
 COMMAND_SELECTION_EVIDENCE: Final = "command_similarity"
 _JSON = TypeAdapter(dict[str, JsonValue])
 type AnalyzeCommands = Callable[[Iterable[str]], Iterator[CommandAnalysis]]
+
+
+@dataclass(frozen=True)
+class OperationAdmission:
+    status: Literal["related", "unrelated", "unresolved"]
+    families: list[str]
+    matches: list[dict[str, JsonValue]]
+    unresolved_calls: int
+
+
+def operation_admission(document: CommandAnalysis, catalog: LabelingOperationCatalog) -> OperationAdmission:
+    if not isinstance(document, LabelingCommandAnalysis):
+        raise IntegrityError("CLI catalog analysis is missing its call results")
+    if [(c.start, c.end) for c in document.operation_calls] != [(c.start, c.end) for c in document.calls]:
+        raise IntegrityError("CLI catalog results do not account for every parsed call")
+    families: set[str] = set()
+    matches: list[dict[str, JsonValue]] = []
+    unresolved = 0
+    for call in document.operation_calls:
+        if not call.program and not call.selector:
+            unresolved += 1
+            continue
+        cli = catalog.programs.get(call.program)
+        operation = cli.operations.get(call.selector) if cli else None
+        if operation is None:
+            raise IntegrityError("CLI match is outside the configured catalog")
+        families.update(operation.families)
+        matches.append({"start": call.start, "end": call.end, "program": call.program, "selector": call.selector})
+    status = "related" if families else "unresolved" if unresolved or not matches else "unrelated"
+    return OperationAdmission(status, sorted(families), matches, unresolved)
 
 
 def select_commands(
@@ -30,6 +68,9 @@ def select_commands(
     rows = frame_records(eligible)
     comparisons: list[ComparisonCommand] = []
     rejected: dict[str, str] = {}
+    operation_evidence: dict[str, JsonValue] = {}
+    family_hints: dict[str, list[str]] = {}
+    catalog = settings.operation_catalog if isinstance(settings, CommandSelectionSettings) else None
     commands = (str(row["command"]) for row in rows)
     for row, document in zip(rows, analyze(commands), strict=True):
         identity = str(row["candidate_id"])
@@ -38,6 +79,17 @@ def select_commands(
         elif not any(node.kind == "Stmt" for node in document.nodes):
             rejected[identity] = "no_shell_statement"
         else:
+            if catalog is not None:
+                admission = operation_admission(document, catalog)
+                operation_evidence[identity] = {
+                    "status": admission.status, "matches": list(admission.matches),
+                    "unresolved_calls": admission.unresolved_calls,
+                }
+                if admission.status == "unrelated":
+                    rejected[identity] = "unrelated_cli_operations"
+                    continue
+                family_hints[identity] = admission.families
+                row["risk_candidates"] = list(admission.families)
             weight = row.get("source_weight")
             comparisons.append(comparison_command(
                 identity, str(row["command"]), document,
@@ -55,9 +107,12 @@ def select_commands(
             "missing_source_context": list(result.missing_context),
         }
         selected_ids = {row.identity for row in result.ranked}
-    selected = FilteredCommandsTable.validate(
-        eligible.loc[eligible["candidate_id"].isin(selected_ids)].reset_index(drop=True)
-    )
+    selected_rows = eligible.loc[eligible["candidate_id"].isin(selected_ids)].reset_index(drop=True)
+    if catalog is not None and not selected_rows.empty:
+        selected_rows["risk_candidates"] = pd.Series(
+            [family_hints[identity] for identity in selected_rows["candidate_id"]], dtype=object
+        )
+    selected = FilteredCommandsTable.validate(selected_rows)
     selected.attrs = {**filtered.attrs, COMMAND_SELECTION_EVIDENCE: _JSON.validate_python({
         "revision": SIMILARITY_REVISION,
         "analyzer_sha256": analyzer_digest,
@@ -69,6 +124,7 @@ def select_commands(
             for group in groups
         ],
         "rejected": rejected,
+        **({"operation_admission": operation_evidence} if catalog is not None else {}),
         **shortlist_evidence,
     })}
     return selected
@@ -81,6 +137,16 @@ def selection_reconciles(eligible_ids: set[str], selected: DataFrame[FilteredCom
     members = [identity for group in groups for identity in group["member_ids"]]
     emitted = [identity for group in groups for identity in group["selected_ids"]]
     settings = CommandSelectionSettings.model_validate(evidence["settings"])
+    if settings.operation_catalog is not None:
+        operation_records = TypeAdapter(dict[str, dict[str, JsonValue]]).validate_python(evidence["operation_admission"])
+        unrelated = {identity for identity, reason in rejected.items() if reason == "unrelated_cli_operations"}
+        if (
+            set(operation_records) != set(members) | unrelated
+            or {identity for identity, record in operation_records.items() if record.get("status") == "unrelated"} != unrelated
+            or any(record.get("status") not in {"related", "unrelated", "unresolved"}
+                   for record in operation_records.values())
+        ):
+            return False
     delivered = emitted
     if settings.shortlist is not None:
         delivered = TypeAdapter(list[str]).validate_python(evidence.get("shortlist"))

@@ -47,6 +47,7 @@ COMMAND_PARSER_FILES: Final = (
     "bashguard/go.mod",
     "bashguard/go.sum",
     "bashguard/cmd/bashguard-audit/main.go",
+    "bashguard/cmd/bashguard-audit/labeling.go",
     *(
         f"bashguard/internal/analyze/{name}.go"
         for name in (
