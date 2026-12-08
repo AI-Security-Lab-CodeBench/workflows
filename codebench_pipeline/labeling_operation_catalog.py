@@ -18,6 +18,7 @@ class OperationReference(ConfigArtifact):
     families: list[Family] = Field(default_factory=list)
     canonical: Selector | None = Field(default=None, exclude_if=lambda value: value is None)
     ambiguous: bool = Field(default=False, exclude_if=lambda value: not value)
+    unreviewed: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def public_reference(self) -> Self:
@@ -26,15 +27,19 @@ class OperationReference(ConfigArtifact):
             raise ValueError("An operation reference requires an HTTPS publisher URL")
         if len(set(self.families)) != len(self.families):
             raise ValueError("Operation reference families must be distinct")
-        if self.ambiguous and self.families:
-            raise ValueError("An ambiguous operation cannot assign a risk family")
+        if (self.ambiguous and self.unreviewed) or ((self.ambiguous or self.unreviewed) and self.families):
+            raise ValueError("An unresolved operation cannot assign a family or multiple review states")
         return self
+
+    @property
+    def unrelated(self) -> bool:
+        return not (self.families or self.ambiguous or self.unreviewed)
 
 
 class CLIReference(ConfigArtifact):
     switches: list[Option] = Field(default_factory=list)
     values: list[Option] = Field(default_factory=list)
-    operations: Annotated[dict[Selector, OperationReference], Field(min_length=1, max_length=200)]
+    operations: Annotated[dict[Selector, OperationReference], Field(min_length=1, max_length=30_000)]
 
     @model_validator(mode="after")
     def unambiguous_options(self) -> Self:
@@ -42,8 +47,8 @@ class CLIReference(ConfigArtifact):
         if len(set(options)) != len(options):
             raise ValueError("A CLI option must have one declared arity")
         if "*" in self.operations and (
-            len(self.operations) != 1 or self.operations["*"].families
-            or self.operations["*"].ambiguous or self.operations["*"].canonical is not None
+            len(self.operations) != 1 or not self.operations["*"].unrelated
+            or self.operations["*"].canonical is not None
         ):
             raise ValueError("Only a fully unrelated CLI can use the whole-program selector")
         for operation in self.operations.values():
@@ -51,7 +56,8 @@ class CLIReference(ConfigArtifact):
                 continue
             target = self.operations.get(operation.canonical)
             if (operation.canonical == "*" or target is None or target.canonical is not None
-                    or set(operation.families) != set(target.families) or operation.ambiguous != target.ambiguous):
+                    or set(operation.families) != set(target.families) or operation.ambiguous != target.ambiguous
+                    or operation.unreviewed != target.unreviewed):
                 raise ValueError("An alias must refer directly to a canonical operation with the same classification")
         return self
 
@@ -66,10 +72,7 @@ class LabelingOperationCatalog(ConfigArtifact):
                 "switches": list(cli.switches),
                 "values": list(cli.values),
                 "selectors": list(cli.operations),
-                "unrelated": [
-                    selector for selector, operation in cli.operations.items()
-                    if not operation.families and not operation.ambiguous
-                ],
+                "unrelated": [selector for selector, operation in cli.operations.items() if operation.unrelated],
             }
             for program, cli in self.programs.items()
         }

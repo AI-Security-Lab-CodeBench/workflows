@@ -18,6 +18,7 @@ type cliSelectors struct {
 	Values    []string `json:"values"`
 	Selectors []string `json:"selectors"`
 	Unrelated []string `json:"unrelated"`
+	paths     map[string]bool
 }
 
 type operationCall struct {
@@ -33,12 +34,19 @@ func labelingStream(in io.Reader, out io.Writer) error {
 	if err := decoder.Decode(&catalog); err != nil || len(catalog) == 0 {
 		return errors.New("labeling analysis requires a nonempty CLI catalog")
 	}
-	env, err := cel.NewEnv(cel.Variable("invocation", cel.StringType),
-		cel.Variable("selectors", cel.ListType(cel.StringType)))
+	for program, syntax := range catalog {
+		syntax.paths = make(map[string]bool, len(syntax.Selectors))
+		for _, path := range syntax.Selectors {
+			syntax.paths[path] = true
+		}
+		catalog[program] = syntax
+	}
+	env, err := cel.NewEnv(cel.Variable("prefixes", cel.ListType(cel.StringType)),
+		cel.Variable("selectors", cel.MapType(cel.StringType, cel.BoolType)))
 	if err != nil {
 		return err
 	}
-	ast, issues := env.Compile(`selectors.filter(path, path == "*" || invocation == path || invocation.startsWith(path + " "))`)
+	ast, issues := env.Compile(`prefixes.filter(path, path in selectors)`)
 	if issues.Err() != nil {
 		return issues.Err()
 	}
@@ -66,8 +74,8 @@ func labelingStream(in io.Reader, out io.Writer) error {
 			}
 			if syntax, found := catalog[match.Program]; found {
 				matches, _, err := predicate.Eval(map[string]any{
-					"invocation": invocationPath(words[1:], syntax),
-					"selectors":  syntax.Selectors,
+					"prefixes":  invocationPrefixes(words[1:], syntax),
+					"selectors": syntax.paths,
 				})
 				if err != nil {
 					return nil, errors.New("CLI catalog predicate failed")
@@ -99,15 +107,17 @@ func labelingStream(in io.Reader, out io.Writer) error {
 
 // Remove only options whose arity is declared for this CLI. A literal "--"
 // makes the rest positional; ambiguous options cannot expose a later selector.
-func invocationPath(words []analyze.Word, syntax cliSelectors) string {
+func invocationPrefixes(words []analyze.Word, syntax cliSelectors) []string {
+	prefixes := []string{"*"}
 	var path []string
-	for len(words) > 0 {
+	for len(words) > 0 && len(path) < 6 {
 		token := words[0]
 		if !token.Static {
 			break
 		}
 		if analyze.IsCLIProgram(token.Value) {
 			path = append(path, token.Value)
+			prefixes = append(prefixes, strings.Join(path, " "))
 			words = words[1:]
 			continue
 		}
@@ -120,7 +130,7 @@ func invocationPath(words []analyze.Word, syntax cliSelectors) string {
 		}
 		words = words[skip:]
 	}
-	return strings.Join(path, " ")
+	return prefixes
 }
 
 // An exclusion needs more than a path match: a trailing option or expansion

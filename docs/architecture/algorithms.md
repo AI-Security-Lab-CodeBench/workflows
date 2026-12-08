@@ -185,6 +185,16 @@ The crawler emits the publisher index and operation page digests plus any alias
 candidates. Review the documented object and operation before updating the
 versioned catalog. Missing entries are coverage gaps; do not infer exclusions
 from the names or automatically use mutable crawl results at runtime.
+Use `python3 scripts/crawl_labeling_cli.py aws --inventory` to walk the AWS
+reference's service indexes and list unreviewed operation links. The `docker`,
+`helm`, `kubectl` and `pulumi` inventory modes collect command paths from their
+reference indexes. Discovery reports index digests and failed AWS index reads.
+An index listing is neither an alias verification nor a classification.
+To build a candidate registration offline, give the crawler
+`--dataset-config` and `--catalog-revision`, and repeat
+`--merge-inventory PATH=SHA256` for the pinned inventories. It emits the
+candidate registration without changing the registered dataset. Existing
+reviewed entries take precedence over newly discovered paths.
 
 The optional dataset `command_similarity.shortlist` spends a labeling budget
 *after* masked selection. Older CAT-3 registrations requested 3,000 rows. Each family supplies
@@ -243,8 +253,9 @@ defaults to 4,000 ranked rows (maximum 5,000), up to 20 per canonical
 subcommand, and up to 20 rows with no recognized eligible subcommand.
 Pick the highest priority scores first, breaking ties by source trust and
 stable ID. Documented aliases share a quota. A pipeline uses one slot in
-each distinct relevant or explicitly ambiguous subcommand it contains.
-An ambiguous catalog entry stays eligible without contributing a risk hint.
+each distinct eligible subcommand it contains. Explicitly ambiguous entries
+and pinned publisher references awaiting relevance review stay eligible
+and share the same per-subcommand cap, without contributing a risk hint.
 If the caps prevent filling the shortlist, leave the remaining slots empty.
 The reranked table keeps every dedup winner and records the admitted order
 in `sample_position` (zero is outside the cohort) and the quota counts in its
