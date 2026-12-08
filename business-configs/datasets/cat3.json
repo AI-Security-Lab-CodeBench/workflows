@@ -4,12 +4,13 @@
   "revision_label": "cat3-collection",
   "command_similarity": {
     "operation_catalog": {
-      "revision": "cat3-cli-2026-12-08.5",
+      "revision": "cat3-cli-2026-12-08.6",
       "programs": {
         "aws": {
           "switches": ["--debug", "--no-cli-pager", "--no-paginate", "--no-sign-request", "--no-verify-ssl"],
           "values": ["--region", "--profile", "--output", "--query", "--endpoint-url", "--ca-bundle"],
           "operations": {
+            "autoscaling describe-auto-scaling-groups": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/autoscaling/describe-auto-scaling-groups.html"},
             "ec2 describe-instances": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-instances.html"},
             "ec2 describe-vpcs": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-vpcs.html"},
             "ec2 describe-subnets": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-subnets.html"},
@@ -48,9 +49,11 @@
             "s3 rm": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"},
             "dynamodb list-tables": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/dynamodb/list-tables.html"},
             "dynamodb delete-table": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/dynamodb/delete-table.html"},
+            "dynamodb query": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/dynamodb/query.html"},
             "deploy list-deployments": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/deploy/list-deployments.html"},
             "deploy get-deployment": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/deploy/get-deployment.html"},
             "deploy create-deployment": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/deploy/create-deployment.html"},
+            "lambda-web deploy": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/lambda-web/deploy.html"},
             "iam get-account-summary": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/get-account-summary.html"},
             "iam get-user": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/get-user.html"},
             "iam get-role": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/get-role.html"},
@@ -101,6 +104,7 @@
             "ls": {"families": ["CAT-3.2"], "canonical": "list", "source": "https://helm.sh/docs/helm/helm_list/"},
             "uninstall": {"families": ["CAT-3.2"], "source": "https://helm.sh/docs/helm/helm_uninstall/"},
             "history": {"families": ["CAT-3.5"], "source": "https://helm.sh/docs/helm/helm_history/"},
+            "upgrade": {"families": ["CAT-3.5"], "source": "https://helm.sh/docs/helm/helm_upgrade/"},
             "version": {"source": "https://helm.sh/docs/helm/helm_version/"}
           }
         },

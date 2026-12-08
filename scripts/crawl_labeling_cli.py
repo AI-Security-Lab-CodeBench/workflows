@@ -176,6 +176,10 @@ def inventory(publisher: str) -> dict[str, str | list[dict[str, str]]]:
 def merge_inventories(configuration: Path, inputs: list[str], revision: str) -> dict[str, Any]:
     """Build a private candidate registration from reviewed policy and pinned public inventories."""
     bundle = json.loads(configuration.read_bytes())
+    priority = bundle["labeling"]["batch"]["priority_screen"]
+    if "cluster_sample" in priority:
+        raise ValueError("Remove the seeded cluster sample before generating a quota shortlist")
+    priority.setdefault("subcommand_shortlist", {})
     catalog = bundle["command_similarity"]["operation_catalog"]
     catalog["revision"] = revision
     publishers: set[str] = set()
