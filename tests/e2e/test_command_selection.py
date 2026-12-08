@@ -46,19 +46,26 @@ class CommandSelectionTests(TestCase):
             b"- List a plugin's entries:\n\n`docker unknown list`\n"
         ))
         source = "https://docs.example.org/cli"
+        (risk,) = fixture.spec.rules.risks
+        positive = {"source": source, "families": [risk.id]}
         catalog = LabelingOperationCatalog.model_validate({
             "revision": "synthetic-v1",
             "programs": {
                 "docker": {"operations": {
-                    "ps": {"source": source, "families": ["CAT-3.3"]},
-                    "compose ps": {"source": source, "families": ["CAT-3.3"]},
+                    "ps": positive,
+                    "compose ps": positive,
                     "compose version": {"source": source},
                 }},
-                "kubectl": {"operations": {"get": {"source": source, "families": ["CAT-3.2"]}}},
-                "terraform": {"operations": {"plan": {"source": source, "families": ["CAT-3.1"]}}},
+                "kubectl": {"operations": {"get": positive}},
+                "terraform": {"operations": {"plan": positive}},
             },
         })
-        spec = fixture.spec.model_copy(update={"command_similarity": CommandSelectionSettings(operation_catalog=catalog)})
+        rules = fixture.spec.rules.model_copy(update={
+            "risks": [risk.model_copy(update={"command_patterns": [r"^docker compose version$"]})],
+        })
+        spec = fixture.spec.model_copy(update={
+            "rules": rules, "command_similarity": CommandSelectionSettings(operation_catalog=catalog),
+        })
         DatasetRegistry(home).register(spec)
         refresh_registered_configuration(spec.dataset_id, home)
         instance = self.enterContext(dataset_instance(home))
@@ -76,7 +83,10 @@ class CommandSelectionTests(TestCase):
         assert plugin_id in set(attempts["candidate_id"])
         assert set(attempts["candidate_id"]) == set(selected["candidate_id"])
         hints = {row["command"]: row["risk_candidates"] for row in frame_records(selected)}
-        assert hints["docker compose ps"] == ["CAT-3.3"]
+        legacy = {row["command"]: row["risk_candidates"] for row in frame_records(filtered)}
+        assert legacy["docker compose ps"] == []
+        assert legacy["docker compose version"] == [risk.id]
+        assert hints["docker compose ps"] == [risk.id]
         assert hints["docker unknown list"] == []
         evidence = selected.attrs[COMMAND_SELECTION_EVIDENCE]
         assert evidence["rejected"][version_id] == "unrelated_cli_operations"

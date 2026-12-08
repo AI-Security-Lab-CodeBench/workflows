@@ -4,7 +4,7 @@
   "revision_label": "cat3-collection",
   "command_similarity": {
     "operation_catalog": {
-      "revision": "cat3-cli-2026-12-08.2",
+      "revision": "cat3-cli-2026-12-08.3",
       "programs": {
         "aws": {
           "switches": ["--debug", "--no-cli-pager", "--no-paginate", "--no-sign-request", "--no-verify-ssl"],
@@ -78,8 +78,7 @@
             "container prune": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/container/prune/"},
             "system prune": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/system/prune/"},
             "version": {"source": "https://docs.docker.com/reference/cli/docker/version/"},
-            "compose version": {"source": "https://docs.docker.com/reference/cli/docker/compose/version/"},
-            "compose list-tags": {"source": "https://docs.docker.com/reference/cli/docker/compose/list-tags/"}
+            "compose version": {"source": "https://docs.docker.com/reference/cli/docker/compose/version/"}
           }
         },
         "kubectl": {
@@ -133,10 +132,10 @@
         "git": {
           "values": ["-C", "-c", "--git-dir", "--work-tree"],
           "operations": {
-            "status": {"source": "https://git-scm.com/docs/git-status"},
-            "log": {"source": "https://git-scm.com/docs/git-log"},
-            "diff": {"source": "https://git-scm.com/docs/git-diff"},
-            "show": {"source": "https://git-scm.com/docs/git-show"}
+            "status": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-status.adoc"},
+            "log": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-log.adoc"},
+            "diff": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-diff.adoc"},
+            "show": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-show.adoc"}
           }
         }
       }
