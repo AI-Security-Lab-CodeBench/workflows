@@ -43,6 +43,8 @@ class CommandSelectionTests(TestCase):
             b"# Docker\n\n"
             b"- List running services:\n\n`docker compose ps`\n\n"
             b"- Show client version:\n\n`docker compose version`\n\n"
+            b"- Invoke the version command with a flag from an unknown implementation:\n\n"
+            b"`docker compose version --new-option`\n\n"
             b"- List a plugin's entries:\n\n`docker unknown list`\n"
         ))
         source = "https://docs.example.org/cli"
@@ -70,7 +72,7 @@ class CommandSelectionTests(TestCase):
         refresh_registered_configuration(spec.dataset_id, home)
         instance = self.enterContext(dataset_instance(home))
         cycle = NativeDatasetCycle(home)
-        cycle.drain(instance, through_labeling=True, partition=spec.rules.category_id)
+        cycle.drain(instance, partition=spec.rules.category_id)
         data = DatasetDataService(home, instance)
 
         filtered = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "filtered_commands").value)
@@ -78,10 +80,13 @@ class CommandSelectionTests(TestCase):
         attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
         original_ids = dict(zip(filtered["command"], filtered["candidate_id"], strict=False))
         version_id = original_ids["docker compose version"]
+        unknown_option_id = original_ids["docker compose version --new-option"]
         plugin_id = original_ids["docker unknown list"]
         assert version_id not in set(attempts["candidate_id"])
         assert plugin_id in set(attempts["candidate_id"])
+        assert unknown_option_id in set(attempts["candidate_id"])
         assert set(attempts["candidate_id"]) == set(selected["candidate_id"])
+        assert set(fixture.remote_rows) == set(attempts["candidate_id"])
         hints = {row["command"]: row["risk_candidates"] for row in frame_records(selected)}
         legacy = {row["command"]: row["risk_candidates"] for row in frame_records(filtered)}
         assert legacy["docker compose ps"] == []
@@ -91,8 +96,10 @@ class CommandSelectionTests(TestCase):
         evidence = selected.attrs[COMMAND_SELECTION_EVIDENCE]
         assert evidence["rejected"][version_id] == "unrelated_cli_operations"
         assert evidence["operation_admission"][plugin_id]["status"] == "unresolved"
+        assert evidence["operation_admission"][unknown_option_id]["status"] == "unresolved"
         allowed = set(filtered.loc[filtered["filter_decision"] == "eligible", "candidate_id"])
         assert selection_reconciles(allowed, selected)
+        assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
 
     def test_shortlist_limits_fake_labeling_to_original_winner(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))

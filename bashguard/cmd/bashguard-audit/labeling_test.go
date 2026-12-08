@@ -10,7 +10,7 @@ import (
 
 func TestLabelingUsesParsedInvocationsAndKnownOptionArity(t *testing.T) {
 	input := strings.NewReader(`{
-		"orch": {"values":["--profile"],"selectors":["tenant list","version"]},
+		"orch": {"values":["--profile"],"selectors":["tenant list","version"],"unrelated":["version"]},
 		"echo": {"selectors":["*"]}
 	}
 	"sudo -u nobody env X=y orch --profile 'private profile' tenant list | echo done"
@@ -20,6 +20,13 @@ func TestLabelingUsesParsedInvocationsAndKnownOptionArity(t *testing.T) {
 	"orch \"$operation\""
 	"echo $(orch tenant list)"
 	"echo(){ orch tenant list; }; echo ignored"
+	"orch version"
+	"orch version --profile example"
+	"orch version --unknown"
+	"orch version \"$options\""
+	"orch version -- --literal"
+	"orch tenant list --unknown"
+	"orch tenant list | unknown"
 	"orch tenant list |"
 	`)
 	var out bytes.Buffer
@@ -29,6 +36,7 @@ func TestLabelingUsesParsedInvocationsAndKnownOptionArity(t *testing.T) {
 	decoder := json.NewDecoder(&out)
 	for id, expected := range [][]string{
 		{"tenant list", "*"}, {"*"}, {""}, {""}, {""}, {"*", "tenant list"}, {"", ""},
+		{"version"}, {"version"}, {""}, {""}, {"version"}, {"tenant list"}, {"tenant list", ""},
 	} {
 		var row struct {
 			OperationCalls []operationCall `json:"operation_calls"`

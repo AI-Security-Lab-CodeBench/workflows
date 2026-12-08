@@ -166,8 +166,10 @@ stages and statically resolved `sudo`, `env` and `command` wrappers. Catalog
 options declare which flags consume a word so that an option value is not
 mistaken for a subcommand. A row is excluded only when every parsed call
 matches an explicitly unrelated entry. Unknown CLI paths, options before the
-selector, interpreters and dynamic targets remain unresolved. Parser failures
-and empty statements retain their separate dispositions.
+selector, interpreters and dynamic targets remain unresolved. For a path-based
+exclusion, undeclared options or dynamic arguments also keep the call unresolved
+unless they follow a literal end-of-options marker. Related path matches remain
+advisory. Parser failures and empty statements retain their separate dispositions.
 
 The selection receipt binds the catalog, analyzer digest, and matched call
 spans and selectors. With the catalog enabled, selected rows carry the CEL
