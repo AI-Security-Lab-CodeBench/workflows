@@ -193,8 +193,10 @@ An index listing is neither an alias verification nor a classification.
 To build a candidate registration offline, give the crawler
 `--dataset-config` and `--catalog-revision`, and repeat
 `--merge-inventory PATH=SHA256` for the pinned inventories. It emits the
-candidate registration without changing the registered dataset. Existing
-reviewed entries take precedence over newly discovered paths.
+candidate with the shortlist enabled, without changing the registered
+dataset. Existing reviewed entries take precedence over newly discovered
+paths. Compile the candidate against the same category policy files as the
+base registration.
 
 The optional dataset `command_similarity.shortlist` spends a labeling budget
 *after* masked selection. Older CAT-3 registrations requested 3,000 rows. Each family supplies
