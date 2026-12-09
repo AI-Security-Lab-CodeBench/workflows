@@ -5,7 +5,10 @@
 !bashguard/go.mod
 !bashguard/go.sum
 !bashguard/cmd/bashguard-audit/
+!bashguard/cmd/bashguard-http/
 !bashguard/internal/analyze/
+!bashguard/internal/httpapi/
+!bashguard/internal/policy/
 !bashguard/rules/
 !business-configs/
 !codebench_pipeline/
