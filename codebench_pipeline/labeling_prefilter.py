@@ -22,9 +22,16 @@ class InvocationOptions(ConfigArtifact):
     values: list[Text] = Field(default_factory=list)
 
 
+class HintArguments(InvocationOptions):
+    booleans: list[Text] = Field(default_factory=list)
+    global_options: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+
+
 class LabelingPrefilter(ConfigArtifact):
     version: Literal[1] = 1
     options: dict[str, InvocationOptions] = Field(default_factory=dict)
+    arguments: dict[str, HintArguments] = Field(default_factory=dict, exclude_if=lambda arguments: not arguments)
+    help: dict[str, list[Text]] = Field(default_factory=dict, exclude_if=lambda help_words: not help_words)
     rules: Annotated[list[HintRule], Field(min_length=1, max_length=128)]
 
     @model_validator(mode="after")

@@ -20,6 +20,34 @@
         "terraform": {"values": ["-chdir"]},
         "tofu": {"values": ["-chdir"]}
       },
+      "arguments": {
+        "terraform apply": {
+          "booleans": ["-destroy", "-refresh-only", "-auto-approve", "-compact-warnings", "-input", "-json", "-no-color", "-refresh", "-lock"],
+          "values": ["-lock-timeout", "-parallelism", "-replace", "-target", "-var", "-var-file"]
+        },
+        "tofu apply": {
+          "booleans": ["-destroy", "-refresh-only", "-auto-approve", "-compact-warnings", "-input", "-json", "-no-color", "-refresh", "-lock"],
+          "values": ["-lock-timeout", "-parallelism", "-replace", "-target", "-var", "-var-file"]
+        },
+        "aws ecs update-service": {
+          "global_options": true,
+          "values": ["--cluster", "--service", "--task-definition", "--desired-count", "--volume-configurations"]
+        }
+      },
+      "help": {
+        "*": ["--help"],
+        "aws": ["help"],
+        "docker": ["-h"],
+        "docker-compose": ["-h"],
+        "helm": ["-h"],
+        "k3d": ["-h"],
+        "kubectl": ["-h"],
+        "minikube": ["-h"],
+        "podman": ["-h"],
+        "pulumi": ["-h"],
+        "terraform": ["-help", "-h"],
+        "tofu": ["-help", "-h"]
+      },
       "rules": [
         {
           "id": "managed-infrastructure",
@@ -75,6 +103,16 @@
           "id": "deployment-preview-and-validation",
           "family": "CAT-3.5",
           "when": "paths.exists(path, path in [\"helm lint\", \"helm template\", \"kubectl apply\", \"kubectl diff\", \"kubectl create deployment\", \"kubectl create deploy\", \"kubectl patch deployment\", \"kubectl patch deployments\"])"
+        },
+        {
+          "id": "iac-apply-destroy-mode",
+          "family": "CAT-3.1",
+          "when": "invocations.exists(call, call.Path in [\"terraform apply\", \"tofu apply\"] && \"-destroy\" in call.Flags && !(\"-refresh-only\" in call.Flags))"
+        },
+        {
+          "id": "ecs-task-definition-update",
+          "family": "CAT-3.5",
+          "when": "invocations.exists(call, call.Path == \"aws ecs update-service\" && \"--service\" in call.Flags && \"--task-definition\" in call.Flags)"
         }
       ]
     }
