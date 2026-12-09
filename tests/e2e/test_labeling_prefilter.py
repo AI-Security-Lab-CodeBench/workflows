@@ -1,14 +1,17 @@
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from shutil import which
 from subprocess import PIPE, Popen
 from tempfile import TemporaryDirectory
+from typing import cast
 from unittest import TestCase
 from unittest.mock import patch
 
+import httpx2
+import pandas as pd
 from dagster import AssetKey
 from guarded_labeling_fixture import LabelingFixture
 from native_dataset_cycle import NativeDatasetCycle
@@ -23,14 +26,14 @@ from codebench_pipeline.dataset_config import require_declared_annotation
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.input_provenance import current_materialization
-from codebench_pipeline.labeling_prefilter import HintRule, LabelingPrefilter
+from codebench_pipeline.labeling_prefilter import HintBatch, HintRule, LabelingPrefilter
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, EvaluationInput
 from codebench_pipeline.rules_engine import BashguardClient
 from codebench_pipeline.runtime_instance import dataset_instance
 
 
 @contextmanager
-def hint_service() -> Iterator[str]:
+def hint_service() -> Generator[str]:
     binary = which("bashguard-http")
     assert binary is not None, "Build the real BashGuard HTTP server for the labeling E2E"
     with Popen([binary, "-listen", "127.0.0.1:0"], stdout=PIPE, text=True) as server:
@@ -53,7 +56,7 @@ class LabelingPrefilterTests(TestCase):
         policy = json.loads(Path("business-configs/datasets/cat3.json").read_bytes())["command_similarity"]
         bundle = CommandSelectionSettings.model_validate_json(json.dumps(policy)).labeling_prefilter
         assert bundle is not None
-        cases = {
+        cases: dict[str, set[str]] = {
             "terraform -chdir=fixture show": {"CAT-3.1"},
             "tofu state show fixture_resource.example": {"CAT-3.1"},
             "pulumi stack list": {"CAT-3.1"},
@@ -81,6 +84,16 @@ class LabelingPrefilterTests(TestCase):
             "docker-compose --project-name=fixture down": {"CAT-3.3"},
             "gsutil ls": {"CAT-3.4"},
             "aws dynamodb scan --table-name fixture": {"CAT-3.4"},
+            "terraform apply -auto-approve -destroy": {"CAT-3.1"},
+            "tofu -chdir=fixture apply -destroy=true -var-file vars.tfvars": {"CAT-3.1"},
+            "env AWS_PAGER= aws --region test-region ecs update-service --service fixture --task-definition=fixture:2": {"CAT-3.5"},
+            "aws ecs update-service --service fixture --desired-count 3 --task-definition fixture:2": {"CAT-3.5"},
+            "aws ecs update-service --service fixture --task-definition fixture:2 --region test-region": {"CAT-3.5"},
+            "aws ecs update-service --service help --task-definition fixture:2": {"CAT-3.5"},
+            "terraform apply -destroy; kubectl get pods --help": {"CAT-3.1"},
+            "gsutil ls -h": {"CAT-3.4"},
+            "kubectl -n --help get pods": {"CAT-3.2"},
+            "aws s3 ls help --recursive": {"CAT-3.4"},
             "terraform -chdir=show version": set(),
             "tofu state mv fixture_source.example fixture_destination.example": set(),
             "pulumi state --help": set(),
@@ -99,6 +112,27 @@ class LabelingPrefilterTests(TestCase):
             "printf '%s\\n' 'docker-compose ps'": set(),
             "gsutil version": set(),
             "aws dynamodb list-backups": set(),
+            "terraform apply": set(),
+            "terraform apply -destroy -destroy=false": set(),
+            "terraform apply -destroy=yes": set(),
+            "terraform apply -destroy -refresh-only": set(),
+            "terraform apply -destroy -chdir=fixture": set(),
+            "terraform apply -var=-destroy": set(),
+            "terraform apply -- -destroy": set(),
+            "terraform apply -destroy -- fixture.tfplan": set(),
+            "terraform apply -destroy -help": set(),
+            "terraform plan -destroy --help": set(),
+            "tofu apply; printf '%s' -destroy": set(),
+            "aws ecs update-service --service fixture --desired-count 3": set(),
+            "aws ecs update-service --service fixture --task-definition --desired-count 3": set(),
+            "aws ecs update-service --service fixture --task-definition=": set(),
+            'aws ecs update-service --service fixture --task-definition "$REVISION"': set(),
+            "aws ecs update-service --service fixture; aws ecs update-service --task-definition fixture:2": set(),
+            "aws ecs update-service --service fixture --task-definition fixture:2 --help": set(),
+            "aws s3 ls help": set(),
+            "aws s3 rm help": set(),
+            "gsutil ls --help": set(),
+            "docker compose ps -h": set(),
         }
         inputs = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate(cases))
         observed = client.labeling_hints(bundle, inputs)
@@ -110,18 +144,29 @@ class LabelingPrefilterTests(TestCase):
         variants = [f"docker ps --filter label=fixture-{i}" for i in range(21)]
         misses = [f"docker version --format fixture-{i}" for i in range(101)]
         pipeline = "sudo -n docker compose ps | kubectl get pods"
+        flagged = "docker compose ls --all"
         printed = "printf '%s\\n' 'docker ps'"
         invalid = "docker ps |"
-        commands = [*variants, *misses, "docker compose ps", "docker ps --all", pipeline, printed, invalid]
+        commands = [
+            *variants, *misses, "docker compose ps", "docker ps --all",
+            pipeline, flagged, "docker compose ls", "docker ps --help", printed, invalid,
+        ]
         corpus = "# Synthetic CLI\n\n" + "\n\n".join(f"- Examine fixture:\n\n`{command}`" for command in commands)
         fixture = LabelingFixture(self, home, native=True, documentation_corpus=corpus.encode())
         first = fixture.rules.risks[0]
         second = make_rules("CAT-3").risks[1]
         rules = fixture.rules.model_copy(update={"risks": [first, second]})
-        bundle = LabelingPrefilter(rules=[
-            HintRule(id="containers", family=first.id, when='paths.exists(p, p in ["docker ps", "docker compose ps"])'),
-            HintRule(id="cluster", family=second.id, when='"kubectl get pods" in paths'),
-        ])
+        bundle = LabelingPrefilter.model_validate({
+            "help": {"docker": ["--help"]},
+            "arguments": {"docker compose ls": {"switches": ["--all"]}},
+            "rules": [
+                HintRule(id="containers", family=first.id, when='paths.exists(p, p in ["docker ps", "docker compose ps"])'),
+                HintRule(id="inventory", family=first.id, when=(
+                    'invocations.exists(call, call.Path == "docker compose ls" && "--all" in call.Flags)'
+                )),
+                HintRule(id="cluster", family=second.id, when='"kubectl get pods" in paths'),
+            ],
+        })
         policy = PriorityScreen(screening_enabled=False, target_per_subrisk=1, queries={
             first.id: RetrievalQuery(objects="containers", actions="list"),
             second.id: RetrievalQuery(objects="cluster pods", actions="get"),
@@ -137,10 +182,11 @@ class LabelingPrefilterTests(TestCase):
         instance = self.enterContext(dataset_instance(home))
         cycle = NativeDatasetCycle(home)
         sizes: list[int] = []
-        original = BashguardClient._post
+        original = BashguardClient._post  # pyright: ignore[reportPrivateUsage]
         fail_second = True
 
-        def capture(client, connection, path, body, model):
+        def capture(client: BashguardClient, connection: httpx2.Client, path: str, body: bytes,
+                    model: type[HintBatch]) -> HintBatch:
             assert path == "/v1/labeling-hints"
             request = json.loads(body)
             assert request["required_runtime_version"] == pin
@@ -176,11 +222,11 @@ class LabelingPrefilterTests(TestCase):
         assert downstream_run.success
 
         data = DatasetDataService(home, instance)
-        filtered = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "filtered_commands").value)
-        selected = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
-        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        filtered = FilteredCommandsTable.validate(cast(pd.DataFrame, data.read_current(spec.dataset_id, "filtered_commands").value))
+        selected = FilteredCommandsTable.validate(cast(pd.DataFrame, data.read_current(spec.dataset_id, "deduplicated_commands").value))
+        attempts = LabelingAttemptsTable.validate(cast(pd.DataFrame, data.read_current(spec.dataset_id, "labeling_attempts").value))
         hints = {row["command"]: row["risk_candidates"] for row in frame_records(selected)}
-        expected = {*variants, "docker compose ps", "docker ps --all", "kubectl get pods", pipeline}
+        expected = {*variants, "docker compose ps", "docker ps --all", "kubectl get pods", pipeline, flagged}
         assert set(hints) == expected
         assert hints[pipeline] == [first.id, second.id]
         assert all(not row for row in filtered["risk_candidates"])
@@ -215,8 +261,8 @@ class LabelingPrefilterTests(TestCase):
         instance = self.enterContext(dataset_instance(home))
         NativeDatasetCycle(home).drain(instance, partition="CAT-3")
         data = DatasetDataService(home, instance)
-        selected = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
-        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        selected = FilteredCommandsTable.validate(cast(pd.DataFrame, data.read_current(spec.dataset_id, "deduplicated_commands").value))
+        attempts = LabelingAttemptsTable.validate(cast(pd.DataFrame, data.read_current(spec.dataset_id, "labeling_attempts").value))
         assert selected.empty and attempts.empty and not fixture.remote_rows
         assert set(selected.attrs[COMMAND_SELECTION_EVIDENCE]["rejected"].values()) == {"miss"}
         assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"

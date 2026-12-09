@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"codebench/bashguard/internal/analyze"
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/ext"
 )
 
 type Hint struct {
@@ -33,6 +35,8 @@ type compiledHint struct {
 type HintEngine struct {
 	rules   []compiledHint
 	options map[string]analyze.InvocationOptions
+	args    map[string]hintArguments
+	help    map[string][]string
 	Digest  string
 }
 
@@ -40,6 +44,8 @@ func CompileHints(data []byte) (*HintEngine, error) {
 	var bundle struct {
 		Version int                                  `json:"version"`
 		Options map[string]analyze.InvocationOptions `json:"options"`
+		Args    map[string]hintArguments             `json:"arguments"`
+		Help    map[string][]string                  `json:"help"`
 		Rules   []hintRule                           `json:"rules"`
 	}
 	if len(data) > 1<<20 || !json.Valid(data) {
@@ -54,12 +60,17 @@ func CompileHints(data []byte) (*HintEngine, error) {
 		return nil, fmt.Errorf("%w: version must be 1 with 1..128 hint rules", ErrRules)
 	}
 	env, err := cel.NewEnv(cel.ParserExpressionSizeLimit(8192), cel.ParserRecursionLimit(64),
-		cel.Variable("paths", cel.ListType(cel.StringType)))
+		ext.NativeTypes(reflect.TypeFor[hintInvocation]()),
+		cel.Variable("paths", cel.ListType(cel.StringType)),
+		cel.Variable("invocations", cel.ListType(cel.ObjectType("policy.hintInvocation"))))
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(data)
-	engine := &HintEngine{options: bundle.Options, Digest: hex.EncodeToString(digest[:])}
+	engine := &HintEngine{
+		options: bundle.Options, args: bundle.Args, help: bundle.Help,
+		Digest: hex.EncodeToString(digest[:]),
+	}
 	seen := make(map[string]bool)
 	for _, rule := range bundle.Rules {
 		if rule.ID == "" || seen[rule.ID] || !riskCodePattern.MatchString(rule.Family) {
@@ -88,6 +99,7 @@ func (e *HintEngine) Match(ctx context.Context, source string) ([]Hint, bool, er
 		return hints, true, nil
 	}
 	paths := []string{}
+	invocations := []hintInvocation{}
 	unsupported := false
 	for _, call := range document.Calls {
 		words := analyze.UnwrapInvocation(call.Words)
@@ -96,20 +108,34 @@ func (e *HintEngine) Match(ctx context.Context, source string) ([]Hint, bool, er
 			continue
 		}
 		program := words[0].Value
+		args := words[1:]
+		options := e.options[program]
+		help := slices.Concat(e.help["*"], e.help[program])
 		// The bare program is not a subcommand match.
-		prefixes := analyze.InvocationPrefixes(words[1:], e.options[program])
-		for _, path := range prefixes[1:] {
-			paths = append(paths, program+" "+path)
+		prefixes := analyze.InvocationPathPrefixes(args, options)
+		for _, prefix := range prefixes {
+			path := program + " " + prefix.Path
+			local, declared := e.args[path]
+			if len(help) > 0 && hintRequestsHelp(args, prefix.End, slices.Concat(options.Values, local.Values), help) {
+				continue
+			}
+			paths = append(paths, path)
+			if declared {
+				if flags := hintFlags(args[prefix.End:], options, local); flags != nil {
+					invocations = append(invocations, hintInvocation{Path: path, Flags: flags})
+				}
+			}
 		}
-		if len(prefixes) == 1 && len(words) > 1 && !words[1].Static {
+		if len(prefixes) == 0 && len(args) > 0 && !args[0].Static {
 			unsupported = true
 		}
 	}
+	input := map[string]any{"paths": paths, "invocations": invocations}
 	for _, rule := range e.rules {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		value, _, err := rule.program.ContextEval(ctx, map[string]any{"paths": paths})
+		value, _, err := rule.program.ContextEval(ctx, input)
 		switch {
 		case err != nil:
 			return nil, false, &RuntimeError{RuleID: rule.hint.RuleID, Detail: err.Error()}

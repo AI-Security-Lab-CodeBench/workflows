@@ -9,11 +9,21 @@ on the internal `backend` network. It has no published port or credentials.
 
 - `POST /v1/labeling-hints` uses the pinned batch envelope (`bundle`, `rows`,
   `required_runtime_version`) with up to 128 rows and the same byte limits as
-  evaluation. The hint bundle is `{version: 1, options, rules}`. `options`
+  evaluation. The hint bundle is `{version: 1, options, arguments?, help?, rules}`. `options`
   declares each program's known switches and value-taking options. Each rule
   has `id`, `family`, and a Boolean CEL `when` expression. Its `paths` input
   lists literal program-and-subcommand prefixes from parsed calls; it does not
-  include strings that merely mention a command. Rules return all proven
+  include strings that merely mention a command. Optional `arguments` declares
+  `switches`, `values` and `booleans` by full operation path. Set `global_options`
+  on a path if its program options are also accepted after that path. `invocations` contains
+  `{Path, Flags}` for those paths whose trailing arguments are understood.
+  Options are static, valued options require a nonempty value, and these
+  declarations do not accept positional arguments. Boolean options accept
+  Go-style attached values; only the last setting determines presence. No
+  operand values are exposed.
+  Optional `help` lists help spellings by program (`"*"` for all programs);
+  help excludes that call's matching paths and flag records. Bundles without
+  these declarations retain path-only behavior. Rules return all proven
   matches without resolving families to a severity or action.
 - The hint response echoes the runtime and exact bundle digest and gives each
   row `status` (`match`, `miss`, `unsupported`, or `parse_error`) and `matches`

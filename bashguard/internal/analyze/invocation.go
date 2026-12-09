@@ -10,27 +10,40 @@ type InvocationOptions struct {
 	Values   []string `json:"values"`
 }
 
+type InvocationPrefix struct {
+	Path string
+	End  int // Exclusive index into the argument words.
+}
+
 // InvocationPrefixes removes only options with known arity. An unknown
 // option or dynamic word cannot expose a later subcommand.
 func InvocationPrefixes(words []Word, options InvocationOptions) []string {
 	prefixes := []string{"*"}
+	for _, prefix := range InvocationPathPrefixes(words, options) {
+		prefixes = append(prefixes, prefix.Path)
+	}
+	return prefixes
+}
+
+func InvocationPathPrefixes(words []Word, options InvocationOptions) []InvocationPrefix {
+	var prefixes []InvocationPrefix
 	var path []string
-	for len(words) > 0 && len(path) < 6 {
-		token := words[0]
+	for i := 0; i < len(words) && len(path) < 6; {
+		token := words[i]
 		if !token.Static || token.Value == "--" {
 			break
 		}
 		if IsCLIProgram(token.Value) {
 			path = append(path, token.Value)
-			prefixes = append(prefixes, strings.Join(path, " "))
-			words = words[1:]
+			i++
+			prefixes = append(prefixes, InvocationPrefix{Path: strings.Join(path, " "), End: i})
 			continue
 		}
-		skip := OptionLength(words, options.Switches, options.Values)
+		skip := OptionLength(words[i:], options.Switches, options.Values)
 		if skip == 0 {
 			break
 		}
-		words = words[skip:]
+		i += skip
 	}
 	return prefixes
 }

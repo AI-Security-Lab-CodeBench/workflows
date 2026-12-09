@@ -165,7 +165,10 @@ leaves the hint empty. `deduplicated_commands` sends eligible rows to the
 BashGuard server in bounded batches. CEL matches reviewed operation paths on
 parsed invocations, including pipeline stages and statically resolved `sudo`,
 `env`, and `command` wrappers. Declared option arity prevents an option value
-from being mistaken for a subcommand.
+from being mistaken for a subcommand. Flag-aware predicates use the arguments
+declared for that operation and only see flags from the same parsed invocation.
+Declared help forms remove that invocation's hints. Unknown arguments cannot
+establish a flag-aware hint.
 
 A row with at least one match is sent to labeling with all distinct family
 hints. Exact Bash text duplicates share one slot, picked by source trust and
@@ -185,12 +188,10 @@ describe-vpcs` or `python3 scripts/crawl_labeling_cli.py docker volume --operati
 For cluster tools, use `python3 scripts/crawl_labeling_cli.py <publisher> --inventory`
 with `k3d`, `minikube`, or `gcloud` (scoped to GKE cluster commands). The
 crawler records publisher page digests and keeps discoveries unreviewed.
-Review the documented object, operation, and any alias before updating the
-CEL hint bundle or a historical catalog. The current matcher sees operation
-paths; it cannot tell whether an option changes the intent of the same path.
-An absent path means CEL did not
-establish a hint; it is not a judgment about category membership. Do not use
-mutable crawl results at runtime.
+Review the documented object, operation, options, and any alias before
+updating the CEL hint bundle or a historical catalog. A miss means CEL did
+not establish a hint; it is not a judgment about category membership.
+Do not use mutable crawl results at runtime.
 Use `python3 scripts/crawl_labeling_cli.py aws --inventory` to walk the AWS
 reference's service indexes and list unreviewed operation links. The `docker`,
 `git`, `helm`, `kubectl`, `pulumi` and `terraform` modes extract command paths from
