@@ -29,6 +29,7 @@ from codebench_pipeline.dataset_command_selection import (
     MatchHints,
 )
 from codebench_pipeline.dataset_config import DeduplicationPolicy
+from codebench_pipeline.labeling_replay import LabelingReplay
 from codebench_pipeline.stage_configuration import (
     CategoryEligibilityConfig,
 )
@@ -157,6 +158,7 @@ class LabelingInput:
     attempt: tuple[str, Path] | None = None
     scratch: Path | None = None
     cached_ranking: DataFrame[RerankedCommandsTable] | None = None
+    replay: LabelingReplay | None = None
 
 
 LABELING_INPUT: Final = PythonObjectDagsterType(python_type=LabelingInput, name="LabelingInput")

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -38,6 +38,7 @@ from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
 from codebench_pipeline.labeling_jury import verify_jury_consensus
 from codebench_pipeline.labeling_jury_protocol import JuryReceipt
 from codebench_pipeline.labeling_outcomes import LabelingAttempt, validate_attempts
+from codebench_pipeline.labeling_replay import LabelingReplay
 from codebench_pipeline.labeling_stage_settings import LabelingSources
 from codebench_pipeline.repository_config import SourceWeight
 from codebench_pipeline.repository_receipts import RepositoryRun
@@ -141,6 +142,7 @@ class GuardedLabeling:
     mapped: GuardedLabelingConfig
     batch: BatchLabelingConfig
     execution: BatchExecution
+    replay: LabelingReplay | None = field(default=None, kw_only=True)
 
     def attempts(
         self,
@@ -178,6 +180,10 @@ class GuardedLabeling:
         settings = self.mapped.labeling_attempts
         rules = self.mapped.rules
         role_binding = self.execution.nonsecret_binding(self.batch, settings.model)
+        replay = self.replay
+        if replay is not None and not dispatch_all:
+            raise IntegrityError("Filter-only labeling replay requires unsampled BashGuard dispatch")
+        matches = replay.matching(candidates, self.mapped, self.batch, role_binding) if replay is not None else {}
         ranks = None
         if self.batch.priority_screen is not None:
             RerankedCommandsTable.validate(commands)
@@ -196,6 +202,11 @@ class GuardedLabeling:
         )
 
         def run_packet(packet: list[CandidateRecord], path: Path) -> list[LabelingAttempt]:
+            restored = [replay.restore(row.candidate_id, path) for row in packet
+                        if replay is not None and row.candidate_id in matches]
+            packet = [row for row in packet if row.candidate_id not in matches]
+            if not packet:
+                return restored
             prepared = prepare_batch_rows(
                 packet,
                 rules,
@@ -204,7 +215,7 @@ class GuardedLabeling:
                 implementation=generation.identity if generation is not None else "live-grounding",
                 execution_binding=role_binding,
             )
-            return run_prepared_batches(
+            return restored + run_prepared_batches(
                 packet,
                 prepared,
                 rules,
@@ -263,6 +274,11 @@ class GuardedLabeling:
             }
             if conflicts:
                 frame.attrs["pinned_evidence_conflicts"] = conflicts
+        if replay is not None:
+            frame.attrs["labeling_reuse"] = {
+                "producer_run": replay.run_id, "producer_digest": replay.digest,
+                "generations": matches, "reused": len(matches), "fresh": len(candidates) - len(matches),
+            }
         return frame
 
     def attempts_for_generation(

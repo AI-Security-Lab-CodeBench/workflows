@@ -119,6 +119,8 @@ def annotation_assets() -> list[AssetsDefinition]:
         labeling = bind_labeling(mapped_config, labeling_runtime, dataset_io_manager)
         batch = labeling.batch
         expected_model_path = batch.require_capacity().expected_model_path if batch.uses_guarded_transport else None
+        if reranked_commands.replay is not None:
+            labeling = GuardedLabeling(mapped_config, batch, labeling.execution, replay=reranked_commands.replay)
         identity = labeling_generation_identity(context.partition_key, signature, expected_model_path)
         commands = reranked_commands.commands
         scratch = Path(mkdtemp(prefix="dataset-inference-", dir=scratch_root))

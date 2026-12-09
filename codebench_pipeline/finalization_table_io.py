@@ -89,6 +89,7 @@ from codebench_pipeline.finalization_table_asset import (
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.input_provenance import current_materialization
 from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
+from codebench_pipeline.labeling_replay import REPLAY_TAG, load_labeling_replay
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.object_store import safe_key
 from codebench_pipeline.rules_engine import BashguardClient
@@ -506,6 +507,12 @@ class FinalizationTableIO(IOManager):
                 )
                 if step.reused is not None:
                     loaded.cached_ranking = RerankedCommandsTable.validate(step.reused.table)
+            elif source_run := context.step_context.dagster_run.tags.get(REPLAY_TAG):
+                assert isinstance(mapped, GuardedLabelingConfig)
+                step.scratch = TemporaryDirectory(prefix="label-replay-", dir=self._scratch_root)
+                loaded.replay = load_labeling_replay(
+                    context.instance, source_run, step.partition, self.tables, mapped, Path(step.scratch.name),
+                )
             step.attempt = uuid.uuid4().hex
             loaded.attempt = (cache.signature, self._scratch_root)
             return
