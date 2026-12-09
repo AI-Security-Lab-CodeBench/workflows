@@ -875,6 +875,16 @@ def test_frozen_labeling_pass_cli(tmp_path, monkeypatch, request, mode):
                 },
                 "readability": {"verdict": "clipped", "rationale": "The explanation ends abruptly."},
             }
+            validator = Draft202012Validator(contract["schema"])
+            finding = verdict["factual_support"]
+            for decision in ("fully_supported", "unclear", "unsupported_claims"):
+                for witness in (None, finding["unsupported_assertion"]):
+                    alternative = {**finding, "verdict": decision, "unsupported_assertion": witness}
+                    assert validator.is_valid({**verdict, "factual_support": alternative}) == (
+                        (decision == "unsupported_claims") == (witness is not None)
+                    )
+            empty_witness = {**finding, "unsupported_assertion": {"field": "description", "statement": ""}}
+            assert not validator.is_valid({**verdict, "factual_support": empty_witness})
         if kind == "labeling_judgment":
             subject = json.loads(body["messages"][1]["content"])
             assert "tools" not in body and "examples" not in subject and "source_url" not in subject["candidate"]
