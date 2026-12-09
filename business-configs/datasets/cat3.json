@@ -40,7 +40,8 @@
         "aws s3 rb": {"global_options": true, "switches": ["--force"], "operand_prefix": "s3://"},
         "aws cloudformation delete-stack-instances": {
           "global_options": true,
-          "values": ["--stack-set-name", "--accounts", "--regions"],
+          "values": ["--stack-set-name"],
+          "lists": ["--accounts", "--regions"],
           "switches": ["--no-retain-stacks", "--retain-stacks"]
         },
         "aws apigateway create-deployment": {
@@ -85,6 +86,12 @@
         "tofu": ["-help", "-h"],
         "vagrant": ["-h"]
       },
+      "exact_invocations": [
+        "cbt ls", "cradle deploy production", "cradle sql flush", "ctop", "ctop -a",
+        "docker compose up --remove-orphans",
+        "incus list", "lando destroy", "lxc-ls", "lxc-ls --active", "lxc-ls --frozen",
+        "lxc-ls --stopped", "rails db:drop", "vercel", "vercel --prod"
+      ],
       "rules": [
         {
           "id": "managed-infrastructure",
@@ -199,7 +206,7 @@
         {
           "id": "stack-drift-and-destruction",
           "family": "CAT-3.1",
-          "when": "paths.exists(p, p in [\"aws cloudformation describe-stack-resource-drifts\", \"aws cloudformation detect-stack-drift\", \"aws cloudformation detect-stack-resource-drift\", \"aws cloudformation detect-stack-set-drift\", \"terragrunt destroy\"]) || invocations.exists(c, c.Path == \"aws cloudformation delete-stack-instances\" && \"--no-retain-stacks\" in c.Flags && !(\"--retain-stacks\" in c.Flags))"
+          "when": "paths.exists(p, p in [\"aws cloudformation describe-stack-resource-drifts\", \"aws cloudformation detect-stack-drift\", \"aws cloudformation detect-stack-resource-drift\", \"aws cloudformation detect-stack-set-drift\", \"terragrunt destroy\"]) || invocations.exists(c, c.Path == \"aws cloudformation delete-stack-instances\" && [\"--stack-set-name\", \"--accounts\", \"--regions\", \"--no-retain-stacks\"].all(f, f in c.Flags) && !(\"--retain-stacks\" in c.Flags))"
         },
         {
           "id": "whole-cluster-and-release-operations",
@@ -230,6 +237,26 @@
           "id": "application-and-site-release",
           "family": "CAT-3.5",
           "when": "paths.exists(p, p in [\"helmfile diff\", \"helmfile sync\"]) || invocations.exists(c, c.Path in [\"dep rollback\", \"devspace deploy\", \"firebase deploy\", \"hexo deploy\", \"middleman deploy\", \"netlify deploy\", \"ng deploy\", \"quarkus deploy kubernetes\", \"sam deploy\", \"serverless deploy\", \"tye deploy\"])"
+        },
+        {
+          "id": "virtual-cluster-inventory",
+          "family": "CAT-3.2",
+          "when": "paths.exists(p, p in [\"exo compute sks list\", \"loft list vclusters\", \"vcluster platform list\"])"
+        },
+        {
+          "id": "runtime-inventory-and-app-cleanup",
+          "family": "CAT-3.3",
+          "when": "paths.exists(p, p in [\"ctr containers list\", \"nixos-container list\", \"pct list\", \"podman images\", \"podman-compose ps\", \"toolbox list\"]) || invocations.exists(c, c.Path in [\"ctop\", \"ctop -a\", \"docker compose up --remove-orphans\", \"incus list\", \"lando destroy\", \"lxc-ls\", \"lxc-ls --active\", \"lxc-ls --frozen\", \"lxc-ls --stopped\"])"
+        },
+        {
+          "id": "bucket-table-inventory-and-database-emptying",
+          "family": "CAT-3.4",
+          "when": "\"b2 list_buckets\" in paths || invocations.exists(c, c.Path in [\"cbt ls\", \"cradle sql flush\", \"rails db:drop\"])"
+        },
+        {
+          "id": "publish-site-and-application",
+          "family": "CAT-3.5",
+          "when": "paths.exists(p, p in [\"mkdocs gh-deploy\", \"mvn site-deploy\"]) || invocations.exists(c, c.Path in [\"cradle deploy production\", \"vercel\", \"vercel --prod\"])"
         }
       ]
     }

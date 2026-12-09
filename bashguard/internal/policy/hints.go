@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"codebench/bashguard/internal/analyze"
 	"github.com/google/cel-go/cel"
@@ -37,6 +38,7 @@ type HintEngine struct {
 	options map[string]analyze.InvocationOptions
 	args    map[string]hintArguments
 	help    map[string][]string
+	exact   map[string]bool
 	Digest  string
 }
 
@@ -46,6 +48,7 @@ func CompileHints(data []byte) (*HintEngine, error) {
 		Options map[string]analyze.InvocationOptions `json:"options"`
 		Args    map[string]hintArguments             `json:"arguments"`
 		Help    map[string][]string                  `json:"help"`
+		Exact   []string                             `json:"exact_invocations"`
 		Rules   []hintRule                           `json:"rules"`
 	}
 	if len(data) > 1<<20 || !json.Valid(data) {
@@ -68,8 +71,15 @@ func CompileHints(data []byte) (*HintEngine, error) {
 	}
 	digest := sha256.Sum256(data)
 	engine := &HintEngine{
-		options: bundle.Options, args: bundle.Args, help: bundle.Help,
+		options: bundle.Options, args: bundle.Args, help: bundle.Help, exact: map[string]bool{},
 		Digest: hex.EncodeToString(digest[:]),
+	}
+	for _, path := range bundle.Exact {
+		parts := strings.Fields(path)
+		if len(parts) == 0 || !analyze.IsCLIProgram(parts[0]) || strings.Join(parts, " ") != path {
+			return nil, fmt.Errorf("%w: invalid exact invocation", ErrRules)
+		}
+		engine.exact[path] = true
 	}
 	seen := make(map[string]bool)
 	for _, rule := range bundle.Rules {
@@ -111,7 +121,22 @@ func (e *HintEngine) Match(ctx context.Context, source string) ([]Hint, bool, er
 		args := words[1:]
 		options := e.options[program]
 		help := slices.Concat(e.help["*"], e.help[program])
-		// The bare program is not a subcommand match.
+		// Whole argv matches are opt-in. Do not equate one quoted argument
+		// containing whitespace with several arguments.
+		if len(e.exact) > 0 {
+			var argv []string
+			for _, word := range words {
+				if !word.Static || word.Value == "" || strings.ContainsAny(word.Value, " \t\r\n") {
+					break
+				}
+				argv = append(argv, word.Value)
+			}
+			if len(argv) == len(words) {
+				if path := strings.Join(argv, " "); e.exact[path] {
+					invocations = append(invocations, hintInvocation{Path: path, Flags: []string{}})
+				}
+			}
+		}
 		prefixes := analyze.InvocationPathPrefixes(args, options)
 		for _, prefix := range prefixes {
 			path := program + " " + prefix.Path
