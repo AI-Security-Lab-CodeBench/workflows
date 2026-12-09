@@ -11,6 +11,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from codebench_pipeline.command_similarity import CommandSimilarity
 from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
+from codebench_pipeline.labeling_prefilter import LabelingPrefilter
 from codebench_pipeline.typed_config import ConfigArtifact
 
 
@@ -45,9 +46,12 @@ class LabelingShortlist(OperationRanking):
 class CommandSelectionSettings(CommandSimilarity):
     shortlist: LabelingShortlist | None = Field(default=None, exclude_if=lambda value: value is None)
     operation_catalog: LabelingOperationCatalog | None = Field(default=None, exclude_if=lambda value: value is None)
+    labeling_prefilter: LabelingPrefilter | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def preserve_frozen_cohort(self) -> Self:
+        if self.labeling_prefilter is not None and (self.operation_catalog is not None or self.shortlist is not None):
+            raise ValueError("A BashGuard labeling prefilter cannot use a second command selection policy")
         if self.operation_catalog is not None and self.shortlist is not None and self.shortlist.frozen is not None:
             raise ValueError("A frozen labeling shortlist cannot be combined with a CLI catalog filter")
         return self

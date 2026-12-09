@@ -7,6 +7,20 @@ on the internal `backend` network. It has no published port or credentials.
 
 ## Protocol
 
+- `POST /v1/labeling-hints` uses the pinned batch envelope (`bundle`, `rows`,
+  `required_runtime_version`) with up to 128 rows and the same byte limits as
+  evaluation. The hint bundle is `{version: 1, options, rules}`. `options`
+  declares each program's known switches and value-taking options. Each rule
+  has `id`, `family`, and a Boolean CEL `when` expression. Its `paths` input
+  lists literal program-and-subcommand prefixes from parsed calls; it does not
+  include strings that merely mention a command. Rules return all proven
+  matches without resolving families to a severity or action.
+- The hint response echoes the runtime and exact bundle digest and gives each
+  row `status` (`match`, `miss`, `unsupported`, or `parse_error`) and `matches`
+  (`rule_id` and `family` pairs). A transport, compilation, timeout, or CEL
+  evaluation error fails the batch. The caller must not publish the selection
+  until every batch has passed its identity and digest checks.
+
 - `GET /healthz` and `GET /v1/version` return
   `{"runtime_version":"sha256:<lowercase executable SHA-256>"}`.
 - `POST /v1/analyze` takes `required_runtime_version` and `rows` with the same row

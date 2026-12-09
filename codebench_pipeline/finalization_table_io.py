@@ -1,6 +1,7 @@
 """Dagster hooks for annotation projection and finalization table caches."""
 
 import json
+import os
 import uuid
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -90,6 +91,7 @@ from codebench_pipeline.input_provenance import current_materialization
 from codebench_pipeline.labeling_operation_catalog import LabelingOperationCatalog
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.object_store import safe_key
+from codebench_pipeline.rules_engine import BashguardClient
 from codebench_pipeline.source_evidence import (
     require_source_rights,
     retain_source_receipt,
@@ -157,6 +159,7 @@ class _FinalizationStep:
 class FinalizationTableIO(IOManager):
     def __init__(
         self, tables: RegisteredDatasetTableIO, configuration: ConfigRunIOManager, analyzer: BashGuardAnalyzer,
+        hint_service_url: str,
     ) -> None:
         self.tables = tables
         self.configuration = configuration
@@ -164,6 +167,7 @@ class FinalizationTableIO(IOManager):
         self._scratch_root = Path(self._scratch.name)
         self.steps: dict[tuple[str, str], _FinalizationStep] = {}
         self.analyzer = analyzer
+        self.hint_service_url = hint_service_url
 
     def load_input(
         self, context: InputContext
@@ -306,8 +310,16 @@ class FinalizationTableIO(IOManager):
             registered.scopes.deduplicated_commands, "commands", "filtered_commands",
         )
         self._require_current_filter(context, step, filtered)
-        if self._selection_parser_digest(frame) != self.analyzer.command_analysis_digest():
+        settings = registered.scopes.deduplicated_commands
+        runtime = (
+            self._hint_client().runtime_version if settings.labeling_prefilter is not None
+            else self.analyzer.command_analysis_digest()
+        )
+        if self._selection_parser_digest(frame) != runtime:
             raise HumanReviewError("stale", "The command parser changed; materialize deduplicated_commands again")
+
+    def _hint_client(self) -> BashguardClient:
+        return BashguardClient.pin_running(self.hint_service_url)
 
     @staticmethod
     def _selection_parser_digest(frame: pd.DataFrame) -> object:
@@ -419,8 +431,13 @@ class FinalizationTableIO(IOManager):
                     raise IntegrityError("Mapped command similarity settings differ from the run configuration")
                 config = mapped
                 inputs = {"commands": loaded.commands}
-                loaded.analyzer_digest = self.analyzer.command_analysis_digest()
-                loaded.analyze = partial(self._analyze_commands, loaded.analyzer_digest, mapped.operation_catalog)
+                if mapped.labeling_prefilter is not None:
+                    client = self._hint_client()
+                    loaded.analyzer_digest = client.runtime_version
+                    loaded.match_hints = client.labeling_hints
+                else:
+                    loaded.analyzer_digest = self.analyzer.command_analysis_digest()
+                    loaded.analyze = partial(self._analyze_commands, loaded.analyzer_digest, mapped.operation_catalog)
             case FilteringInput():
                 if not isinstance(mapped, FilterConfig):
                     return
@@ -694,6 +711,7 @@ class FinalizationTableIO(IOManager):
 def finalization_table_io(context: InitResourceContext) -> IOManager:
     return FinalizationTableIO(
         context.resources.dataset_io_manager, context.resources.config_run_io_manager, context.resources.bashguard_analyzer,
+        os.environ.get("CODEBENCH_LABELING_BASHGUARD_URL", "http://bashguard:8080"),
     )
 
 

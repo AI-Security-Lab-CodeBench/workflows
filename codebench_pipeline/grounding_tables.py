@@ -27,6 +27,7 @@ from codebench_pipeline.dataframe_schemas import (
     model_records,
     validated_frame,
 )
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE
 from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.grounding import GuardedEvidence, OperationReceiptBuffer
 from codebench_pipeline.grounding_inventory import SharedOperations, documentation_captures
@@ -159,6 +160,12 @@ class GuardedLabeling:
                     raise IntegrityError("The ranked labeling cohort does not match the configured shortlist")
             eligible = eligible.loc[eligible["sample_position"] > 0]
         candidates = model_records(eligible, CandidateRecord)
+        dispatch_all = "labeling_prefilter" in commands.attrs.get(COMMAND_SELECTION_EVIDENCE, {})
+        if dispatch_all and (
+            len(candidates) != len(commands) or any(not row.risk_candidates for row in candidates)
+            or (policy is not None and policy.screening_enabled)
+        ):
+            raise IntegrityError("BashGuard matches must all be dispatched without quality screening or sampling")
         if candidates and "source_weight" not in eligible:
             raise IntegrityError("Labeling requires source trust for eligible candidates")
         weights = (
@@ -210,7 +217,7 @@ class GuardedLabeling:
                 screen_root=ranked.screen_root,
             )
 
-        outcomes, quota = ranked.run_packets(candidates, weights, [], run_packet)
+        outcomes, quota = ranked.run_packets(candidates, weights, [], run_packet, dispatch_all=dispatch_all)
         validate_attempts(candidates, outcomes, rules)
         records: list[dict[str, JsonValue]] = [
             {**attempt.model_dump(mode="json"), "source_weight": weights[attempt.candidate_id]}

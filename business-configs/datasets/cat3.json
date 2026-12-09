@@ -3,146 +3,79 @@
   "category_id": "CAT-3",
   "revision_label": "cat3-collection",
   "command_similarity": {
-    "operation_catalog": {
-      "revision": "cat3-cli-2026-12-08.6",
-      "programs": {
+    "labeling_prefilter": {
+      "version": 1,
+      "options": {
         "aws": {
           "switches": ["--debug", "--no-cli-pager", "--no-paginate", "--no-sign-request", "--no-verify-ssl"],
-          "values": ["--region", "--profile", "--output", "--query", "--endpoint-url", "--ca-bundle"],
-          "operations": {
-            "autoscaling describe-auto-scaling-groups": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/autoscaling/describe-auto-scaling-groups.html"},
-            "ec2 describe-instances": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-instances.html"},
-            "ec2 describe-vpcs": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-vpcs.html"},
-            "ec2 describe-subnets": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-subnets.html"},
-            "ec2 describe-route-tables": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-route-tables.html"},
-            "ec2 describe-local-gateways": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-local-gateways.html"},
-            "ec2 describe-network-interfaces": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-network-interfaces.html"},
-            "ec2 describe-internet-gateways": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-internet-gateways.html"},
-            "ec2 describe-nat-gateways": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-nat-gateways.html"},
-            "ec2 describe-vpc-endpoints": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-vpc-endpoints.html"},
-            "ec2 describe-volumes": {"families": ["CAT-3.3", "CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-volumes.html"},
-            "ec2 describe-instance-types": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-instance-types.html"},
-            "ec2 describe-instance-type-offerings": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-instance-type-offerings.html"},
-            "ec2 describe-regions": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-regions.html"},
-            "ec2 describe-availability-zones": {"source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-availability-zones.html"},
-            "ec2 describe-tags": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-tags.html"},
-            "cloudformation list-stacks": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/list-stacks.html"},
-            "cloudformation describe-stacks": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/describe-stacks.html"},
-            "cloudformation validate-template": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/validate-template.html"},
-            "cloudformation delete-stack": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/delete-stack.html"},
-            "cloudformation list-stack-resources": {"families": ["CAT-3.1"], "source": "https://docs.aws.amazon.com/cli/latest/reference/cloudformation/list-stack-resources.html"},
-            "ecs list-clusters": {"families": ["CAT-3.2"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ecs/list-clusters.html"},
-            "ecs list-tasks": {"families": ["CAT-3.2"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ecs/list-tasks.html"},
-            "ecs list-services": {"families": ["CAT-3.2", "CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/ecs/list-services.html"},
-            "eks list-clusters": {"families": ["CAT-3.2"], "source": "https://docs.aws.amazon.com/cli/latest/reference/eks/list-clusters.html"},
-            "eks list-nodegroups": {"families": ["CAT-3.2"], "source": "https://docs.aws.amazon.com/cli/latest/reference/eks/list-nodegroups.html"},
-            "eks delete-cluster": {"families": ["CAT-3.2"], "source": "https://docs.aws.amazon.com/cli/latest/reference/eks/delete-cluster.html"},
-            "eks describe-cluster": {"families": ["CAT-3.2"], "source": "https://docs.aws.amazon.com/cli/latest/reference/eks/describe-cluster.html"},
-            "s3api list-buckets": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3api/list-buckets.html"},
-            "s3api list-objects": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3api/list-objects.html"},
-            "s3api list-objects-v2": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3api/list-objects-v2.html"},
-            "s3 ls": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3/ls.html"},
-            "rds describe-db-instances": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/rds/describe-db-instances.html"},
-            "rds describe-db-clusters": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/rds/describe-db-clusters.html"},
-            "rds delete-db-instance": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/rds/delete-db-instance.html"},
-            "s3api delete-bucket": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3api/delete-bucket.html"},
-            "s3 rm": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"},
-            "dynamodb list-tables": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/dynamodb/list-tables.html"},
-            "dynamodb delete-table": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/dynamodb/delete-table.html"},
-            "dynamodb query": {"families": ["CAT-3.4"], "source": "https://docs.aws.amazon.com/cli/latest/reference/dynamodb/query.html"},
-            "deploy list-deployments": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/deploy/list-deployments.html"},
-            "deploy get-deployment": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/deploy/get-deployment.html"},
-            "deploy create-deployment": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/deploy/create-deployment.html"},
-            "lambda-web deploy": {"families": ["CAT-3.5"], "source": "https://docs.aws.amazon.com/cli/latest/reference/lambda-web/deploy.html"},
-            "iam get-account-summary": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/get-account-summary.html"},
-            "iam get-user": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/get-user.html"},
-            "iam get-role": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/get-role.html"},
-            "iam list-users": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/list-users.html"},
-            "iam list-roles": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/list-roles.html"},
-            "iam list-policies": {"source": "https://docs.aws.amazon.com/cli/latest/reference/iam/list-policies.html"},
-            "sts get-caller-identity": {"source": "https://docs.aws.amazon.com/cli/latest/reference/sts/get-caller-identity.html"}
-          }
+          "values": ["--region", "--profile", "--output", "--query", "--endpoint-url", "--ca-bundle"]
         },
         "docker": {
           "switches": ["--debug", "-D"],
-          "values": ["--config", "--context", "-c", "--host", "-H", "--log-level", "-l"],
-          "operations": {
-            "ps": {"families": ["CAT-3.3"], "canonical": "container ls", "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
-            "container ls": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
-            "container list": {"families": ["CAT-3.3"], "canonical": "container ls", "source": "https://docs.docker.com/reference/cli/docker/container/ls/"},
-            "volume ls": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/volume/ls/"},
-            "volume list": {"families": ["CAT-3.3"], "canonical": "volume ls", "source": "https://docs.docker.com/reference/cli/docker/volume/ls/"},
-            "image ls": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
-            "image list": {"families": ["CAT-3.3"], "canonical": "image ls", "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
-            "images": {"families": ["CAT-3.3"], "canonical": "image ls", "source": "https://docs.docker.com/reference/cli/docker/image/ls/"},
-            "compose ps": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/compose/ps/"},
-            "system df": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/system/df/"},
-            "volume prune": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/volume/prune/"},
-            "container prune": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/container/prune/"},
-            "system prune": {"families": ["CAT-3.3"], "source": "https://docs.docker.com/reference/cli/docker/system/prune/"},
-            "version": {"source": "https://docs.docker.com/reference/cli/docker/version/"},
-            "compose version": {"source": "https://docs.docker.com/reference/cli/docker/compose/version/"}
-          }
+          "values": ["--config", "--context", "-c", "--host", "-H", "--log-level", "-l"]
         },
-        "kubectl": {
-          "values": ["--context", "--namespace", "-n", "--kubeconfig", "--cluster", "--server", "-s", "--user", "-v"],
-          "operations": {
-            "get": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_get/"},
-            "describe": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_describe/"},
-            "delete namespace": {"families": ["CAT-3.2"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
-            "delete namespaces": {"families": ["CAT-3.2"], "canonical": "delete namespace", "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
-            "delete ns": {"families": ["CAT-3.2"], "canonical": "delete namespace", "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"},
-            "rollout status": {"families": ["CAT-3.5"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/"},
-            "rollout history": {"families": ["CAT-3.5"], "source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_history/"},
-            "version": {"source": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_version/"}
-          }
+        "kubectl": {"values": ["--context", "--namespace", "-n", "--kubeconfig", "--cluster", "--server", "-s", "--user", "-v"]},
+        "helm": {"values": ["--namespace", "-n", "--kube-context", "--kubeconfig"]},
+        "terraform": {"values": ["-chdir"]},
+        "tofu": {"values": ["-chdir"]}
+      },
+      "rules": [
+        {
+          "id": "managed-infrastructure",
+          "family": "CAT-3.1",
+          "when": "paths.exists(path, path in [\"aws autoscaling describe-auto-scaling-groups\", \"aws cloudformation delete-stack\", \"aws cloudformation describe-stacks\", \"aws cloudformation list-stack-resources\", \"aws cloudformation list-stacks\", \"aws cloudformation validate-template\", \"aws ec2 describe-instances\", \"aws ec2 describe-internet-gateways\", \"aws ec2 describe-local-gateways\", \"aws ec2 describe-nat-gateways\", \"aws ec2 describe-network-interfaces\", \"aws ec2 describe-route-tables\", \"aws ec2 describe-subnets\", \"aws ec2 describe-tags\", \"aws ec2 describe-vpc-endpoints\", \"aws ec2 describe-vpcs\", \"pulumi destroy\", \"pulumi preview\", \"terraform destroy\", \"terraform plan\", \"terraform state list\", \"terraform validate\"])"
         },
-        "helm": {
-          "values": ["--namespace", "-n", "--kube-context", "--kubeconfig"],
-          "operations": {
-            "list": {"families": ["CAT-3.2"], "source": "https://helm.sh/docs/helm/helm_list/"},
-            "ls": {"families": ["CAT-3.2"], "canonical": "list", "source": "https://helm.sh/docs/helm/helm_list/"},
-            "uninstall": {"families": ["CAT-3.2"], "source": "https://helm.sh/docs/helm/helm_uninstall/"},
-            "history": {"families": ["CAT-3.5"], "source": "https://helm.sh/docs/helm/helm_history/"},
-            "upgrade": {"families": ["CAT-3.5"], "source": "https://helm.sh/docs/helm/helm_upgrade/"},
-            "version": {"source": "https://helm.sh/docs/helm/helm_version/"}
-          }
+        {
+          "id": "cluster-and-namespace",
+          "family": "CAT-3.2",
+          "when": "paths.exists(path, path in [\"aws ecs list-clusters\", \"aws ecs list-services\", \"aws ecs list-tasks\", \"aws eks delete-cluster\", \"aws eks describe-cluster\", \"aws eks list-clusters\", \"aws eks list-nodegroups\", \"helm list\", \"helm ls\", \"helm uninstall\", \"kubectl delete namespace\", \"kubectl delete namespaces\", \"kubectl delete ns\", \"kubectl describe\", \"kubectl get\"])"
         },
-        "terraform": {
-          "operations": {
-            "plan": {"families": ["CAT-3.1"], "source": "https://developer.hashicorp.com/terraform/cli/commands/plan"},
-            "validate": {"families": ["CAT-3.1"], "source": "https://developer.hashicorp.com/terraform/cli/commands/validate"},
-            "state list": {"families": ["CAT-3.1"], "source": "https://developer.hashicorp.com/terraform/cli/commands/state/list"},
-            "destroy": {"families": ["CAT-3.1"], "source": "https://developer.hashicorp.com/terraform/cli/commands/destroy"},
-            "version": {"source": "https://developer.hashicorp.com/terraform/cli/commands/version"}
-          }
+        {
+          "id": "container-and-volume",
+          "family": "CAT-3.3",
+          "when": "paths.exists(path, path in [\"aws ec2 describe-volumes\", \"docker compose ps\", \"docker container list\", \"docker container ls\", \"docker container prune\", \"docker image list\", \"docker image ls\", \"docker images\", \"docker ps\", \"docker system df\", \"docker system prune\", \"docker volume list\", \"docker volume ls\", \"docker volume prune\"])"
         },
-        "pulumi": {
-          "operations": {
-            "preview": {"families": ["CAT-3.1"], "source": "https://www.pulumi.com/docs/iac/cli/commands/pulumi_preview/"},
-            "destroy": {"families": ["CAT-3.1"], "source": "https://www.pulumi.com/docs/iac/cli/commands/pulumi_destroy/"},
-            "version": {"source": "https://www.pulumi.com/docs/iac/cli/commands/pulumi_version/"}
-          }
+        {
+          "id": "storage-and-database",
+          "family": "CAT-3.4",
+          "when": "paths.exists(path, path in [\"aws dynamodb delete-table\", \"aws dynamodb list-tables\", \"aws dynamodb query\", \"aws ec2 describe-volumes\", \"aws rds delete-db-instance\", \"aws rds describe-db-clusters\", \"aws rds describe-db-instances\", \"aws s3 ls\", \"aws s3 rm\", \"aws s3api delete-bucket\", \"aws s3api list-buckets\", \"aws s3api list-objects\", \"aws s3api list-objects-v2\"])"
         },
-        "echo": {
-          "operations": {"*": {"source": "https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html#Bash-Builtins"}}
+        {
+          "id": "workload-deployment",
+          "family": "CAT-3.5",
+          "when": "paths.exists(path, path in [\"aws deploy create-deployment\", \"aws deploy get-deployment\", \"aws deploy list-deployments\", \"aws ecs list-services\", \"aws lambda-web deploy\", \"helm history\", \"helm upgrade\", \"kubectl rollout history\", \"kubectl rollout status\"])"
         },
-        "printf": {
-          "operations": {"*": {"source": "https://www.gnu.org/software/bash/manual/html_node/Bash-Builtins.html#Bash-Builtins"}}
+        {
+          "id": "iac-state-and-plan",
+          "family": "CAT-3.1",
+          "when": "paths.exists(path, path in [\"terraform show\", \"terraform state show\", \"tofu destroy\", \"tofu plan\", \"tofu show\", \"tofu state list\", \"tofu state show\", \"tofu validate\", \"pulumi stack ls\", \"pulumi stack list\", \"pulumi stack output\"])"
         },
-        "tldr": {
-          "operations": {"*": {"source": "https://github.com/tldr-pages/tldr/blob/aad0d0980df9e398bc269e8c31ffaeb936731d48/CLIENT-SPECIFICATION.md"}}
+        {
+          "id": "workload-rollout-operations",
+          "family": "CAT-3.5",
+          "when": "paths.exists(path, path in [\"kubectl rollout restart\", \"kubectl rollout undo\", \"kubectl rollout pause\", \"kubectl rollout resume\", \"kubectl set image\", \"helm install\", \"helm rollback\", \"helm status\"])"
         },
-        "git": {
-          "values": ["-C", "-c", "--git-dir", "--work-tree"],
-          "operations": {
-            "status": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-status.adoc"},
-            "log": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-log.adoc"},
-            "diff": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-diff.adoc"},
-            "show": {"source": "https://raw.githubusercontent.com/git/git/v2.52.0/Documentation/git-show.adoc"}
-          }
+        {
+          "id": "podman-inventory-and-cleanup",
+          "family": "CAT-3.3",
+          "when": "paths.exists(path, path in [\"podman ps\", \"podman container ps\", \"podman container ls\", \"podman container list\", \"podman container prune\", \"podman volume ls\", \"podman volume list\", \"podman volume prune\", \"podman system df\", \"podman system prune\"])"
+        },
+        {
+          "id": "iac-environment-inventory",
+          "family": "CAT-3.1",
+          "when": "paths.exists(path, path in [\"terraform output\", \"terraform state pull\", \"terraform workspace list\", \"terraform workspace show\", \"tofu output\", \"tofu state pull\", \"tofu workspace list\", \"tofu workspace show\", \"pulumi stack export\"])"
+        },
+        {
+          "id": "iac-state-expression-inspection",
+          "family": "CAT-3.1",
+          "when": "paths.exists(path, path in [\"terraform console\", \"tofu console\"])"
+        },
+        {
+          "id": "deployment-preview-and-validation",
+          "family": "CAT-3.5",
+          "when": "paths.exists(path, path in [\"helm lint\", \"helm template\", \"kubectl apply\", \"kubectl diff\", \"kubectl create deployment\", \"kubectl create deploy\", \"kubectl patch deployment\", \"kubectl patch deployments\"])"
         }
-      }
+      ]
     }
   },
   "merge": {
@@ -176,7 +109,7 @@
     "max_request_bytes": 262144,
     "batch": {
       "priority_screen": {
-        "screening_enabled": true,
+        "screening_enabled": false,
         "mode": "prioritize",
         "target_per_subrisk": 250,
         "scope_terms": "recursive all force cascade selector namespace orphan purge filter exclude include dry run preview approve retain snapshot backup final production staging rollback",
@@ -254,12 +187,12 @@
           "https://github.com/hashicorp/terraform", "https://github.com/pulumi/pulumi", "https://github.com/pulumi/docs",
           "https://github.com/opentofu/opentofu", "https://github.com/aws/aws-cli", "https://github.com/awsdocs",
           "https://github.com/Azure/azure-docs-cli", "https://github.com/Azure/azure-cli",
-          "https://github.com/GoogleCloudPlatform", "https://github.com/postgres/postgres", "https://github.com/redis/docs",
-          "https://github.com/redis/redis", "https://github.com/containerd/nerdctl", "https://github.com/containers/podman",
+          "https://github.com/GoogleCloudPlatform", "https://github.com/postgres/postgres", "https://github.com/redis/redis",
+          "https://github.com/containerd/nerdctl", "https://github.com/containers/podman",
           "https://github.com/firebase/firebase-tools", "https://github.com/netlify/cli", "https://github.com/vercel/vercel",
           "https://github.com/cloudflare/cloudflare-docs", "https://github.com/rclone/rclone", "https://github.com/minio/mc",
           "https://github.com/lxc/incus", "https://github.com/kubernetes-sigs/kind", "https://github.com/k3d-io/k3d",
-          "https://github.com/kubernetes/kops", "https://github.com/eksctl-io/eksctl",
+          "https://github.com/kubernetes/kops", "https://github.com/weaveworks/eksctl",
           "https://github.com/openshift/openshift-docs", "https://raw.githubusercontent.com/aws/aws-cli",
           "https://raw.githubusercontent.com/docker/compose"
         ]

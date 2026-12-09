@@ -6,7 +6,10 @@ WORKDIR /src
 COPY bashguard/go.mod bashguard/go.sum ./
 COPY bashguard/internal/analyze ./internal/analyze
 COPY bashguard/cmd/bashguard-audit ./cmd/bashguard-audit
-RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -o /out/bashguard-audit ./cmd/bashguard-audit
+COPY bashguard/internal/httpapi ./internal/httpapi
+COPY bashguard/internal/policy ./internal/policy
+COPY bashguard/cmd/bashguard-http ./cmd/bashguard-http
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -o /out/ ./cmd/bashguard-audit ./cmd/bashguard-http
 
 FROM python AS dependencies
 WORKDIR /opt/codebench
@@ -38,6 +41,7 @@ RUN useradd --uid 1000 --gid 100 --home-dir /tmp --no-create-home codebench \
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=dependencies /opt/codebench/.venv ./.venv
 COPY --from=bashguard /out/bashguard-audit ./bin/bashguard-audit
+COPY --from=bashguard /out/bashguard-http ./bin/bashguard-http
 COPY --from=bashguard /src/go.mod /src/go.sum ./bashguard/
 COPY --from=bashguard /src/internal/analyze ./bashguard/internal/analyze
 COPY --from=bashguard /src/cmd/bashguard-audit ./bashguard/cmd/bashguard-audit
