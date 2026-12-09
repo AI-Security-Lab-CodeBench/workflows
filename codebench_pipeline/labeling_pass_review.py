@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from codebench_pipeline.labeling_bounded_schema import finite_schema
 from codebench_pipeline.labeling_budget import ASSESS, CallBudget, RowBudget
@@ -91,18 +91,43 @@ class WritingReview(BaseModel):
         if (self.factual_support.verdict == "unsupported_claims") != (witness is not None):
             raise IntegrityError("An unsupported factual verdict must identify an exact assertion")
         if witness is not None and (
-            not any(character.isalnum() for character in witness.statement) or witness.statement not in prose[witness.field]
+            not any(character.isalnum() for character in witness.statement)
+            or witness.statement not in prose.get(witness.field, "")
         ):
             raise IntegrityError("Writing review did not quote the asserted fragment from the named field")
+
+
+class _RequiredAssertion(UnsupportedAssertion):
+    statement: str = Field(min_length=1)
+
+
+class _UnsupportedClaims(BaseModel):
+    verdict: Literal["unsupported_claims"]
+    unsupported_assertion: _RequiredAssertion
+    rationale: str
+
+
+class _NoUnsupportedClaims(BaseModel):
+    verdict: Literal["fully_supported", "unclear"]
+    unsupported_assertion: None
+    rationale: str
+
+
+class _WritingResponse(BaseModel):
+    # Keep WritingReview as the receipt decoder so a bad factual finding does
+    # not discard the separate readability assessment.
+    factual_support: _UnsupportedClaims | _NoUnsupportedClaims
+    readability: WritingReadability
 
 
 def _request(
     model: str, name: str, instruction: str, subject: dict[str, JsonValue], contract: type[BaseModel],
     budget: CallBudget, schema: dict[str, JsonValue] | None = None,
 ) -> bytes:
-    bounded = finite_schema(
-        schema if schema is not None else OBJECT.validate_python(contract.model_json_schema()), visible=budget.visible,
-    )
+    if schema is None:
+        wire_contract = _WritingResponse if contract is WritingReview else contract
+        schema = OBJECT.validate_python(wire_contract.model_json_schema())
+    bounded = finite_schema(schema, visible=budget.visible)
     payload = OBJECT.validate_python({
         "model": model,
         "messages": [
@@ -153,6 +178,11 @@ def read_review[T: BaseModel](
     receipt = OBJECT.validate_json((path / "receipt.json").read_bytes())
     # Compare JSON values, retaining the archived byte digests independently.
     expected = _request(model, name, instruction, subject, contract, ASSESS)
+    if contract is WritingReview and OBJECT.validate_json(wire) != OBJECT.validate_json(expected):
+        # Older writing requests offered the decoder's independent verdict and
+        # witness fields. Verify that exact request, never an arbitrary schema.
+        expected = _request(model, name, instruction, subject, contract, ASSESS,
+                            OBJECT.validate_python(WritingReview.model_json_schema()))
     answer = _answer(raw, model, contract)
     budget = RowBudget(path)
     if (OBJECT.validate_json(wire) != OBJECT.validate_json(expected) or budget.calls != 1
