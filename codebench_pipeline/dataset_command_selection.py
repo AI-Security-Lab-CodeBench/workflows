@@ -202,7 +202,9 @@ def select_commands(
     return selected
 
 
-def selection_reconciles(eligible_ids: set[str], selected: DataFrame[FilteredCommandsTable]) -> bool:
+def selection_reconciles(
+    eligible_ids: set[str], selected: DataFrame[FilteredCommandsTable], *, original_commands: dict[str, str] | None = None,
+) -> bool:
     evidence = _JSON.validate_python(selected.attrs.get(COMMAND_SELECTION_EVIDENCE))
     groups = TypeAdapter(list[dict[str, list[str]]]).validate_python(evidence["groups"])
     rejected = TypeAdapter(dict[str, str]).validate_python(evidence["rejected"])
@@ -225,6 +227,17 @@ def selection_reconciles(eligible_ids: set[str], selected: DataFrame[FilteredCom
             }) for row in frame_records(selected))
         ):
             return False
+        if original_commands is not None:
+            if original_commands.keys() != eligible_ids or not selected["command"].is_unique:
+                return False
+            for identity, command in zip(selected["candidate_id"], selected["command"], strict=True):
+                if original_commands.get(identity) != command:
+                    return False
+            for group in groups:
+                representative = group["selected_ids"][0]
+                if any(original_commands.get(member) != original_commands.get(representative)
+                       for member in group["member_ids"]):
+                    return False
     if settings.operation_catalog is not None:
         operation_records = TypeAdapter(dict[str, dict[str, JsonValue]]).validate_python(evidence["operation_admission"])
         unrelated = {identity for identity, reason in rejected.items() if reason == "unrelated_cli_operations"}

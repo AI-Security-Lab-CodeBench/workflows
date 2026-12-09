@@ -12,6 +12,7 @@ type hintArguments struct {
 	analyze.InvocationOptions
 	Booleans      []string `json:"booleans"`
 	GlobalOptions bool     `json:"global_options"`
+	OperandPrefix string   `json:"operand_prefix"`
 }
 
 // Keep option values out of the CEL activation. A Boolean option contributes
@@ -26,16 +27,24 @@ func hintFlags(words []analyze.Word, global analyze.InvocationOptions, local hin
 		global = analyze.InvocationOptions{}
 	}
 	flags := []string{}
+	operandSeen, optionsEnded := false, false
 	for len(words) > 0 {
 		word := words[0]
 		if !word.Static {
 			return nil
 		}
-		if word.Value == "--" {
-			if len(words) > 1 {
+		if !optionsEnded && word.Value == "--" {
+			optionsEnded = true
+			words = words[1:]
+			continue
+		}
+		if optionsEnded || !strings.HasPrefix(word.Value, "-") {
+			if local.OperandPrefix == "" || operandSeen || !strings.HasPrefix(word.Value, local.OperandPrefix) || word.Value == local.OperandPrefix {
 				return nil
 			}
-			break
+			operandSeen = true
+			words = words[1:]
+			continue
 		}
 		name, value, attached := strings.Cut(word.Value, "=")
 		switch {
@@ -75,6 +84,9 @@ func hintFlags(words []analyze.Word, global analyze.InvocationOptions, local hin
 			return nil
 		}
 		words = words[1:]
+	}
+	if local.OperandPrefix != "" && !operandSeen {
+		return nil
 	}
 	return flags
 }

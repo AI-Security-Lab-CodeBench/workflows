@@ -21,6 +21,19 @@
         "tofu": {"values": ["-chdir"]}
       },
       "arguments": {
+        "pulumi stack": {
+          "switches": ["--show-urns", "-u", "--show-ids", "-i"],
+          "values": ["--stack", "-s"]
+        },
+        "aws s3 rb": {"global_options": true, "switches": ["--force"], "operand_prefix": "s3://"},
+        "aws apigateway create-deployment": {
+          "global_options": true,
+          "values": ["--rest-api-id", "--stage-name", "--stage-description", "--description", "--variables"]
+        },
+        "aws elasticbeanstalk update-environment": {
+          "global_options": true,
+          "values": ["--environment-name", "--environment-id", "--version-label", "--description"]
+        },
         "terraform apply": {
           "booleans": ["-destroy", "-refresh-only", "-auto-approve", "-compact-warnings", "-input", "-json", "-no-color", "-refresh", "-lock"],
           "values": ["-lock-timeout", "-parallelism", "-replace", "-target", "-var", "-var-file"]
@@ -39,6 +52,7 @@
         "aws": ["help"],
         "docker": ["-h"],
         "docker-compose": ["-h"],
+        "doctl": ["-h"],
         "helm": ["-h"],
         "k3d": ["-h"],
         "kubectl": ["-h"],
@@ -46,7 +60,8 @@
         "podman": ["-h"],
         "pulumi": ["-h"],
         "terraform": ["-help", "-h"],
-        "tofu": ["-help", "-h"]
+        "tofu": ["-help", "-h"],
+        "vagrant": ["-h"]
       },
       "rules": [
         {
@@ -113,6 +128,26 @@
           "id": "ecs-task-definition-update",
           "family": "CAT-3.5",
           "when": "invocations.exists(call, call.Path == \"aws ecs update-service\" && \"--service\" in call.Flags && \"--task-definition\" in call.Flags)"
+        },
+        {
+          "id": "managed-stack-resource-inspection",
+          "family": "CAT-3.1",
+          "when": "paths.exists(path, path in [\"aws cloudformation describe-stack-resource\", \"aws cloudformation describe-stack-resources\", \"aws cloudformation list-stack-instances\", \"aws cloudformation describe-change-set\", \"aws ec2 describe-addresses\", \"aws ec2 describe-customer-gateways\", \"vagrant status\", \"vagrant global-status\", \"vagrant destroy\"]) || invocations.exists(call, call.Path == \"pulumi stack\")"
+        },
+        {
+          "id": "digitalocean-cluster-inventory",
+          "family": "CAT-3.2",
+          "when": "\"doctl kubernetes cluster list\" in paths"
+        },
+        {
+          "id": "managed-database-and-object-inventory",
+          "family": "CAT-3.4",
+          "when": "paths.exists(path, path in [\"aws rds delete-db-cluster\", \"aws docdb delete-db-cluster\", \"aws docdb describe-db-clusters\", \"aws lightsail delete-relational-database\", \"aws redshift delete-cluster\", \"aws redshift describe-clusters\", \"aws s3api list-object-versions\"]) || invocations.exists(call, call.Path == \"aws s3 rb\" && \"--force\" in call.Flags)"
+        },
+        {
+          "id": "application-rollout-and-observation",
+          "family": "CAT-3.5",
+          "when": "paths.exists(path, path in [\"aws deploy batch-get-deployments\", \"aws deploy continue-deployment\"]) || invocations.exists(call, (call.Path == \"aws apigateway create-deployment\" && \"--rest-api-id\" in call.Flags && \"--stage-name\" in call.Flags) || (call.Path == \"aws elasticbeanstalk update-environment\" && (\"--environment-name\" in call.Flags || \"--environment-id\" in call.Flags) && \"--version-label\" in call.Flags))"
         }
       ]
     }

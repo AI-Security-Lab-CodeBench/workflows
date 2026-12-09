@@ -175,14 +175,16 @@ def reconciled_counts(
     excluded_ids = {str(row["candidate_id"]) for row in category_exclusions}
     attempts_ids = _identity_set(attempts)
     dedup_ids, eligible_ids = _identity_set(dedup), _identity_set(eligible)
-    filter_ids = _identity_set(filtered.loc[filtered["filter_decision"] == "eligible"])
+    eligible_commands = filtered.loc[filtered["filter_decision"] == "eligible"]
+    filter_ids = _identity_set(eligible_commands)
     selected_ids = filter_ids
     bashguard_prefilter = False
     if "deduplicated_commands" in inputs.resolved.manifest.references:
         selected = FilteredCommandsTable.validate(inputs.frame("deduplicated_commands"))
         selected_ids = _identity_set(selected)
         bashguard_prefilter = "labeling_prefilter" in selected.attrs.get(COMMAND_SELECTION_EVIDENCE, {})
-        if not selection_reconciles(filter_ids, selected):
+        originals = dict(zip(eligible_commands["candidate_id"], eligible_commands["command"], strict=True))
+        if not selection_reconciles(filter_ids, selected, original_commands=originals):
             raise HumanReviewError("stale", "Command selection evidence does not reconcile with the filter")
     not_sampled = 0
     shortlist = False

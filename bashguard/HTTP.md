@@ -18,7 +18,9 @@ on the internal `backend` network. It has no published port or credentials.
   on a path if its program options are also accepted after that path. `invocations` contains
   `{Path, Flags}` for those paths whose trailing arguments are understood.
   Options are static, valued options require a nonempty value, and these
-  declarations do not accept positional arguments. Boolean options accept
+   positional arguments are rejected unless `operand_prefix` declares exactly one
+   static operand beginning with that prefix and a nonempty suffix. After `--`,
+   only that operand can be consumed; subsequent flags are never credited. Boolean options accept
   Go-style attached values; only the last setting determines presence. No
   operand values are exposed.
   Optional `help` lists help spellings by program (`"*"` for all programs);
