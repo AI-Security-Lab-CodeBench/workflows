@@ -275,6 +275,12 @@ class AdvisoryRiskReleaseTests(TestCase):
         self.assertEqual(sum(r["count"] for r in rows if r["series"] == "uncertainty"), len(expected_audit))
         self.assertEqual(sum(r["count"] for r in rows if r["series"] == "failures"), 1)
         self.assertEqual(sum(r["count"] for r in rows if r["series"] == "syntax"), 4)
+        syntax_key = ArtifactKey(asset_key=("datasets", "bashguard_syntax_audit"))
+        self.assertEqual(data.artifacts.partitions(syntax_key).partitions, (spec.rules.category_id,))
+        syntax = data.artifacts.query(ArtifactQuery(asset_key=syntax_key.asset_key, partition_key=spec.rules.category_id))
+        assert isinstance(syntax, ArtifactTable)
+        self.assertNotEqual(syntax.publication_state, "stale")
+        self.assertEqual(syntax.page.total_rows, 4)
         url = rows[0]["report_url"].removeprefix("/codebench/api")
         with TestClient(make_dataset_api(data, None, 3000), base_url="http://localhost:3000") as client:
             page = client.get(url)
