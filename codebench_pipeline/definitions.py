@@ -60,6 +60,8 @@ from codebench_pipeline.guarded_publication_certain import (
 )
 from codebench_pipeline.labeling_checkpoint_io import labeling_checkpoint_resource
 from codebench_pipeline.labeling_runtime import LabelingRuntime
+from codebench_pipeline.release_stats import release_stats, release_summary
+from codebench_pipeline.release_stats_report import chart_stylesheet
 from codebench_pipeline.repository_legacy import PreparedCaptureCache
 from codebench_pipeline.rules_artifacts import (
     rules_construction_inputs,
@@ -266,6 +268,7 @@ def build_definitions(home: Path) -> Definitions:
         assets=[
             *(definition.map_asset_specs(automate) for definition in [*config_definitions, *assets]),
             bashguard_syntax_audit,
+            release_stats,
             *TRAIN_MAPPINGS,
             *TRAIN_TABLES,
             full_dataset,
@@ -280,6 +283,12 @@ def build_definitions(home: Path) -> Definitions:
             configuration_job,
             configuration_observation_job,
             bashguard_audit_job(),
+            UnresolvedAssetJobDefinition(
+                name="summarize_dataset_release",
+                description="Chart the published release and persisted crawl audits for one category.",
+                selection=AssetSelection.assets(release_stats),
+                partitions_def=DATASET_PARTITIONS,
+            ),
             *TRAIN_JOBS,
             build_full_dataset_job,
             *(
@@ -323,6 +332,8 @@ def build_definitions(home: Path) -> Definitions:
             "rules_model_environment": ResourceDefinition(resource_fn=lambda: os.environ.__getitem__, config_schema={}),
             "dataset_io_manager": dataset_storage_io(home),
             CERTAIN_RELEASE_IO: certain_release_io,
+            "release_summary": release_summary,
+            "chart_stylesheet": chart_stylesheet,
         },
     )
 

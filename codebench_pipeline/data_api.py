@@ -17,8 +17,8 @@ from codebench_pipeline.data_view_models import DatasetQueryRequest, DatasetView
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataset_identity import CODEBENCH_DATASET_ID
 from codebench_pipeline.human_review import HumanReviewError, ReviewPartition, review_artifact_id
-from codebench_pipeline.models import Digest
-from codebench_pipeline.object_store import ObjectStore
+from codebench_pipeline.models import Digest, Identifier
+from codebench_pipeline.object_store import ObjectStore, sha256
 from codebench_pipeline.review_api_models import (
     CompletionRequest,
     DecisionRequest,
@@ -31,6 +31,7 @@ from codebench_pipeline.review_api_models import (
 )
 from codebench_pipeline.review_stages import ReviewRegistration, ReviewStageList, annotation_stage
 from codebench_pipeline.rules_report_document import read_report
+from codebench_pipeline.storage import IntegrityError
 from codebench_pipeline.table_query import QueryModel, TableQueryError
 
 MAX_BODY_BYTES: Final = 64 * 1024
@@ -282,7 +283,7 @@ def make_dataset_api(
             headers={"Content-Disposition": 'attachment; filename="commands.csv"'},
         )
 
-    async def rules_report(request: Request) -> Response:
+    async def html_report(request: Request) -> Response:
         if data is None:
             raise HTTPException(404)
         if request.query_params:
@@ -291,6 +292,14 @@ def make_dataset_api(
         registry = data.registry
 
         def document() -> bytes:
+            if "dataset_id" in request.path_params:
+                dataset_id = TypeAdapter(Identifier).validate_python(request.path_params["dataset_id"])
+                revision = TypeAdapter(Digest).validate_python(request.path_params["revision"])
+                store = ObjectStore.from_environment(registry.storage(dataset_id, revision=revision))
+                payload = store.read(f"reports/release-stats/{digest}.html")
+                if sha256(payload) != digest:
+                    raise IntegrityError("Release report does not match its content address")
+                return payload
             store = ObjectStore.from_environment(registry.storage(CODEBENCH_DATASET_ID))
             return read_report(store, digest)
 
@@ -306,7 +315,8 @@ def make_dataset_api(
 
     return Starlette(
         routes=[
-            Route("/reports/rules-eval/{digest}.html", rules_report, methods=["GET"]),
+            Route("/reports/rules-eval/{digest}.html", html_report, methods=["GET"]),
+            Route("/reports/release-stats/{dataset_id}/{revision}/{digest}.html", html_report, methods=["GET"]),
             Route("/datasets", datasets, methods=["GET"]),
             Route("/review-stages", review_stages, methods=["GET"]),
             Route("/data/{stage:path}", table, methods=["POST"]),

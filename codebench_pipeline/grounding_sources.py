@@ -147,11 +147,14 @@ class RepositoryBranchEvidence:
         ):
             raise IntegrityError("Repository candidate span is outside its verified capture")
         span = body[start:end].decode()
+        origin_bytes = origin_binding_payload(run, origin.origin_sha256)
         if row.command not in span:
-            raise IntegrityError("Repository candidate command is absent from its source span")
+            from codebench_pipeline.guarded_publication_source_replay import verify_extracted_command
+
+            verify_extracted_command(row, original_id, source, body, origin_bytes)
         binding = sha256(
             b'{"origin":'
-            + origin_binding_payload(run, origin.origin_sha256)
+            + origin_bytes
             + b',"source":'
             + canonical(source.model_dump(mode="json"))
             + b"}"

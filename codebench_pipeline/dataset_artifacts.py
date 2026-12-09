@@ -12,7 +12,7 @@ from dagster import (
     EventLogRecord,
     PartitionsDefinition,
 )
-from dagster._core.definitions.data_version import extract_data_version_from_entry
+from dagster._core.definitions.data_version import StaleStatus, extract_data_version_from_entry
 from pydantic import BaseModel, ValidationError
 
 from codebench_pipeline.artifact_currentness import ArtifactCurrentness
@@ -288,7 +288,12 @@ class DatasetArtifactCatalog:
                         state = release.publication_state
             return ArtifactBinding(storage, reference, state, output.model)
 
-        if is_latest and output.manager_key != TRAIN_TABLE_IO:
+        if is_latest and target.asset_key == ("datasets", "release_stats") and partition is not None:
+            release = self.resolve(ArtifactTarget(asset_key=("datasets", "dataset_release"), partition_key=partition))
+            status = ArtifactCurrentness(self.home, self.instance).native.get_status(records_filter.asset_key, partition)
+            if not isinstance(release, ArtifactBinding) or release.publication_state != "published" or status != StaleStatus.FRESH:
+                state = "stale"
+        elif is_latest and output.manager_key != TRAIN_TABLE_IO:
             if ArtifactCurrentness(self.home, self.instance).stale(latest, reference):
                 state = "stale"
         return ArtifactBinding(storage, reference, state, output.model)
