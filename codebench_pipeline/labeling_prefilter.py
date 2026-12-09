@@ -25,6 +25,7 @@ class InvocationOptions(ConfigArtifact):
 class HintArguments(InvocationOptions):
     booleans: list[Text] = Field(default_factory=list)
     global_options: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    operand_prefix: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LabelingPrefilter(ConfigArtifact):

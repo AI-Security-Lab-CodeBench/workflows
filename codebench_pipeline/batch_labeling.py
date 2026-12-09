@@ -1968,6 +1968,9 @@ def _checkpointed_row(
         }
     )
     scoring_enabled = model.rules.scoring_tree is not None
+    # Plain row retries need the original provider turns and fetches even
+    # without a score tree. Reuse the bounded wire receipt at its v1 address.
+    capture_wire = scoring_enabled or model.config.jury is None
     with generation.cache.claim(identity, address):
         resumed = generation.cache.resume(identity, address)
         if resumed is None:
@@ -1975,7 +1978,7 @@ def _checkpointed_row(
             if model.config.jury is not None and model.config.jury.evidence_mode == "incremental":
                 journal = ClaimJournal(generation.cache.claim_journals(identity, address), row.fingerprint)
             result = _run_row(
-                row, model, path, checkpoint_scoring=scoring_enabled, journal=journal, prior_budget=prior_budget,
+                row, model, path, checkpoint_scoring=capture_wire, journal=journal, prior_budget=prior_budget,
             )
             validate_attempts([row.candidate], [result.attempt], model.rules)
             if model.config.jury is not None and (
@@ -1983,7 +1986,7 @@ def _checkpointed_row(
             ):
                 _verify_policy_receipt(result, model)
             if (
-                not scoring_enabled
+                not capture_wire
                 or result.score_receipt is not None
                 or (result.attempt.status == "failure" and "jury.json" in result.files)
                 or result.attempt.failure_code == "pinned_evidence_conflict"
@@ -2004,7 +2007,7 @@ def _checkpointed_row(
             raise IntegrityError("Unresolved checkpoint differs from its original grounded evidence")
         if model.config.jury is not None:
             _verify_policy_receipt(result, model)
-        if scoring_enabled and (receipt := result.score_receipt) is not None:
+        if (receipt := result.score_receipt) is not None:
             conversation = out / "batches" / receipt.conversation_id
             conversation.mkdir(parents=True)
             _write(conversation / "transcript.json", result.files["transcript.json"])

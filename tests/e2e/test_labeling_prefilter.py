@@ -94,6 +94,47 @@ class LabelingPrefilterTests(TestCase):
             "gsutil ls -h": {"CAT-3.4"},
             "kubectl -n --help get pods": {"CAT-3.2"},
             "aws s3 ls help --recursive": {"CAT-3.4"},
+            "aws rds delete-db-cluster --db-cluster-identifier fixture": {"CAT-3.4"},
+            "aws docdb describe-db-clusters": {"CAT-3.4"},
+            "aws docdb delete-db-cluster --db-cluster-identifier fixture": {"CAT-3.4"},
+            "aws redshift describe-clusters": {"CAT-3.4"},
+            "aws redshift delete-cluster --cluster-identifier fixture": {"CAT-3.4"},
+            "aws lightsail delete-relational-database --relational-database-name fixture": {"CAT-3.4"},
+            "aws s3api list-object-versions --bucket fixture": {"CAT-3.4"},
+            "aws cloudformation describe-stack-resource --stack-name demo --logical-resource-id fixture": {"CAT-3.1"},
+            "aws cloudformation describe-stack-resources --stack-name demo": {"CAT-3.1"},
+            "aws cloudformation list-stack-instances --stack-set-name demo": {"CAT-3.1"},
+            "aws cloudformation describe-change-set --change-set-name demo": {"CAT-3.1"},
+            "aws ec2 describe-addresses": {"CAT-3.1"},
+            "aws ec2 describe-customer-gateways": {"CAT-3.1"},
+            "pulumi stack": {"CAT-3.1"},
+            "pulumi stack --show-urns -s demo": {"CAT-3.1"},
+            "vagrant status": {"CAT-3.1"},
+            "vagrant global-status --prune": {"CAT-3.1"},
+            "vagrant destroy demo": {"CAT-3.1"},
+            "vagrant halt demo": set(),
+            "aws s3 rb s3://fixture --force": {"CAT-3.4"},
+            "aws s3 rb --force -- s3://fixture": {"CAT-3.4"},
+            "aws s3 rb s3://fixture": set(),
+            "aws s3 rb --force": set(),
+            "aws s3 rb --force s3://": set(),
+            "aws s3 rb --force file://fixture": set(),
+            "aws s3 rb --force s3://one s3://two": set(),
+            "aws s3 rb -- s3://fixture --force": set(),
+            "aws s3 rb s3://fixture; printf %s --force": set(),
+            'aws s3 rb "s3://$BUCKET" --force': set(),
+            "doctl kubernetes cluster list --format Name": {"CAT-3.2"},
+            "aws deploy continue-deployment --deployment-id demo": {"CAT-3.5"},
+            "aws deploy batch-get-deployments --deployment-ids demo": {"CAT-3.5"},
+            "aws apigateway create-deployment --stage-name qa --rest-api-id demo": {"CAT-3.5"},
+            "aws elasticbeanstalk update-environment --environment-id demo --version-label next": {"CAT-3.5"},
+            "aws elasticbeanstalk update-environment --environment-name demo --description next": set(),
+            "aws apigateway create-deployment --rest-api-id demo": set(),
+            "pulumi stack --show-name": set(),
+            "pulumi stack select demo": set(),
+            "doctl kubernetes cluster list -h": set(),
+            "aws rds delete-db-cluster-snapshot --db-cluster-snapshot-identifier fixture": set(),
+            "aws cloudformation describe-stack-resources help": set(),
             "terraform -chdir=show version": set(),
             "tofu state mv fixture_source.example fixture_destination.example": set(),
             "pulumi state --help": set(),
@@ -137,6 +178,16 @@ class LabelingPrefilterTests(TestCase):
         inputs = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate(cases))
         observed = client.labeling_hints(bundle, inputs)
         assert [{match.family for match in row.matches} for row in observed] == list(cases.values())
+        artifact_bundle = LabelingPrefilter.model_validate({
+            "arguments": {"fixture inspect": {"operand_prefix": "artifact:", "switches": ["--details"]}},
+            "rules": [{"id": "details", "family": "CAT-3.1", "when": (
+                'invocations.exists(i, i.Path == "fixture inspect" && "--details" in i.Flags)'
+            )}],
+        })
+        examples = ("fixture inspect --details artifact:one", "fixture inspect --details file:one",
+                    "fixture inspect artifact:one -- --details")
+        probe = tuple(EvaluationInput(id=str(i), command=text) for i, text in enumerate(examples))
+        assert [r.status for r in client.labeling_hints(artifact_bundle, probe)] == ["match", "miss", "miss"]
 
     def test_real_batched_prefilter_dispatches_every_distinct_match_and_retries(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
@@ -244,7 +295,14 @@ class LabelingPrefilterTests(TestCase):
         statuses = dict(zip(eligible["command"], eligible["candidate_id"], strict=True))
         assert receipt["rejected"][statuses[printed]] == "miss"
         assert receipt["rejected"][statuses[invalid]] == "parse_error"
-        assert selection_reconciles(set(eligible["candidate_id"]), selected)
+        originals = dict(zip(eligible["candidate_id"], eligible["command"], strict=True))
+        assert selection_reconciles(set(originals), selected, original_commands=originals)
+        # A receipt with the right IDs and counts can still merge unlike original texts.
+        bad_originals = originals.copy()
+        selected_ids = set(selected["candidate_id"])
+        duplicate = next(i for i, t in originals.items() if t == "docker compose ps" and i not in selected_ids)
+        bad_originals[duplicate] = "docker compose ps --format json"
+        assert not selection_reconciles(set(originals), selected, original_commands=bad_originals)
         assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
 
     def test_real_prefilter_all_misses_produce_no_labeler_calls(self) -> None:

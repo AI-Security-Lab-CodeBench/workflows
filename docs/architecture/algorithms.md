@@ -168,7 +168,8 @@ parsed invocations, including pipeline stages and statically resolved `sudo`,
 from being mistaken for a subcommand. Flag-aware predicates use the arguments
 declared for that operation and only see flags from the same parsed invocation.
 Declared help forms remove that invocation's hints. Unknown arguments cannot
-establish a flag-aware hint.
+establish a flag-aware hint. A path can require one static positional operand
+with a declared prefix; its value is not passed to CEL.
 
 A row with at least one match is sent to labeling with all distinct family
 hints. Exact Bash text duplicates share one slot, picked by source trust and
@@ -178,6 +179,12 @@ A failed request cannot publish a partial selection. The receipt binds every
 eligible ID to its outcome, runtime, and bundle digest. Ranking can reorder
 the matches; sampling, quality screening, and quota deferral do not apply.
 The labeler can still assign any configured family or reject the command.
+
+Release reconciliation checks each exact-text group against the original
+filtered commands. On a failed-step retry, new plain-labeling checkpoints
+restore the archived request, response and grounding files alongside the
+label. A conversation exceeding the 16 MiB wire checkpoint budget is not
+reused as a partially archived success.
 
 Existing registrations can still read and reproduce their historical
 regex, catalog, and shortlist behavior. The CEL prefilter cannot be combined
