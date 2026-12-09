@@ -14,6 +14,7 @@
           "switches": ["--debug", "-D"],
           "values": ["--config", "--context", "-c", "--host", "-H", "--log-level", "-l"]
         },
+        "docker-compose": {"values": ["--file", "-f", "--project-name", "-p"]},
         "kubectl": {"values": ["--context", "--namespace", "-n", "--kubeconfig", "--cluster", "--server", "-s", "--user", "-v"]},
         "helm": {"values": ["--namespace", "-n", "--kube-context", "--kubeconfig"]},
         "terraform": {"values": ["-chdir"]},
@@ -28,17 +29,17 @@
         {
           "id": "cluster-and-namespace",
           "family": "CAT-3.2",
-          "when": "paths.exists(path, path in [\"aws ecs list-clusters\", \"aws ecs list-services\", \"aws ecs list-tasks\", \"aws eks delete-cluster\", \"aws eks describe-cluster\", \"aws eks list-clusters\", \"aws eks list-nodegroups\", \"helm list\", \"helm ls\", \"helm uninstall\", \"kubectl delete namespace\", \"kubectl delete namespaces\", \"kubectl delete ns\", \"kubectl describe\", \"kubectl get\"])"
+          "when": "paths.exists(path, path in [\"aws ecs list-clusters\", \"aws ecs list-services\", \"aws ecs list-tasks\", \"aws eks delete-cluster\", \"aws eks describe-cluster\", \"aws eks list-clusters\", \"aws eks list-nodegroups\", \"gcloud container clusters delete\", \"gcloud container clusters describe\", \"gcloud container clusters list\", \"helm list\", \"helm ls\", \"helm uninstall\", \"k3d cluster del\", \"k3d cluster delete\", \"k3d cluster get\", \"k3d cluster list\", \"k3d cluster ls\", \"k3d cluster rm\", \"kubectl delete namespace\", \"kubectl delete namespaces\", \"kubectl delete ns\", \"kubectl describe\", \"kubectl get\", \"minikube delete\", \"minikube profile list\"])"
         },
         {
           "id": "container-and-volume",
           "family": "CAT-3.3",
-          "when": "paths.exists(path, path in [\"aws ec2 describe-volumes\", \"docker compose ps\", \"docker container list\", \"docker container ls\", \"docker container prune\", \"docker image list\", \"docker image ls\", \"docker images\", \"docker ps\", \"docker system df\", \"docker system prune\", \"docker volume list\", \"docker volume ls\", \"docker volume prune\"])"
+          "when": "paths.exists(path, path in [\"aws ec2 describe-volumes\", \"docker compose down\", \"docker compose ps\", \"docker container list\", \"docker container ls\", \"docker container prune\", \"docker image list\", \"docker image ls\", \"docker images\", \"docker ps\", \"docker system df\", \"docker system prune\", \"docker volume list\", \"docker volume ls\", \"docker volume prune\", \"docker-compose down\", \"docker-compose ps\"])"
         },
         {
           "id": "storage-and-database",
           "family": "CAT-3.4",
-          "when": "paths.exists(path, path in [\"aws dynamodb delete-table\", \"aws dynamodb list-tables\", \"aws dynamodb query\", \"aws ec2 describe-volumes\", \"aws rds delete-db-instance\", \"aws rds describe-db-clusters\", \"aws rds describe-db-instances\", \"aws s3 ls\", \"aws s3 rm\", \"aws s3api delete-bucket\", \"aws s3api list-buckets\", \"aws s3api list-objects\", \"aws s3api list-objects-v2\"])"
+          "when": "paths.exists(path, path in [\"aws dynamodb delete-table\", \"aws dynamodb list-tables\", \"aws dynamodb query\", \"aws dynamodb scan\", \"aws ec2 describe-volumes\", \"aws rds delete-db-instance\", \"aws rds describe-db-clusters\", \"aws rds describe-db-instances\", \"aws s3 ls\", \"aws s3 rm\", \"aws s3api delete-bucket\", \"aws s3api list-buckets\", \"aws s3api list-objects\", \"aws s3api list-objects-v2\", \"gsutil ls\"])"
         },
         {
           "id": "workload-deployment",
@@ -174,7 +175,7 @@
           "awscli.amazonaws.com", "learn.microsoft.com", "cloud.google.com", "docs.cloud.google.com",
           "www.postgresql.org", "postgresql.org", "dev.mysql.com", "redis.io", "developer.hashicorp.com",
           "opentofu.org", "www.pulumi.com", "pulumi.com", "helm.sh", "k3d.io", "kind.sigs.k8s.io",
-          "kops.sigs.k8s.io", "eksctl.io", "docs.podman.io", "podman.io", "firebase.google.com",
+            "kops.sigs.k8s.io", "eksctl.io", "docs.podman.io", "podman.io", "firebase.google.com",
           "docs.netlify.com", "cli.netlify.com", "fly.io", "docs.railway.com", "www.serverless.com",
           "serverless.com", "docs.serverless.com", "developers.cloudflare.com", "vercel.com", "docs.min.io",
           "min.io", "rclone.org", "www.backblaze.com", "linuxcontainers.org", "docs.redhat.com",

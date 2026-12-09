@@ -182,9 +182,13 @@ with a second admission policy.
 
 To find selectors, run `python3 scripts/crawl_labeling_cli.py aws ec2 --operation
 describe-vpcs` or `python3 scripts/crawl_labeling_cli.py docker volume --operation ls`.
-The crawler emits the publisher index and operation page digests plus any alias
-candidates. Review the documented object and operation before updating the
-CEL hint bundle or a historical catalog. An absent path means CEL did not
+For cluster tools, use `python3 scripts/crawl_labeling_cli.py <publisher> --inventory`
+with `k3d`, `minikube`, or `gcloud` (scoped to GKE cluster commands). The
+crawler records publisher page digests and keeps discoveries unreviewed.
+Review the documented object, operation, and any alias before updating the
+CEL hint bundle or a historical catalog. The current matcher sees operation
+paths; it cannot tell whether an option changes the intent of the same path.
+An absent path means CEL did not
 establish a hint; it is not a judgment about category membership. Do not use
 mutable crawl results at runtime.
 Use `python3 scripts/crawl_labeling_cli.py aws --inventory` to walk the AWS

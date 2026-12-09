@@ -5,10 +5,45 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from scripts.crawl_labeling_cli import ReferencePage, inventory, merge_inventories
+from scripts.crawl_labeling_cli import ReferencePage, inventory, inventory_root, merge_inventories
 
 
 class LabelingCLIInventoryTests(TestCase):
+    def test_cluster_cli_inventories_keep_publisher_paths_and_documented_subcommands(self) -> None:
+        k3d = inventory_root("k3d")
+        gcloud = inventory_root("gcloud")
+        minikube = inventory_root("minikube")
+        pages = {
+            k3d: '<a href="../k3d_cluster_list/">List</a><a href="../../configuration/">Guide</a>',
+            gcloud: (
+                f'<a href="{gcloud}/describe">Describe</a>'
+                f'<a href="{gcloud}-other/list">Other service</a>'
+            ),
+            minikube: '<a href="profile/">Profile</a><a href="delete/">Delete</a>',
+            minikube + "profile/": '<a href="#minikube-profile-list">List profiles</a>',
+            minikube + "delete/": "",
+        }
+
+        def fetch_page(url: str, _publisher: str) -> tuple[ReferencePage, str, str]:
+            page = ReferencePage()
+            page.feed(pages[url])
+            return page, url, "fixture"
+
+        with patch("scripts.crawl_labeling_cli.fetch", side_effect=fetch_page):
+            for publisher, expected in {
+                "k3d": [("cluster list", k3d.replace("k3d/", "k3d_cluster_list/"))],
+                "gcloud": [("container clusters describe", gcloud + "/describe")],
+                "minikube": [
+                    ("delete", minikube + "delete/"),
+                    ("profile", minikube + "profile/"),
+                    ("profile list", minikube + "profile/#minikube-profile-list"),
+                ],
+            }.items():
+                with self.subTest(publisher=publisher):
+                    actual = inventory(publisher)
+                    self.assertEqual(expected, [(op["selector"], op["url"]) for op in actual["unreviewed"]])
+                    self.assertFalse(actual["unreadable_indexes"])
+
     def test_git_inventory_reads_command_sections_but_not_guides(self) -> None:
         page = ReferencePage()
         page.feed(
