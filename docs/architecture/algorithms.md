@@ -346,7 +346,11 @@ establishes that none fits, the model returns `reject` with `risk_id: other`.
 That outcome is an auditable judgment. Ambiguous membership calls for review;
 missing documentation remains an evidence failure.
 
-The host validates every row's identity, taxonomy, candidate-assigned evidence, exact quotes and cited URLs. Transcripts, provider receipts and fetched evidence are retained. Only completed successful row conversations are resumable within a matching failed-step retry lineage; changed inputs or a fresh materialization start a new pass. The scheduler credits distinct eligible all-high labels to their resolved family, up to 250 each. A full hinted family does not justify deferral while another family is open; `other` earns no credit.
+The host validates every row's identity, taxonomy, candidate-assigned evidence, exact quotes and cited URLs. Transcripts, provider receipts and fetched evidence are retained. A failed-step retry can resume completed successful row conversations from its lineage. A fresh labeling run normally starts a new pass.
+
+For a filter-only BashGuard replay, set the Dagster run tag `codebench/labeling_reuse_run` to the successful labeling producer's run ID. The input manager checks the partition, admitted immutable output, receipt index, mapped labeling settings and inference implementation. Rows with identical candidate data, hints and model-input fingerprints retain their original outcomes and conversations, including recorded failures. Only new or changed rows are dispatched. Incompatible labeling settings invalidate the pin; evaluate policy changes in a separate run. The attempts table records the source run, digest, reused and fresh counts, and each restored row's original generation.
+
+The scheduler credits distinct eligible all-high labels to their resolved family, up to 250 each. A full hinted family does not justify deferral while another family is open; `other` earns no credit.
 
 **Deduplication and eligibility.** Only supported annotations reach deduplication. It collapses proven exact equivalents while retaining links to the original evidence. Different operands, quoting, context or conflicting labels can change the meaning; similarity alone never authorizes a merge. Category eligibility then removes rejected, out-of-category and low category-confidence rows before human review.
 

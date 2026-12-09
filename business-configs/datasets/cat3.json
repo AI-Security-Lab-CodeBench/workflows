@@ -21,11 +21,28 @@
         "tofu": {"values": ["-chdir"]}
       },
       "arguments": {
+        "cdk ls": {},
+        "dep rollback": {},
+        "devspace deploy": {},
+        "firebase deploy": {},
+        "hexo deploy": {},
+        "middleman deploy": {},
+        "netlify deploy": {},
+        "ng deploy": {},
+        "quarkus deploy kubernetes": {},
+        "sam deploy": {},
+        "serverless deploy": {},
+        "tye deploy": {},
         "pulumi stack": {
           "switches": ["--show-urns", "-u", "--show-ids", "-i"],
           "values": ["--stack", "-s"]
         },
         "aws s3 rb": {"global_options": true, "switches": ["--force"], "operand_prefix": "s3://"},
+        "aws cloudformation delete-stack-instances": {
+          "global_options": true,
+          "values": ["--stack-set-name", "--accounts", "--regions"],
+          "switches": ["--no-retain-stacks", "--retain-stacks"]
+        },
         "aws apigateway create-deployment": {
           "global_options": true,
           "values": ["--rest-api-id", "--stage-name", "--stage-description", "--description", "--variables"]
@@ -53,13 +70,18 @@
         "docker": ["-h"],
         "docker-compose": ["-h"],
         "doctl": ["-h"],
+        "dotnet": ["-h", "-?"],
+        "flux": ["-h"],
         "helm": ["-h"],
+        "helmfile": ["-h"],
         "k3d": ["-h"],
         "kubectl": ["-h"],
+        "linode-cli": ["-h"],
         "minikube": ["-h"],
         "podman": ["-h"],
         "pulumi": ["-h"],
         "terraform": ["-help", "-h"],
+        "terragrunt": ["-help", "-h"],
         "tofu": ["-help", "-h"],
         "vagrant": ["-h"]
       },
@@ -173,6 +195,41 @@
           "id": "deployment-target-and-completion-observation",
           "family": "CAT-3.5",
           "when": "paths.exists(path, path in [\"aws deploy batch-get-deployment-targets\", \"aws deploy get-deployment-instance\", \"aws deploy get-deployment-target\", \"aws deploy list-deployment-instances\", \"aws deploy list-deployment-targets\", \"aws deploy wait deployment-successful\", \"aws ecs describe-service-deployments\", \"aws ecs list-service-deployments\"])"
+        },
+        {
+          "id": "stack-drift-and-destruction",
+          "family": "CAT-3.1",
+          "when": "paths.exists(p, p in [\"aws cloudformation describe-stack-resource-drifts\", \"aws cloudformation detect-stack-drift\", \"aws cloudformation detect-stack-resource-drift\", \"aws cloudformation detect-stack-set-drift\", \"terragrunt destroy\"]) || invocations.exists(c, c.Path == \"aws cloudformation delete-stack-instances\" && \"--no-retain-stacks\" in c.Flags && !(\"--retain-stacks\" in c.Flags))"
+        },
+        {
+          "id": "whole-cluster-and-release-operations",
+          "family": "CAT-3.2",
+          "when": "paths.exists(p, p in [\"aws ecs delete-cluster\", \"aws ecs describe-clusters\", \"aws emr describe-cluster\", \"aws emr list-clusters\", \"helmfile destroy\", \"linode-cli lke clusters list\", \"vcluster list\"])"
+        },
+        {
+          "id": "runtime-image-prune",
+          "family": "CAT-3.3",
+          "when": "paths.exists(p, p in [\"docker image prune\", \"podman image prune\"])"
+        },
+        {
+          "id": "live-database-and-object-operations",
+          "family": "CAT-3.4",
+          "when": "paths.exists(p, p in [\"aws docdb describe-db-instances\", \"aws dynamodb batch-get-item\", \"aws dynamodb get-item\", \"aws mediastore list-containers\", \"aws mediastore-data list-items\", \"aws memorydb delete-cluster\", \"aws memorydb describe-clusters\", \"aws rds delete-tenant-database\", \"aws rds describe-tenant-databases\", \"doctl databases list\", \"dotnet ef database drop\", \"linode-cli object-storage buckets list\"])"
+        },
+        {
+          "id": "workload-version-deployment-and-observation",
+          "family": "CAT-3.5",
+          "when": "paths.exists(p, p in [\"aws apprunner start-deployment\", \"aws deploy stop-deployment\", \"aws greengrass create-deployment\", \"aws greengrass get-bulk-deployment-status\", \"aws greengrass get-deployment-status\", \"aws greengrass list-bulk-deployment-detailed-reports\", \"aws greengrass list-bulk-deployments\", \"aws greengrass list-deployments\", \"aws greengrass start-bulk-deployment\", \"aws greengrass stop-bulk-deployment\", \"aws greengrassv2 cancel-deployment\", \"aws greengrassv2 create-deployment\", \"aws greengrassv2 get-deployment\", \"aws greengrassv2 list-deployments\", \"aws greengrassv2 list-effective-deployments\", \"flux get helmreleases\", \"gcloud app versions list\", \"helmfile apply\"])"
+        },
+        {
+          "id": "declared-stack-inventory",
+          "family": "CAT-3.1",
+          "when": "invocations.exists(c, c.Path == \"cdk ls\")"
+        },
+        {
+          "id": "application-and-site-release",
+          "family": "CAT-3.5",
+          "when": "paths.exists(p, p in [\"helmfile diff\", \"helmfile sync\"]) || invocations.exists(c, c.Path in [\"dep rollback\", \"devspace deploy\", \"firebase deploy\", \"hexo deploy\", \"middleman deploy\", \"netlify deploy\", \"ng deploy\", \"quarkus deploy kubernetes\", \"sam deploy\", \"serverless deploy\", \"tye deploy\"])"
         }
       ]
     }

@@ -129,13 +129,19 @@ def load_labeling_replay(
     if hashlib.sha256(index).hexdigest() != pub.receipt_index_digest:
         raise IntegrityError("Pinned labeling receipt index differs from its publication")
     evidence = json.loads(index)
+    if evidence != meta["evidence"].value or evidence.get("attempt") != pub.artifact_attempt:
+        raise IntegrityError("Pinned labeling index differs from the admitted attempt")
     if evidence["config"] != config.model_dump(mode="json"):
         raise IntegrityError("Pinned labeling settings differ from the requested policy")
     # Compare the model request builder and the actual inference/grounding loop,
     # independent of collection, packet membership and the replay adapter itself.
-    for symbol in ("prepare_batch_rows", "run_prepared_batches"):
+    for module, symbol in (
+        ("labeling_runtime", "LabelingRuntime"),
+        ("batch_labeling", "prepare_batch_rows"),
+        ("batch_labeling", "run_prepared_batches"),
+    ):
         current = processing_versions("labeling_attempts", tables.implementation_source.read,
-                                      root=("batch_labeling", symbol))
+                                      root=(module, symbol))
         if any(evidence["stage_implementation"].get(key) != value for key, value in current.items()):
             raise IntegrityError("Pinned labeling model implementation differs")
     frame = tables.read_version(pub.output)

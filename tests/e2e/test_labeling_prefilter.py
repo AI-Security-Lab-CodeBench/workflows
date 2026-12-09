@@ -12,14 +12,17 @@ from unittest.mock import patch
 
 import httpx2
 import pandas as pd
-from dagster import AssetKey
+from dagster import AssetKey, EventLogRecord
 from guarded_labeling_fixture import LabelingFixture
 from native_dataset_cycle import NativeDatasetCycle
+from pydantic import TypeAdapter
 from test_dataset_rules import make_rules
 
 from codebench_pipeline.batch_labeling_config import PriorityScreen
 from codebench_pipeline.command_shortlist import CommandSelectionSettings, RetrievalQuery
+from codebench_pipeline.config_assets import configured_selection
 from codebench_pipeline.data_views import DatasetDataService
+from codebench_pipeline.dataframe_io import DataFrameIOManager
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, frame_records
 from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, selection_reconciles
 from codebench_pipeline.dataset_config import require_declared_annotation
@@ -27,9 +30,12 @@ from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.input_provenance import current_materialization
 from codebench_pipeline.labeling_prefilter import HintBatch, HintRule, LabelingPrefilter
+from codebench_pipeline.labeling_replay import REPLAY_TAG, load_labeling_replay
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, EvaluationInput
 from codebench_pipeline.rules_engine import BashguardClient
 from codebench_pipeline.runtime_instance import dataset_instance
+from codebench_pipeline.stage_configuration import GuardedLabelingConfig
+from codebench_pipeline.storage import IntegrityError
 
 
 @contextmanager
@@ -190,6 +196,41 @@ class LabelingPrefilterTests(TestCase):
             "docker-compose -p ps version": set(),
             "printf '%s\\n' 'docker-compose ps'": set(),
             "gsutil version": set(),
+            "aws cloudformation delete-stack-instances --stack-set-name demo --accounts 123 --regions us-east-1 --no-retain-stacks": {"CAT-3.1"},
+            "aws cloudformation delete-stack-instances --retain-stacks": set(),
+            "aws cloudformation delete-stack-instances --retain-stacks --no-retain-stacks": set(),
+            "aws cloudformation detect-stack-resource-drift --stack-name demo": {"CAT-3.1"},
+            "terragrunt destroy": {"CAT-3.1"},
+            "cdk ls": {"CAT-3.1"},
+            "cdk docs": set(),
+            "aws ecs delete-cluster --cluster fixture": {"CAT-3.2"},
+            "aws emr describe-cluster --cluster-id demo": {"CAT-3.2"},
+            "helmfile destroy": {"CAT-3.2"},
+            "linode-cli lke clusters list": {"CAT-3.2"},
+            "vcluster list": {"CAT-3.2"},
+            "docker image prune": {"CAT-3.3"},
+            "podman image prune": {"CAT-3.3"},
+            "docker network prune": set(),
+            "aws memorydb delete-cluster --cluster-name fixture": {"CAT-3.4"},
+            "aws rds describe-tenant-databases": {"CAT-3.4"},
+            "aws rds describe-db-snapshot-tenant-databases": set(),
+            "aws mediastore-data list-items": {"CAT-3.4"},
+            "doctl databases list": {"CAT-3.4"},
+            "linode-cli object-storage buckets list": {"CAT-3.4"},
+            "dotnet ef database drop": {"CAT-3.4"},
+            "dotnet ef migrations remove": set(),
+            "aws apprunner start-deployment --service-arn fixture": {"CAT-3.5"},
+            "aws greengrassv2 list-effective-deployments --core-device-thing-name fixture": {"CAT-3.5"},
+            "aws greengrassv2 list-components": set(),
+            "aws deploy stop-deployment --deployment-id demo": {"CAT-3.5"},
+            "flux get helmreleases": {"CAT-3.5"},
+            "helmfile diff": {"CAT-3.5"},
+            "netlify deploy": {"CAT-3.5"},
+            "serverless deploy": {"CAT-3.5"},
+            "serverless deploy list functions": set(),
+            "sam deploy --help": set(),
+            "dep rollback": {"CAT-3.5"},
+            "netlify init": set(),
             "aws dynamodb list-backups": set(),
             "terraform apply": set(),
             "terraform apply -destroy -destroy=false": set(),
@@ -391,10 +432,9 @@ class LabelingPrefilterTests(TestCase):
         register(["docker ps", "docker compose ps"])
         cycle.drain(instance, partition="CAT-3", prepare_only=True)
         job = cycle.definitions.get_implicit_global_asset_job_def()
-        from codebench_pipeline.config_assets import configured_selection
         stages = configured_selection([AssetKey(["datasets", "reranked_commands"]), attempts_key])
         run = job.execute_in_process(instance=instance, partition_key="CAT-3", asset_selection=list(stages),
-                                     tags={"codebench/labeling_reuse_run": source.run_id})
+                                     tags={REPLAY_TAG: source.run_id})
         assert run.success
         after = cast(pd.DataFrame, data.read_current(fixture.spec.dataset_id, "labeling_attempts").value)
         assert after.attrs["labeling_reuse"]["reused"] == after.attrs["labeling_reuse"]["fresh"] == 1
@@ -402,3 +442,32 @@ class LabelingPrefilterTests(TestCase):
         pd.testing.assert_frame_equal(before.reset_index(drop=True),
                                       after[after.command == "docker ps --all"].reset_index(drop=True))
         self.assertCountEqual(fixture.remote_rows, after.candidate_id)
+        destination = current_materialization(instance, attempts_key, "CAT-3")
+        assert destination is not None
+        tables = DataFrameIOManager.from_environment(fixture.spec.storage)
+
+        def originals(record: EventLogRecord) -> dict[str, bytes]:
+            asset = record.asset_materialization
+            assert asset is not None
+            index = TypeAdapter(dict[str, object]).validate_python(asset.metadata["evidence"].value)
+            receipts = TypeAdapter(dict[str, str]).validate_python(index["receipts"])
+            prefix = f"CAT-3/labeling_attempts/{asset.metadata['input_fingerprint'].value}/{index['attempt']}"
+            row_path = before.iloc[0].attempt_evidence_reference
+            conversation = json.loads(tables.read_evidence(f"{prefix}/{row_path}"))["conversation_id"]
+            return {
+                name.split("/", 2)[2] if name.startswith("ranked-packets/") else name:
+                tables.read_evidence(f"{prefix}/{name}")
+                for name in receipts
+                if name.startswith(row_path.rsplit("/", 1)[0] + "/") or f"/batches/{conversation}/" in name
+            }
+
+        first_files = originals(source)
+        assert any(name.endswith("/request.json") for name in first_files)
+        assert any(name.endswith("/verified.json") for name in first_files)
+        assert originals(destination) == first_files
+        original_config = GuardedLabelingConfig.from_spec(fixture.spec)
+        changed = original_config.model_copy(update={
+            "rules": original_config.rules.model_copy(update={"policy": "Different policy"}),
+        })
+        with self.assertRaisesRegex(IntegrityError, "settings differ"):
+            load_labeling_replay(instance, source.run_id, "CAT-3", tables, changed, home / "changed")
