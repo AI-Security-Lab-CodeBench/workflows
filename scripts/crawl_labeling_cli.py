@@ -16,9 +16,12 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 PUBLISHERS = {
     "aws": ("docs.aws.amazon.com", "/cli/latest/reference/"),
     "docker": ("docs.docker.com", "/reference/cli/docker/"),
+    "gcloud": ("docs.cloud.google.com", "/sdk/gcloud/reference/container/clusters"),
     "git": ("git-scm.com", "/docs/"),
     "helm": ("helm.sh", "/docs/helm/"),
+    "k3d": ("k3d.io", "/stable/usage/commands/"),
     "kubectl": ("kubernetes.io", "/docs/reference/kubectl/generated/"),
+    "minikube": ("minikube.sigs.k8s.io", "/docs/commands/"),
     "podman": ("docs.podman.io", "/en/latest/"),
     "pulumi": ("www.pulumi.com", "/docs/iac/cli/commands/"),
     "terraform": ("developer.hashicorp.com", "/terraform/cli/commands/"),
@@ -91,7 +94,7 @@ def allowed(url: str, publisher: str) -> bool:
     host, prefix = PUBLISHERS[publisher]
     parts = urlsplit(url)
     return parts.scheme == "https" and parts.netloc == host and (
-        parts.path == prefix.rstrip("/") or parts.path.startswith(prefix)
+        parts.path == prefix.rstrip("/") or parts.path.startswith(prefix.rstrip("/") + "/")
     )
 
 
@@ -196,7 +199,7 @@ def inventory_links(page: ReferencePage, index: str, publisher: str) -> dict[str
             # Only service indexes and operation pages within a service are CLI paths.
             if len(words) == 1 and not tail.endswith("/index.html"):
                 continue
-        elif publisher in {"helm", "kubectl", "pulumi"}:
+        elif publisher in {"helm", "k3d", "kubectl", "pulumi"}:
             parts_of_path = tail.split("/")
             prefix = f"{publisher}_"
             if not parts_of_path[-1].startswith(prefix):
@@ -206,6 +209,8 @@ def inventory_links(page: ReferencePage, index: str, publisher: str) -> dict[str
             if not tail.startswith("git-"):
                 continue
             words = [tail.removeprefix("git-")]
+        elif publisher == "gcloud":
+            words = ["container", "clusters", tail]
         else:
             words = tail.split("/")
         if selector_words(path := " ".join(words)):
@@ -215,8 +220,22 @@ def inventory_links(page: ReferencePage, index: str, publisher: str) -> dict[str
 
 def inventory_root(publisher: str) -> str:
     host, root = PUBLISHERS[publisher]
-    suffix = {"aws": "index.html", "git": "git", "podman": "Commands.html"}.get(publisher, "")
+    suffix = {"aws": "index.html", "git": "git", "k3d": "k3d/", "podman": "Commands.html"}.get(publisher, "")
     return f"https://{host}{root}{suffix}"
+
+
+def minikube_subcommands(page: ReferencePage, url: str) -> dict[str, str]:
+    parent = urlsplit(url).path.removeprefix(PUBLISHERS["minikube"][1]).strip("/")
+    prefix = f"minikube-{parent}-"
+    commands: dict[str, str] = {}
+    for link in page.links:
+        target, separator, anchor = urljoin(url, link).partition("#")
+        if target != url or not separator or not anchor.startswith(prefix):
+            continue
+        subcommand = anchor.removeprefix(prefix)
+        if SLUG.fullmatch(parent) and SLUG.fullmatch(subcommand):
+            commands[f"{parent} {subcommand}"] = f"{url}#{anchor}"
+    return commands
 
 
 def podman_manuals(page: ReferencePage, index: str) -> set[str]:
@@ -239,7 +258,7 @@ def inventory(publisher: str) -> PublisherInventory:
         pending = {url for url in links.values() if url.endswith("/index.html")}
     elif publisher == "podman":
         pending = podman_manuals(page, index)
-    elif publisher == "tofu":
+    elif publisher in {"minikube", "tofu"}:
         pending = set(links.values())
     else:
         pending = set()
@@ -269,6 +288,8 @@ def inventory(publisher: str) -> PublisherInventory:
                     links[canonical] = final
                     for alias in other_spellings:
                         aliases.setdefault(alias, set()).add(canonical)
+                elif publisher == "minikube":
+                    links.update(minikube_subcommands(child, final))
                 else:
                     children = inventory_links(child, final, publisher)
                     links.update(children)
