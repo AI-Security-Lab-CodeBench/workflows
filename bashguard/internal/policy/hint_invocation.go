@@ -11,6 +11,7 @@ import (
 type hintArguments struct {
 	analyze.InvocationOptions
 	Booleans      []string `json:"booleans"`
+	Lists         []string `json:"lists"`
 	GlobalOptions bool     `json:"global_options"`
 	OperandPrefix string   `json:"operand_prefix"`
 }
@@ -64,6 +65,16 @@ func hintFlags(words []analyze.Word, global analyze.InvocationOptions, local hin
 				flags = append(flags, name)
 			}
 		case !attached && slices.Contains(local.Switches, name):
+			flags = append(flags, name)
+		case !attached && slices.Contains(local.Lists, name):
+			end := 1
+			for end < len(words) && words[end].Static && words[end].Value != "" && !strings.HasPrefix(words[end].Value, "-") {
+				end++
+			}
+			if end == 1 {
+				return nil
+			}
+			words = words[end-1:]
 			flags = append(flags, name)
 		case slices.Contains(local.Values, name), slices.Contains(global.Values, name):
 			if !attached {

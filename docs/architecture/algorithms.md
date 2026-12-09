@@ -198,6 +198,11 @@ crawler records publisher page digests and keeps discoveries unreviewed.
 Review the documented object, operation, options, and any alias before
 updating the CEL hint bundle or a historical catalog. A miss means CEL did
 not establish a hint; it is not a judgment about category membership.
+`exact_invocations` registers complete literal argument vectors for use in
+`invocations`. This can distinguish a bare CLI's default operation from its
+other subcommands. It rejects extra or dynamic arguments and preserves quoted
+word boundaries. Like path and flag selectors, a registered vector carries
+no family until a CEL rule assigns one.
 Do not use mutable crawl results at runtime.
 Use `python3 scripts/crawl_labeling_cli.py aws --inventory` to walk the AWS
 reference's service indexes and list unreviewed operation links. The `docker`,
