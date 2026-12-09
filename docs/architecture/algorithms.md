@@ -353,3 +353,17 @@ The host validates every row's identity, taxonomy, candidate-assigned evidence, 
 **Model jury.** [Labeling jury configuration](labeling-jury.md) distinguishes the row labeler from an optional independent reviewer. Enabling a jury makes its endorsement mandatory for a grounded proposal, including an exclusion. A disagreement can trigger a bounded revision and recheck on the same evidence. Neither a model verdict nor exhaustion constitutes human approval.
 
 **Uncertainty audit and release.** `datasets/uncertain_candidates` retains successful proposals marked `needs_review` or with medium or low confidence on category, risk, severity or class. It branches directly from `proposed_annotations`, before deduplication and category filtering. Failed attempts remain in `labeling_failures`. The independent `dataset_release` branch admits only documented, category-eligible `accept` labels with all four confidences high. Source verification, per-risk caps, operator holds and explicit revocations still apply. The release preserves machine provenance (`human_reviewed=false`), publishes the canonical CSV and Parquet with a receipt, and reports shortfalls without padding. A nonempty audit table does not delay a release; an empty release is valid.
+
+For repository examples whose reviewed extractor removes formatting across lines,
+the verifier replays the hash-pinned extractor on the original verified capture.
+The extracted command, position, context, transformations and candidate identity
+must agree before such an example can enter the release.
+
+**Release statistics.** After a release and its three audit tables have materialized,
+run `summarize_dataset_release` for the category partition. Open `datasets/release_stats`
+in `test_dataset_crawl/stats` and choose **Open release charts**. The report compares
+the release's category and risk totals (including zero-count risks) with the published
+Parquet. Each audit chart has its own denominator and links to its Dagster table:
+syntax outcomes use all merged candidates, uncertainty uses uncertain proposals, and
+failures use unsuccessful labeling attempts. The standalone HTML uses the bundled
+MIT-licensed Charts.css 1.2.0 stylesheet; it makes no external chart requests.

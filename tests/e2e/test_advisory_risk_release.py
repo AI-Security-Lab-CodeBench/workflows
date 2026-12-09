@@ -10,12 +10,14 @@ from dagster import AssetKey
 from guarded_labeling_fixture import LIVE_QUOTES, LabelingFixture
 from native_dataset_cycle import NativeDatasetCycle
 from pydantic import JsonValue, TypeAdapter
+from starlette.testclient import TestClient
 from test_batch_labeling import tool_reply
 from test_dataset_rules import make_rules
 from test_labeling_tables import unsupported_plan_reply
 
 from codebench_pipeline.artifact_views import ArtifactKey, ArtifactQuery, ArtifactTable
 from codebench_pipeline.batch_labeling_protocol import SubmittedLabel
+from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.data_view_models import DatasetQueryRequest, TableResponse
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataset_registry import DatasetRegistry
@@ -255,6 +257,34 @@ class AdvisoryRiskReleaseTests(TestCase):
         )
         records = list(csv.DictReader(io.StringIO(contents.decode())))
         self.assertEqual([row["command"] for row in records], [] if all_uncertain else ["kubectl get pods"])
+        for job in ("audit_bashguard_syntax", "summarize_dataset_release"):
+            result = cycle.definitions.resolve_job_def(job).execute_in_process(
+                instance=instance, partition_key=spec.rules.category_id,
+            )
+            self.assertTrue(result.success)
+        stats_key = ArtifactKey(asset_key=("datasets", "release_stats"))
+        self.assertEqual(graph.get(AssetKey(stats_key.asset_key)).group_name, "test_dataset_crawl/stats")
+        self.assertEqual(data.artifacts.partitions(stats_key).partitions, (spec.rules.category_id,))
+        stats = data.artifacts.query(ArtifactQuery(asset_key=stats_key.asset_key, partition_key=spec.rules.category_id))
+        assert isinstance(stats, ArtifactTable)
+        self.assertNotEqual(stats.publication_state, "stale")
+        rows = [r.values for r in stats.page.rows]
+        self.assertEqual({r["label"]: r["count"] for r in rows if r["series"] == "risk"}, {
+            rules.risks[0].canonical: 0, second.canonical: int(not all_uncertain),
+        })
+        self.assertEqual(sum(r["count"] for r in rows if r["series"] == "uncertainty"), len(expected_audit))
+        self.assertEqual(sum(r["count"] for r in rows if r["series"] == "failures"), 1)
+        self.assertEqual(sum(r["count"] for r in rows if r["series"] == "syntax"), 4)
+        url = rows[0]["report_url"].removeprefix("/codebench/api")
+        with TestClient(make_dataset_api(data, None, 3000), base_url="http://localhost:3000") as client:
+            page = client.get(url)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("sandbox allow-scripts", page.headers["content-security-policy"])
+            for anchor in ("category", "risk", "syntax", "uncertainty", "failures"):
+                self.assertIn(f'href="#{anchor}"', page.text)
+                self.assertIn(f'id="{anchor}"', page.text)
+            self.assertNotIn("kubectl get pods", page.text)
+            self.assertEqual(client.get(url[:-69] + "0" * 64 + ".html").status_code, 404)
         if not all_uncertain:
             with review.store.transaction(dataset_id=spec.dataset_id) as tx:
                 record_control(tx, spec.dataset_id, "hold", actor=0)
