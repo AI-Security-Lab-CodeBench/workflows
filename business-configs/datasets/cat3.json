@@ -49,7 +49,7 @@
       },
       "help": {
         "*": ["--help"],
-        "aws": ["help"],
+        "aws": ["help", "--generate-cli-skeleton", "--generate-cli-skeleton=input", "--generate-cli-skeleton=yaml-input", "--generate-cli-skeleton=output"],
         "docker": ["-h"],
         "docker-compose": ["-h"],
         "doctl": ["-h"],
