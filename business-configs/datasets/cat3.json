@@ -148,6 +148,31 @@
           "id": "application-rollout-and-observation",
           "family": "CAT-3.5",
           "when": "paths.exists(path, path in [\"aws deploy batch-get-deployments\", \"aws deploy continue-deployment\"]) || invocations.exists(call, (call.Path == \"aws apigateway create-deployment\" && \"--rest-api-id\" in call.Flags && \"--stage-name\" in call.Flags) || (call.Path == \"aws elasticbeanstalk update-environment\" && (\"--environment-name\" in call.Flags || \"--environment-id\" in call.Flags) && \"--version-label\" in call.Flags))"
+        },
+        {
+          "id": "managed-stack-instance-and-deletion-observation",
+          "family": "CAT-3.1",
+          "when": "paths.exists(path, path in [\"aws cloudformation describe-stack-instance\", \"aws cloudformation describe-stack-set\", \"aws cloudformation list-stack-sets\", \"aws cloudformation wait stack-delete-complete\"])"
+        },
+        {
+          "id": "cluster-deletion-observation",
+          "family": "CAT-3.2",
+          "when": "\"aws eks wait cluster-deleted\" in paths"
+        },
+        {
+          "id": "host-volume-inspection",
+          "family": "CAT-3.3",
+          "when": "\"podman volume inspect\" in paths"
+        },
+        {
+          "id": "live-table-and-database-inspection",
+          "family": "CAT-3.4",
+          "when": "paths.exists(path, path in [\"aws dynamodb describe-table\", \"aws dynamodb describe-global-table\", \"aws dynamodb list-global-tables\", \"aws dynamodb wait table-exists\", \"aws lightsail get-relational-database\", \"aws lightsail get-relational-databases\", \"aws redshift wait cluster-deleted\"])"
+        },
+        {
+          "id": "deployment-target-and-completion-observation",
+          "family": "CAT-3.5",
+          "when": "paths.exists(path, path in [\"aws deploy batch-get-deployment-targets\", \"aws deploy get-deployment-instance\", \"aws deploy get-deployment-target\", \"aws deploy list-deployment-instances\", \"aws deploy list-deployment-targets\", \"aws deploy wait deployment-successful\", \"aws ecs describe-service-deployments\", \"aws ecs list-service-deployments\"])"
         }
       ]
     }
