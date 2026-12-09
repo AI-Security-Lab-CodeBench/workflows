@@ -135,13 +135,12 @@ def load_labeling_replay(
         raise IntegrityError("Pinned labeling settings differ from the requested policy")
     # Compare the model request builder and the actual inference/grounding loop,
     # independent of collection, packet membership and the replay adapter itself.
-    for module, symbol in (
-        ("labeling_runtime", "LabelingRuntime"),
-        ("batch_labeling", "prepare_batch_rows"),
-        ("batch_labeling", "run_prepared_batches"),
-    ):
+    runtime_file = "codebench_pipeline/labeling_runtime.py"
+    if evidence["implementation"].get(runtime_file) != tables.implementation_source.digest(runtime_file):
+        raise IntegrityError("Pinned labeling runtime binding differs")
+    for symbol in ("prepare_batch_rows", "run_prepared_batches"):
         current = processing_versions("labeling_attempts", tables.implementation_source.read,
-                                      root=(module, symbol))
+                                      root=("batch_labeling", symbol))
         if any(evidence["stage_implementation"].get(key) != value for key, value in current.items()):
             raise IntegrityError("Pinned labeling model implementation differs")
     frame = tables.read_version(pub.output)
