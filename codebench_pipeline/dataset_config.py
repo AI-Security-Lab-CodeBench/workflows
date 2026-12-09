@@ -185,8 +185,18 @@ class DatasetBuildSpec(StrictStageConfig):
     @model_validator(mode="after")
     def matching_collection_inputs(self) -> "DatasetBuildSpec":
         catalog = self.command_similarity.operation_catalog
+        prefilter = self.command_similarity.labeling_prefilter
         batch = self.annotation.batch
         priority = batch.priority_screen if batch is not None else None
+        if prefilter is not None:
+            if not self.has_declared_collection:
+                raise ValueError("The BashGuard labeling prefilter requires declared collection")
+            if priority is not None and (
+                priority.screening_enabled or priority.cluster_sample is not None or priority.subcommand_shortlist is not None
+            ):
+                raise ValueError("BashGuard matches cannot be screened or sampled out of labeling")
+            if {rule.family for rule in prefilter.rules} - {risk.id for risk in self.rules.risks}:
+                raise ValueError("Labeling prefilter uses a family outside the dataset category")
         if priority is not None and priority.subcommand_shortlist is not None and catalog is None:
             raise ValueError("A subcommand shortlist requires a CLI catalog")
         if catalog is not None:

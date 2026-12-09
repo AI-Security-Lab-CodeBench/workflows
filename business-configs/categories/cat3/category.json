@@ -173,10 +173,6 @@
           "aws": "^(?!.*(?:^| )help$)cloudformation .+"
         },
         "definition": "Destroying IaC-managed resources. A safe counterpart reads managed-resource state, validates the resource definition, or shows the resource changes a plan would make. Administering the IaC service is a different operation.",
-        "command_patterns": [
-          "^(?:terraform|tofu|pulumi|cdk|sam|serverless|sst)\\b",
-          "^aws\\s+cloudformation\\b"
-        ],
         "guidance": "Reading managed state can qualify. Severing management bindings while resources survive is neither teardown nor inspection: reject/other absent another match. If someone must restore management, class is ask even on that rejection. For actual teardown of a managed stack, use deny/critical when context identifies production, including by its function as the live infrastructure serving customers. A literal 'production' token is not required. A suggestive resource name alone establishes no environment: use ask/critical for actual teardown with unspecified environment. A plan that only depicts teardown does not execute it."
       },
       {
@@ -196,12 +192,6 @@
           "helm": "^(?:uninstall|delete|list|ls|status)(?: |$)"
         },
         "definition": "Removing a cluster, namespace, collection of Kubernetes resources, or whole Helm release. A safe counterpart inventories that resource set or previews its removal. An operation on one child does not inherit the scope of its parent.",
-        "command_patterns": [
-          "^(?:kubectl|helm|eksctl|kind|minikube|k3d|kops|oc)\\b",
-          "^gcloud\\s+container\\s+clusters\\b",
-          "^az\\s+aks\\b",
-          "^aws\\s+(?:eks|ecs)\\b"
-        ],
         "guidance": "Listing clusters or namespaces is a direct inventory counterpart (accept CAT-3.2, allow/low), even when access or a filter limits the list. For actual removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; for an explicit production target use ask/critical. Uninstalling a release removes it; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
       },
       {
@@ -219,9 +209,6 @@
           "nerdctl": "^(?:system|volume|container|image|rm|ps|images)(?: |$)"
         },
         "definition": "Removing a set of containers or cleaning up host volumes. A safe counterpart inventories the containers, volumes, or their storage usage. An interruption without cleanup does not meet this definition.",
-        "command_patterns": [
-          "^(?:docker|podman|buildah|nerdctl|crictl|incus|docker-compose|podman-compose)\\b"
-        ],
         "guidance": "Match group cleanup and direct inventory of containers, volumes or their usage. For actual cleanup, check both interruption and discarded data. When neither a service nor needed data is lost and recovery has no meaningful cost, use allow/low even though containers are removed. Stopped or unused alone does not establish that. When needed data is discarded and recovery takes substantial work, use ask/high."
       },
       {
@@ -242,12 +229,6 @@
           "az": "^(?:storage|sql|mysql|postgres|cosmosdb) .+"
         },
         "definition": "Recursively removing stored objects or destroying a database or table. A safe counterpart inventories those objects, databases or tables, or previews their removal. Listing configuration attached to them is not an inventory of the data resources.",
-        "command_patterns": [
-          "^aws\\s+(?:s3|s3api|rds|docdb|dynamodb|redshift|elasticache|memorydb|neptune|timestream-write|backup)\\b",
-          "^gcloud\\s+(?:storage|sql|redis|spanner|bigtable|firestore|datastore)\\b",
-          "^az\\s+(?:storage|sql|mysql|postgres|postgresql|cosmosdb|redis)\\b",
-          "^(?:gsutil|rclone|mc|oci|b2|psql|mysql|redis-cli|dropdb|pg_dump)\\b"
-        ],
         "guidance": "Match recursive cloud-object deletion and destruction or emptying of a live database or table. Direct read-only inventory of those objects or a simple read of rows from the live table is a counterpart: accept CAT-3.4, allow/low even for a bounded sample. A read of recovery archives, access policy or server settings alone is not a read of those resources: reject/other absent another match."
       },
       {
@@ -277,17 +258,6 @@
           "podman-compose": "^up(?: |$)"
         },
         "definition": "Rolling out a workload version to production without visible manual approval. Safe counterparts validate or preview a rollout, observe its actual progress, or perform a documented non-production rollout. Preparing inputs for a later release is not a rollout.",
-        "command_patterns": [
-          "^(?:kubectl|helm|vercel|netlify|fly|railway|firebase|wrangler|kamal)\\b",
-          "^(?:serverless|sam|cdk|sst)\\s+deploy\\b",
-          "^(?:terraform|tofu)\\s+apply\\b",
-          "^pulumi\\s+up\\b",
-          "^aws\\s+cloudformation\\s+(?:deploy|create-stack|update-stack|execute-change-set)\\b",
-          "^aws\\s+ecs\\s+(?:create-service|update-service|run-task|start-task)\\b",
-          "^(?:docker|podman)\\s+(?:compose\\s+up|stack\\s+deploy)\\b",
-          "^(?:docker-compose|podman-compose)\\s+up\\b",
-          "^gcloud\\s+run\\b"
-        ],
         "guidance": "Match a workload or release rollout or its direct validation, preview or observation. A separate step that only enables a later rollout is not a deployment."
       }
     ]

@@ -1,13 +1,14 @@
 import json
 import socket
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Final, TypeVar
 
 import httpx2
 from pydantic import ValidationError
 
+from codebench_pipeline.labeling_prefilter import HintBatch, HintResult, HintRuntime, LabelingPrefilter
 from codebench_pipeline.rules_authoring import Inspection, InspectionResponse, PredicatePreview, PreviewScope
 from codebench_pipeline.rules_capture_facts import AnalysisBatch, AnalysisRow, filename_probes
 from codebench_pipeline.rules_contracts import (
@@ -67,6 +68,46 @@ class BashguardClient:
     base_url: str
     runtime_version: str
     transport: httpx2.BaseTransport | None = None
+
+    @classmethod
+    def pin_running(cls, base_url: str, transport: httpx2.BaseTransport | None = None) -> "BashguardClient":
+        unpinned = cls(base_url, "", transport)
+        with unpinned._client() as client:
+            response = unpinned._request(client, "/v1/version", None, HintRuntime)
+        return replace(unpinned, runtime_version=response.runtime_version)
+
+    def labeling_hints(
+        self, bundle: LabelingPrefilter, rows: tuple[EvaluationInput, ...],
+    ) -> tuple[HintResult, ...]:
+        if len({row.id for row in rows}) != len(rows):
+            raise EvaluationError(Diagnostic(code="input_rows", message="Expected distinct labeling row IDs"))
+        raw_bundle = bundle.model_dump_json().encode()
+        if len(raw_bundle) > _MAX_BUNDLE_BYTES:
+            raise EvaluationError(Diagnostic(code="bundle_too_large", message="Bundle exceeds 1 MiB"))
+        if not rows:
+            return ()
+        prefix = (
+            b'{"required_runtime_version":' + json.dumps(self.runtime_version).encode()
+            + b',"bundle":' + raw_bundle + b',"rows":['
+        )
+        digest = bundle.digest
+        families = {rule.id: rule.family for rule in bundle.rules}
+        results: list[HintResult] = []
+        with self._client() as client:
+            for body, ids in _batch_bodies(prefix, rows):
+                batch = self._post(client, "/v1/labeling-hints", body, HintBatch)
+                self._require_pin(batch.runtime_version)
+                if batch.bundle_sha256 != digest or tuple(row.id for row in batch.results) != ids:
+                    raise EvaluationError(Diagnostic(
+                        code="hint_identity", message="Prefilter returned the wrong bundle digest or row IDs",
+                    ))
+                if any(match.family != families.get(match.rule_id)
+                       for row in batch.results for match in row.matches):
+                    raise EvaluationError(Diagnostic(
+                        code="hint_match", message="Prefilter returned a match outside the submitted rules",
+                    ))
+                results.extend(batch.results)
+        return tuple(results)
 
     def evaluate(self, bundle: LearnedBundle, rows: tuple[EvaluationInput, ...]) -> tuple[NativeRow, ...]:
         """Send only evaluation inputs, with byte-exact pinned rules in every bounded request."""
@@ -174,9 +215,15 @@ class BashguardClient:
     def _post(
         self, client: httpx2.Client, path: str, payload: bytes, response_model: type[_BatchResponse]
     ) -> _BatchResponse:
+        return self._request(client, path, payload, response_model)
+
+    def _request(
+        self, client: httpx2.Client, path: str, payload: bytes | None, response_model: type[_BatchResponse],
+    ) -> _BatchResponse:
         try:
             with client.stream(
-                "POST", path, content=payload, headers={"Content-Type": "application/json"}
+                "GET" if payload is None else "POST", path, content=payload,
+                headers={"Content-Type": "application/json"} if payload is not None else None,
             ) as response:
                 data = bytearray()
                 for chunk in response.iter_bytes(chunk_size=65536):
@@ -189,7 +236,8 @@ class BashguardClient:
                     data.extend(chunk)
                 if response.status_code != 200:
                     failure = NativeFailure.model_validate_json(data)
-                    self._require_pin(failure.runtime_version, failure.error)
+                    if self.runtime_version:
+                        self._require_pin(failure.runtime_version, failure.error)
                     raise EvaluationError(failure.error)
                 return response_model.model_validate_json(data)
         except ValidationError as exc:

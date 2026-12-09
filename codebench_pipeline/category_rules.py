@@ -39,12 +39,14 @@ class RiskRule(RuleConfig):
     id: Annotated[str, Field(pattern=r"^CAT-[1-9]\d*\.[1-9]\d*$")]
     name: Text
     definition: Text
-    command_patterns: Annotated[list[Text], Field(min_length=1)]
+    command_patterns: list[Text] = Field(default_factory=list, exclude_if=lambda patterns: not patterns)
     shell_routes: dict[str, str] = Field(default_factory=dict)
     guidance: Text
 
     @model_validator(mode="after")
     def valid_patterns(self) -> RiskRule:
+        if "command_patterns" in self.model_fields_set and not self.command_patterns:
+            raise ValueError("Omit command_patterns when no legacy patterns are configured")
         if any(not tool.strip() or not pattern.strip() for tool, pattern in self.shell_routes.items()):
             raise ValueError("Shell routing utilities and patterns must be nonempty")
         if len(set(self.command_patterns)) != len(self.command_patterns):

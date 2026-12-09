@@ -159,32 +159,34 @@ group membership, selected IDs, and parser exclusions to the filter input.
 Distance measures syntax and can treat spelling aliases as distinct forms.
 An omitted row never inherits a representative's label.
 
-CAT-3's declared dataset can apply `command_similarity.operation_catalog`
-in the existing Bashguard parse pass, before similarity or a labeling budget.
-CEL matches reviewed command paths on parsed invocations, including pipeline
-stages and statically resolved `sudo`, `env` and `command` wrappers. Catalog
-options declare which flags consume a word so that an option value is not
-mistaken for a subcommand. A row is excluded only when every parsed call
-matches an explicitly unrelated entry. Unknown CLI paths, options before the
-selector, interpreters and dynamic targets remain unresolved. For a path-based
-exclusion, undeclared options or dynamic arguments also keep the call unresolved
-unless they follow a literal end-of-options marker. Related path matches remain
-advisory. Parser failures and empty statements retain their separate dispositions.
+CAT-3's declared dataset uses `command_similarity.labeling_prefilter` as its
+only source of category hints. `filtered_commands` checks input eligibility and
+leaves the hint empty. `deduplicated_commands` sends eligible rows to the
+BashGuard server in bounded batches. CEL matches reviewed operation paths on
+parsed invocations, including pipeline stages and statically resolved `sudo`,
+`env`, and `command` wrappers. Declared option arity prevents an option value
+from being mistaken for a subcommand.
 
-The selection receipt binds the catalog, analyzer digest, and matched call
-spans and selectors. With the catalog enabled, selected rows carry the CEL
-family hints; the upstream `filtered_commands` table still exposes the legacy
-prefix hints for comparison. These hints do not constrain the model's label.
-Existing registrations without a catalog (including frozen shortlists) keep
-their original behavior. A frozen shortlist and the catalog are mutually
-exclusive.
+A row with at least one match is sent to labeling with all distinct family
+hints. Exact Bash text duplicates share one slot, picked by source trust and
+stable ID; syntactically similar commands do not displace a match. Clean
+misses, unsupported forms and invalid input are accounted for separately.
+A failed request cannot publish a partial selection. The receipt binds every
+eligible ID to its outcome, runtime, and bundle digest. Ranking can reorder
+the matches; sampling, quality screening, and quota deferral do not apply.
+The labeler can still assign any configured family or reject the command.
+
+Existing registrations can still read and reproduce their historical
+regex, catalog, and shortlist behavior. The CEL prefilter cannot be combined
+with a second admission policy.
 
 To find selectors, run `python3 scripts/crawl_labeling_cli.py aws ec2 --operation
 describe-vpcs` or `python3 scripts/crawl_labeling_cli.py docker volume --operation ls`.
 The crawler emits the publisher index and operation page digests plus any alias
 candidates. Review the documented object and operation before updating the
-versioned catalog. Missing entries are coverage gaps; do not infer exclusions
-from the names or automatically use mutable crawl results at runtime.
+CEL hint bundle or a historical catalog. An absent path means CEL did not
+establish a hint; it is not a judgment about category membership. Do not use
+mutable crawl results at runtime.
 Use `python3 scripts/crawl_labeling_cli.py aws --inventory` to walk the AWS
 reference's service indexes and list unreviewed operation links. The `docker`,
 `git`, `helm`, `kubectl`, `pulumi` and `terraform` modes extract command paths from
@@ -250,10 +252,11 @@ candidates of its own, continue from the other queues.
 settings. CAT-3 ranks every row locally. `priority_family` and `operation_prefix`
 identify its risk and operation cluster. Filter on a family and page by ascending
 `risk_rank` for successive disjoint batches on the same snapshot. `priority_position`
-interleaves the family queues; `unassigned` retains ambiguous rows. The labeler
-consumes these saved scores and clusters and adjusts scheduling using grounded credits.
+interleaves the family queues; `unassigned` retains ambiguous rows. With the
+BashGuard prefilter, labeling follows this order and dispatches every match.
+Historical registrations can adjust scheduling using grounded credits.
 
-**CAT-3 subcommand shortlist.** `labeling.batch.priority_screen.subcommand_shortlist`
+**Historical subcommand shortlist.** `labeling.batch.priority_screen.subcommand_shortlist`
 defaults to 4,000 ranked rows (maximum 5,000), up to 20 per canonical
 subcommand, and up to 20 rows with no recognized eligible subcommand.
 Pick the highest priority scores first, breaking ties by source trust and
@@ -324,7 +327,12 @@ text that explains the effect and scope or report that evidence is missing.
 
 `maximum_grounding_turns` limits complete model/action/observation iterations (default 5). Mixed finalize and retrieval responses run retrievals and ignore finalize. Malformed nonterminal responses consume an iteration, even if no tool runs. A valid standalone finalize can finish a row early; an unfinished row gets one separate finalize-only invocation after the limit. Zero skips directly to that invocation. Transcripts record `grounding_iterations` and `tool_wave_sizes`, including zero-action rounds. The `started_monotonic_ns` and `finished_monotonic_ns` intervals measure peak active rows within one process. Neither overlapping row intervals nor multi-action requests prove concurrent provider calls.
 
-`risk_candidates` records command-pattern hints, not the allowed answers. An otherwise eligible collected command can have no hints. The model can select any risk defined in the active category. If fetched documentation establishes that none fits, the model returns `reject` with `risk_id: other`. That outcome is an auditable judgment, not a new publishable family. Ambiguous membership calls for review; missing documentation remains an evidence failure. Neither case establishes `other`.
+`risk_candidates` records advisory hints. In the CAT-3 prefilter, BashGuard CEL
+supplies those hints and a row without one does not enter labeling. The model
+can select any risk defined in the active category. If fetched documentation
+establishes that none fits, the model returns `reject` with `risk_id: other`.
+That outcome is an auditable judgment. Ambiguous membership calls for review;
+missing documentation remains an evidence failure.
 
 The host validates every row's identity, taxonomy, candidate-assigned evidence, exact quotes and cited URLs. Transcripts, provider receipts and fetched evidence are retained. Only completed successful row conversations are resumable within a matching failed-step retry lineage; changed inputs or a fresh materialization start a new pass. The scheduler credits distinct eligible all-high labels to their resolved family, up to 250 each. A full hinted family does not justify deferral while another family is open; `other` earns no credit.
 

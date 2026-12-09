@@ -17,7 +17,7 @@ from codebench_pipeline.dataframe_schemas import (
     RerankedCommandsTable,
     model_records,
 )
-from codebench_pipeline.dataset_command_selection import selection_reconciles
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, selection_reconciles
 from codebench_pipeline.dataset_finalization import normalized_command
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.grounding_sources import CandidateEvidence
@@ -177,9 +177,11 @@ def reconciled_counts(
     dedup_ids, eligible_ids = _identity_set(dedup), _identity_set(eligible)
     filter_ids = _identity_set(filtered.loc[filtered["filter_decision"] == "eligible"])
     selected_ids = filter_ids
+    bashguard_prefilter = False
     if "deduplicated_commands" in inputs.resolved.manifest.references:
         selected = FilteredCommandsTable.validate(inputs.frame("deduplicated_commands"))
         selected_ids = _identity_set(selected)
+        bashguard_prefilter = "labeling_prefilter" in selected.attrs.get(COMMAND_SELECTION_EVIDENCE, {})
         if not selection_reconciles(filter_ids, selected):
             raise HumanReviewError("stale", "Command selection evidence does not reconcile with the filter")
     not_sampled = 0
@@ -227,6 +229,11 @@ def reconciled_counts(
     ).sum())
     pending = int(((failures["failure_code"] == SCREEN_PENDING)
                    & (failures["attempt_evidence_reference"] == QUOTA_RECEIPT)).sum())
+    if bashguard_prefilter and (
+        not_sampled or deferred or screened_out or pending
+        or attempts.attrs.get("labeling_quota", {}).get("bashguard_admitted") != len(selected_ids)
+    ):
+        raise HumanReviewError("stale", "BashGuard matches did not all enter labeling")
     return {
         "candidates": len(merged),
         "eligible_to_label": len(attempts),

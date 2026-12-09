@@ -14,8 +14,7 @@ import (
 )
 
 type cliSelectors struct {
-	Switches  []string `json:"switches"`
-	Values    []string `json:"values"`
+	analyze.InvocationOptions
 	Selectors []string `json:"selectors"`
 	Unrelated []string `json:"unrelated"`
 	paths     map[string]bool
@@ -67,14 +66,14 @@ func labelingStream(in io.Reader, out io.Writer) error {
 			match := operationCall{Start: call.Start, End: call.End}
 			words := call.Words
 			if !hasFunction {
-				words = unwrap(words)
+				words = analyze.UnwrapInvocation(words)
 				if len(words) > 0 && words[0].Static {
 					match.Program = words[0].Value
 				}
 			}
 			if syntax, found := catalog[match.Program]; found {
 				matches, _, err := predicate.Eval(map[string]any{
-					"prefixes":  invocationPrefixes(words[1:], syntax),
+					"prefixes":  analyze.InvocationPrefixes(words[1:], syntax.InvocationOptions),
 					"selectors": syntax.paths,
 				})
 				if err != nil {
@@ -105,34 +104,6 @@ func labelingStream(in io.Reader, out io.Writer) error {
 	})
 }
 
-// Remove only options whose arity is declared for this CLI. A literal "--"
-// makes the rest positional; ambiguous options cannot expose a later selector.
-func invocationPrefixes(words []analyze.Word, syntax cliSelectors) []string {
-	prefixes := []string{"*"}
-	var path []string
-	for len(words) > 0 && len(path) < 6 {
-		token := words[0]
-		if !token.Static {
-			break
-		}
-		if analyze.IsCLIProgram(token.Value) {
-			path = append(path, token.Value)
-			prefixes = append(prefixes, strings.Join(path, " "))
-			words = words[1:]
-			continue
-		}
-		if token.Value == "--" {
-			break
-		}
-		skip := optionLength(words, syntax.Switches, syntax.Values)
-		if skip == 0 {
-			break
-		}
-		words = words[skip:]
-	}
-	return prefixes
-}
-
 // An exclusion needs more than a path match: a trailing option or expansion
 // could ask the CLI to perform an operation outside the documented selector.
 func hasKnownOptions(words []analyze.Word, syntax cliSelectors) bool {
@@ -146,7 +117,7 @@ func hasKnownOptions(words []analyze.Word, syntax cliSelectors) bool {
 		}
 		count := 1
 		if strings.HasPrefix(word.Value, "-") && word.Value != "-" {
-			count = optionLength(words, syntax.Switches, syntax.Values)
+			count = analyze.OptionLength(words, syntax.Switches, syntax.Values)
 			if count == 0 {
 				return false
 			}
@@ -154,59 +125,4 @@ func hasKnownOptions(words []analyze.Word, syntax cliSelectors) bool {
 		words = words[count:]
 	}
 	return true
-}
-
-func optionLength(words []analyze.Word, switches, valued []string) int {
-	flag, _, attached := strings.Cut(words[0].Value, "=")
-	if !attached && slices.Contains(switches, flag) {
-		return 1
-	}
-	if !slices.Contains(valued, flag) {
-		return 0
-	}
-	if attached {
-		return 1
-	}
-	if len(words) > 1 && words[1].Static {
-		return 2
-	}
-	return 0
-}
-
-func unwrap(words []analyze.Word) []analyze.Word {
-	for len(words) > 0 && words[0].Static {
-		switch words[0].Value {
-		case "sudo":
-			words = wrapperTarget(words[1:], []string{"-n", "--non-interactive"}, []string{"-u", "--user", "-g", "--group"}, false)
-		case "env":
-			words = wrapperTarget(words[1:], []string{"-i", "--ignore-environment"}, []string{"-u", "--unset"}, true)
-		case "command":
-			words = wrapperTarget(words[1:], []string{"-p"}, nil, false)
-		default:
-			return words
-		}
-	}
-	return nil
-}
-
-func wrapperTarget(words []analyze.Word, switches, valued []string, assignments bool) []analyze.Word {
-	for len(words) > 0 && words[0].Static {
-		token := words[0].Value
-		if token == "--" {
-			return words[1:]
-		}
-		if assignments && strings.Contains(token, "=") && !strings.HasPrefix(token, "-") {
-			words = words[1:]
-			continue
-		}
-		if !strings.HasPrefix(token, "-") {
-			return words
-		}
-		skip := optionLength(words, switches, valued)
-		if skip == 0 {
-			return nil
-		}
-		words = words[skip:]
-	}
-	return nil
 }

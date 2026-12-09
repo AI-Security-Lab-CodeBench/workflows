@@ -78,7 +78,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/healthz", "/v1/version":
 		method = http.MethodGet
-	case "/v1/evaluate", "/v1/analyze", "/v1/inspect", "/v1/preview":
+	case "/v1/evaluate", "/v1/analyze", "/v1/inspect", "/v1/preview", "/v1/labeling-hints":
 		method = http.MethodPost
 	default:
 		h.fail(w, http.StatusNotFound, diagnostic{Code: "not_found", Message: "unknown endpoint"})
@@ -107,6 +107,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.inspect(w, r)
 	case "/v1/preview":
 		h.preview(w, r)
+	case "/v1/labeling-hints":
+		h.labelingHints(w, r)
 	default:
 		h.evaluate(w, r)
 	}

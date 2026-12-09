@@ -75,7 +75,10 @@ class FilterConfig(FilterSettings):
     def project(cls, registered: "DeclaredGlobalConfig", rules: CategoryRules) -> "FilterConfig":
         return cls(
             filtered_commands=registered.scopes.filtered_commands.filtered_commands,
-            routes=tuple(RiskRoute.from_rule(risk) for risk in rules.risks),
+            routes=(
+                tuple(RiskRoute.from_rule(risk) for risk in rules.risks)
+                if registered.scopes.deduplicated_commands.labeling_prefilter is None else ()
+            ),
         )
 
 

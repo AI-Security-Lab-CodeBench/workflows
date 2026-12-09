@@ -1,7 +1,7 @@
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import batched, groupby
 from pathlib import Path
 from typing import Final, Literal
 
@@ -141,6 +141,8 @@ class RankedLabeling:
         weights: dict[str, SourceWeight],
         source_failures: list[LabelingAttempt],
         run_packet: Callable[[list[CandidateRecord], Path], list[LabelingAttempt]],
+        *,
+        dispatch_all: bool = False,
     ) -> tuple[list[LabelingAttempt], dict[str, JsonValue]]:
         weights = _WEIGHTS.validate_python(weights)
         all_candidates = [*candidates, *source_failures]
@@ -202,7 +204,9 @@ class RankedLabeling:
                 yield [row for row in packet if row.candidate_id not in lower_priority]
             yield later
 
-        if policy is None:
+        if dispatch_all:
+            tiers = batched(candidates, self.config.row_concurrency)
+        elif policy is None:
             tiers = (tier for _, tier in groupby(
                 sorted(candidates, key=lambda row: (-weights[row.candidate_id], row.candidate_id)),
                 key=lambda row: weights[row.candidate_id],
@@ -250,6 +254,11 @@ class RankedLabeling:
                 while pending and len(packet) < self.config.row_concurrency:
                     candidate = pending[0]
                     identity = candidate.candidate_id
+                    if dispatch_all:
+                        if not routes[identity]:
+                            raise IntegrityError("BashGuard selected an invalid labeling route")
+                        packet.append(pending.popleft())
+                        continue
                     if not routes[identity]:
                         pending.popleft()
                         outcomes[identity] = failed_attempt(
@@ -323,6 +332,8 @@ class RankedLabeling:
             "unverified_route_count": sum(not allowed for allowed in routes.values()),
             "subrisks": subrisks,
         }
+        if dispatch_all:
+            receipt["bashguard_admitted"] = scheduled
         if policy is not None and policy.screening_enabled:
             receipt.update(
                 screen_contract=SCREEN_CONTRACT, screened_candidates=screened,

@@ -132,7 +132,10 @@ def build_release_proposal(
         if "source_weight" in resolved.reviewed
         else None
     )
-    source_weights: dict[str, float] | None = {} if reviewed_weights is not None else None
+    # An empty modern prefilter output has no rows from which to carry the
+    # optional source-weight column. It still uses the source-trust policy.
+    empty_prefilter = resolved.reviewed.empty and "bashguard_admitted" in attempts.attrs.get("labeling_quota", {})
+    source_weights: dict[str, float] | None = {} if reviewed_weights is not None or empty_prefilter else None
     for identity, candidate in sorted(candidates.items()):
         label = labels[identity]
         uncertain = requires_human_review(label)

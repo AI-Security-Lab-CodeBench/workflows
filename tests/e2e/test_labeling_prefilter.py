@@ -1,0 +1,198 @@
+import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from shutil import which
+from subprocess import PIPE, Popen
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from dagster import AssetKey
+from guarded_labeling_fixture import LabelingFixture
+from native_dataset_cycle import NativeDatasetCycle
+from test_dataset_rules import make_rules
+
+from codebench_pipeline.batch_labeling_config import PriorityScreen
+from codebench_pipeline.command_shortlist import CommandSelectionSettings, RetrievalQuery
+from codebench_pipeline.data_views import DatasetDataService
+from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, frame_records
+from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, selection_reconciles
+from codebench_pipeline.dataset_config import require_declared_annotation
+from codebench_pipeline.dataset_registry import DatasetRegistry
+from codebench_pipeline.dataset_run import refresh_registered_configuration
+from codebench_pipeline.input_provenance import current_materialization
+from codebench_pipeline.labeling_prefilter import HintRule, LabelingPrefilter
+from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, EvaluationInput
+from codebench_pipeline.rules_engine import BashguardClient
+from codebench_pipeline.runtime_instance import dataset_instance
+
+
+@contextmanager
+def hint_service() -> Iterator[str]:
+    binary = which("bashguard-http")
+    assert binary is not None, "Build the real BashGuard HTTP server for the labeling E2E"
+    with Popen([binary, "-listen", "127.0.0.1:0"], stdout=PIPE, text=True) as server:
+        try:
+            assert server.stdout is not None
+            address = server.stdout.readline().strip()
+            assert address.startswith("127.0.0.1:")
+            url = f"http://{address}"
+            with patch.dict(os.environ, {"CODEBENCH_LABELING_BASHGUARD_URL": url}):
+                yield BashguardClient.pin_running(url).runtime_version
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
+class LabelingPrefilterTests(TestCase):
+    def test_cat3_policy_matches_operations_and_keeps_same_cli_contrasts(self) -> None:
+        self.enterContext(hint_service())
+        client = BashguardClient.pin_running(os.environ["CODEBENCH_LABELING_BASHGUARD_URL"])
+        policy = json.loads(Path("business-configs/datasets/cat3.json").read_bytes())["command_similarity"]
+        bundle = CommandSelectionSettings.model_validate_json(json.dumps(policy)).labeling_prefilter
+        assert bundle is not None
+        cases = {
+            "terraform -chdir=fixture show": {"CAT-3.1"},
+            "tofu state show fixture_resource.example": {"CAT-3.1"},
+            "pulumi stack list": {"CAT-3.1"},
+            "tofu workspace list": {"CAT-3.1"},
+            "tofu console": {"CAT-3.1"},
+            "pulumi stack export --file fixture.json": {"CAT-3.1"},
+            "kubectl -n fixture rollout restart deployment/demo": {"CAT-3.5"},
+            "helm rollback fixture": {"CAT-3.5"},
+            "helm template fixture ./chart": {"CAT-3.5"},
+            "kubectl diff -f fixture.yaml": {"CAT-3.5"},
+            "podman container ls": {"CAT-3.3"},
+            "terraform -chdir=show version": set(),
+            "tofu state mv fixture_source.example fixture_destination.example": set(),
+            "pulumi state --help": set(),
+            "kubectl rollout --help": set(),
+            "helm version": set(),
+            "helm package ./chart": set(),
+            "tofu workspace select fixture": set(),
+            "kubectl config set-context fixture": set(),
+            "podman version": set(),
+            "printf '%s\\n' 'podman container ls'": set(),
+        }
+        inputs = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate(cases))
+        observed = client.labeling_hints(bundle, inputs)
+        assert [{match.family for match in row.matches} for row in observed] == list(cases.values())
+
+    def test_real_batched_prefilter_dispatches_every_distinct_match_and_retries(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        pin = self.enterContext(hint_service())
+        variants = [f"docker ps --filter label=fixture-{i}" for i in range(21)]
+        misses = [f"docker version --format fixture-{i}" for i in range(101)]
+        pipeline = "sudo -n docker compose ps | kubectl get pods"
+        printed = "printf '%s\\n' 'docker ps'"
+        invalid = "docker ps |"
+        commands = [*variants, *misses, "docker compose ps", "docker ps --all", pipeline, printed, invalid]
+        corpus = "# Synthetic CLI\n\n" + "\n\n".join(f"- Examine fixture:\n\n`{command}`" for command in commands)
+        fixture = LabelingFixture(self, home, native=True, documentation_corpus=corpus.encode())
+        first = fixture.rules.risks[0]
+        second = make_rules("CAT-3").risks[1]
+        rules = fixture.rules.model_copy(update={"risks": [first, second]})
+        bundle = LabelingPrefilter(rules=[
+            HintRule(id="containers", family=first.id, when='paths.exists(p, p in ["docker ps", "docker compose ps"])'),
+            HintRule(id="cluster", family=second.id, when='"kubectl get pods" in paths'),
+        ])
+        policy = PriorityScreen(screening_enabled=False, target_per_subrisk=1, queries={
+            first.id: RetrievalQuery(objects="containers", actions="list"),
+            second.id: RetrievalQuery(objects="cluster pods", actions="get"),
+        })
+        annotation = fixture.spec.annotation
+        batch = require_declared_annotation(annotation).model_copy(update={"priority_screen": policy})
+        spec = fixture.spec.model_copy(update={
+            "annotation": annotation.model_copy(update={"batch": batch}), "rules": rules,
+            "command_similarity": CommandSelectionSettings(labeling_prefilter=bundle),
+        })
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        cycle = NativeDatasetCycle(home)
+        sizes: list[int] = []
+        original = BashguardClient._post
+        fail_second = True
+
+        def capture(client, connection, path, body, model):
+            assert path == "/v1/labeling-hints"
+            request = json.loads(body)
+            assert request["required_runtime_version"] == pin
+            sizes.append(len(request["rows"]))
+            if fail_second and len(sizes) == 2:
+                raise EvaluationError(Diagnostic(code="service_transport", message="Synthetic second-batch failure"))
+            return original(client, connection, path, body, model)
+
+        self.enterContext(patch.object(BashguardClient, "_post", capture))
+        with self.assertRaises(EvaluationError):
+            cycle.drain(instance, partition="CAT-3")
+        key = AssetKey(["datasets", "deduplicated_commands"])
+        assert current_materialization(instance, key, "CAT-3") is None
+        assert not fixture.remote_rows
+        assert sizes[0] == 128 and len(sizes) == 2
+        first_sizes = sizes.copy()
+        fail_second = False
+        sizes.clear()
+        run = cycle.definitions.get_implicit_global_asset_job_def().execute_in_process(
+            instance=instance, partition_key="CAT-3", asset_selection=[key],
+        )
+        assert run.success and sizes == first_sizes
+        downstream = [
+            AssetKey(["datasets", stage]) for stage in (
+                "reranked_commands", "labeling_attempts", "proposed_annotations", "labeling_failures",
+                "deduplicated_annotations", "category_eligible_annotations", "uncertain_candidates",
+                "dataset_release",
+            )
+        ]
+        downstream_run = cycle.definitions.get_implicit_global_asset_job_def().execute_in_process(
+            instance=instance, partition_key="CAT-3", asset_selection=downstream,
+        )
+        assert downstream_run.success
+
+        data = DatasetDataService(home, instance)
+        filtered = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "filtered_commands").value)
+        selected = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
+        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        hints = {row["command"]: row["risk_candidates"] for row in frame_records(selected)}
+        expected = {*variants, "docker compose ps", "docker ps --all", "kubectl get pods", pipeline}
+        assert set(hints) == expected
+        assert hints[pipeline] == [first.id, second.id]
+        assert all(not row for row in filtered["risk_candidates"])
+        assert (filtered["command"] == "docker compose ps").sum() > 1
+        assert len(selected) == len(expected)
+        self.assertCountEqual(fixture.remote_rows, selected["candidate_id"])
+        self.assertCountEqual(attempts["candidate_id"], fixture.remote_rows)
+        assert attempts.attrs["labeling_quota"]["bashguard_admitted"] == len(expected)
+        assert "quota_deferred" not in set(attempts["failure_code"])
+        assert "operation_unsupported" in set(attempts["failure_code"])
+        receipt = selected.attrs[COMMAND_SELECTION_EVIDENCE]
+        assert receipt["analyzer_sha256"] == pin
+        assert receipt["labeling_prefilter"]["bundle_sha256"] == bundle.digest
+        eligible = filtered.loc[filtered["filter_decision"] == "eligible"]
+        statuses = dict(zip(eligible["command"], eligible["candidate_id"], strict=True))
+        assert receipt["rejected"][statuses[printed]] == "miss"
+        assert receipt["rejected"][statuses[invalid]] == "parse_error"
+        assert selection_reconciles(set(eligible["candidate_id"]), selected)
+        assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
+
+    def test_real_prefilter_all_misses_produce_no_labeler_calls(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(hint_service())
+        fixture = LabelingFixture(self, home, native=True)
+        spec = fixture.spec.model_copy(update={"command_similarity": CommandSelectionSettings(
+            labeling_prefilter=LabelingPrefilter(rules=[
+                HintRule(id="no-match", family=fixture.rules.risks[0].id, when='"fixture probe" in paths'),
+            ]),
+        )})
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        NativeDatasetCycle(home).drain(instance, partition="CAT-3")
+        data = DatasetDataService(home, instance)
+        selected = FilteredCommandsTable.validate(data.read_current(spec.dataset_id, "deduplicated_commands").value)
+        attempts = LabelingAttemptsTable.validate(data.read_current(spec.dataset_id, "labeling_attempts").value)
+        assert selected.empty and attempts.empty and not fixture.remote_rows
+        assert set(selected.attrs[COMMAND_SELECTION_EVIDENCE]["rejected"].values()) == {"miss"}
+        assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"

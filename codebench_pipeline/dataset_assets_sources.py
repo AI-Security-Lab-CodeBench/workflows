@@ -10,7 +10,7 @@ from codebench_pipeline.config_assets import (
 )
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, RULES_TYPE, TABLE_TYPES
-from codebench_pipeline.dataset_command_selection import select_commands
+from codebench_pipeline.dataset_command_selection import select_commands, select_hinted_commands
 from codebench_pipeline.dataset_extract import filter_candidates
 from codebench_pipeline.finalization_table_asset import (
     COMMAND_SELECTION_INPUT,
@@ -101,13 +101,16 @@ def deduplicated_commands(
     commands: CommandSelectionInput,
     mapped_config: CommandSelectionSettings,
 ) -> Output[DataFrame[FilteredCommandsTable]]:
-    if commands.signature is None or commands.analyzer_digest is None or commands.analyze is None:
+    if commands.signature is None or commands.analyzer_digest is None:
         raise IntegrityError("Command selection input hooks did not prepare the table")
-    table = (
-        select_commands(commands.commands, mapped_config, commands.analyze, commands.analyzer_digest)
-        if commands.cached is None
-        else FilteredCommandsTable.validate(commands.cached)
-    )
+    if commands.cached is not None:
+        table = FilteredCommandsTable.validate(commands.cached)
+    elif commands.match_hints is not None:
+        table = select_hinted_commands(commands.commands, mapped_config, commands.match_hints, commands.analyzer_digest)
+    elif commands.analyze is not None:
+        table = select_commands(commands.commands, mapped_config, commands.analyze, commands.analyzer_digest)
+    else:
+        raise IntegrityError("Command selection has no bound analyzer")
     return Output(table, data_version=DataVersion(fingerprint({
         "selection": commands.signature,
         "analyzer_sha256": commands.analyzer_digest,

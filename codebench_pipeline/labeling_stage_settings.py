@@ -39,7 +39,7 @@ from codebench_pipeline.typed_config import ConfigArtifact
 
 class RiskRoute(StrictModel):
     id: Annotated[str, Field(pattern=r"^CAT-[1-9]\d*\.[1-9]\d*$")]
-    command_patterns: Annotated[tuple[Text, ...], Field(min_length=1)]
+    command_patterns: tuple[Text, ...] = Field(default=(), exclude_if=lambda patterns: not patterns)
 
     @classmethod
     def from_rule(cls, rule: RiskRule) -> Self:
