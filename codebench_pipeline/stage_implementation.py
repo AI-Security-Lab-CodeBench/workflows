@@ -233,9 +233,11 @@ def _runtime_version(name: str, payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def processing_versions(stage: str, read_source: Callable[[str], bytes]) -> dict[str, str]:
+def processing_versions(
+    stage: str, read_source: Callable[[str], bytes], *, root: tuple[str, str] | None = None,
+) -> dict[str, str]:
     """Read current or retained bytes on every call, reusing only their static analysis."""
-    root = STAGE_ROOTS[stage]
+    root = root or STAGE_ROOTS[stage]
     pending = [root]
     visited: set[tuple[str, str]] = set()
     versions: dict[str, str] = {}

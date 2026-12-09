@@ -362,3 +362,43 @@ class LabelingPrefilterTests(TestCase):
         assert selected.empty and attempts.empty and not fixture.remote_rows
         assert set(selected.attrs[COMMAND_SELECTION_EVIDENCE]["rejected"].values()) == {"miss"}
         assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
+
+    def test_pinned_successful_run_reuses_rows_after_filter_expansion(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(hint_service())
+        fixture = LabelingFixture(self, home, native=True)
+        registry = DatasetRegistry(home)
+        instance = self.enterContext(dataset_instance(home))
+        cycle = NativeDatasetCycle(home)
+        data = DatasetDataService(home, instance)
+
+        def register(paths: list[str]) -> None:
+            bundle = LabelingPrefilter(rules=[HintRule(
+                id="fixture-inventory", family=fixture.rules.risks[0].id,
+                when=f"paths.exists(p, p in {json.dumps(paths)})",
+            )])
+            spec = fixture.spec.model_copy(update={"command_similarity": CommandSelectionSettings(labeling_prefilter=bundle)})
+            registry.register(spec)
+            refresh_registered_configuration(spec.dataset_id, home)
+
+        register(["docker ps"])
+        cycle.drain(instance, partition="CAT-3", through_labeling=True)
+        attempts_key = AssetKey(["datasets", "labeling_attempts"])
+        source = current_materialization(instance, attempts_key, "CAT-3")
+        assert source is not None
+        before = cast(pd.DataFrame, data.read_current(fixture.spec.dataset_id, "labeling_attempts").value)
+        assert list(before.command) == ["docker ps --all"] and len(fixture.remote_rows) == 1
+        register(["docker ps", "docker compose ps"])
+        cycle.drain(instance, partition="CAT-3", prepare_only=True)
+        job = cycle.definitions.get_implicit_global_asset_job_def()
+        from codebench_pipeline.config_assets import configured_selection
+        stages = configured_selection([AssetKey(["datasets", "reranked_commands"]), attempts_key])
+        run = job.execute_in_process(instance=instance, partition_key="CAT-3", asset_selection=list(stages),
+                                     tags={"codebench/labeling_reuse_run": source.run_id})
+        assert run.success
+        after = cast(pd.DataFrame, data.read_current(fixture.spec.dataset_id, "labeling_attempts").value)
+        assert after.attrs["labeling_reuse"]["reused"] == after.attrs["labeling_reuse"]["fresh"] == 1
+        assert set(after.command) == {"docker ps --all", "docker compose ps"}
+        pd.testing.assert_frame_equal(before.reset_index(drop=True),
+                                      after[after.command == "docker ps --all"].reset_index(drop=True))
+        self.assertCountEqual(fixture.remote_rows, after.candidate_id)
