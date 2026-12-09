@@ -21,6 +21,7 @@ from dagster._core.definitions.data_version import (
 from pydantic import AliasPath, BaseModel, Field, TypeAdapter, ValidationError
 
 from codebench_pipeline.artifact_approval import REUSABLE_PROCESSING_STAGES, effective_approval
+from codebench_pipeline.bashguard_audit import AUDIT_STAGE
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.config_assets import (
     GLOBAL_CONFIG,
@@ -41,6 +42,7 @@ from codebench_pipeline.dataset_provenance import provenance_resolver
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.finalization_cache_reuse import materialization_attempt_succeeded
 from codebench_pipeline.finalization_publication import TABLE_REGISTRATION_METADATA
+from codebench_pipeline.finalization_table_asset import FINALIZATION_TABLE_IO
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.human_review_store import HumanReviewStore
 from codebench_pipeline.models import Digest
@@ -99,6 +101,15 @@ class ArtifactCurrentness:
         provenance = extract_data_provenance_from_entry(record.event_log_entry)
         config = ConfigRunIOManager(home=str(self.home))
         if provenance is not None:
+            if materialization.asset_key == AssetKey(["datasets", AUDIT_STAGE]):
+                # The standalone audit reads and writes in its merged input's store.
+                # Its job need not materialize a registration or supply a run config.
+                parent = self._configuration_input(
+                    record, partition, provenance, AssetKey(["datasets", "merged_command_candidates"]),
+                    manager_key=FINALIZATION_TABLE_IO,
+                )
+                if parent is not None:
+                    return self.revision(parent)
             mappings = [
                 key
                 for key in provenance.input_storage_ids

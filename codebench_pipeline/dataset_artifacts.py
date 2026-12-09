@@ -26,6 +26,7 @@ from codebench_pipeline.artifact_views import (
     ArtifactTarget,
     RunConfigBinding,
 )
+from codebench_pipeline.bashguard_audit_asset import AUDIT_IO_MANAGER
 from codebench_pipeline.config_assets import (
     COLLECTION_SCOPES,
     CONFIG_DIRECTORY,
@@ -288,11 +289,15 @@ class DatasetArtifactCatalog:
                         state = release.publication_state
             return ArtifactBinding(storage, reference, state, output.model)
 
-        if is_latest and target.asset_key == ("datasets", "release_stats") and partition is not None:
-            release = self.resolve(ArtifactTarget(asset_key=("datasets", "dataset_release"), partition_key=partition))
-            status = ArtifactCurrentness(self.home, self.instance).native.get_status(records_filter.asset_key, partition)
-            if not isinstance(release, ArtifactBinding) or release.publication_state != "published" or status != StaleStatus.FRESH:
+        stats = target.asset_key == ("datasets", "release_stats")
+        if is_latest and partition is not None and (stats or output.manager_key == AUDIT_IO_MANAGER):
+            resolver = ArtifactCurrentness(self.home, self.instance).native
+            if resolver.get_status(records_filter.asset_key, partition) != StaleStatus.FRESH:
                 state = "stale"
+            elif stats:
+                release = self.resolve(ArtifactTarget(asset_key=("datasets", "dataset_release"), partition_key=partition))
+                if not isinstance(release, ArtifactBinding) or release.publication_state != "published":
+                    state = "stale"
         elif is_latest and output.manager_key != TRAIN_TABLE_IO:
             if ArtifactCurrentness(self.home, self.instance).stale(latest, reference):
                 state = "stale"
