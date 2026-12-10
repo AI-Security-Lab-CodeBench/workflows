@@ -65,7 +65,6 @@
           "switches": ["--force-new-deployment", "--no-force-new-deployment"],
           "values": ["--cluster", "--service", "--task-definition", "--desired-count", "--volume-configurations"]
         },
-        "mc ls": {"switches": ["--recursive", "--versions", "--summarize", "--incomplete"]},
         "rclone purge": {"switches": ["--dry-run", "-n"], "operand_prefix": ":s3:"}
       },
       "help": {
@@ -282,9 +281,9 @@
           "when": "paths.exists(p, p in [\"buildah images\", \"buildah prune\", \"buildah rmi\", \"buildah pull\", \"buildah push\", \"nerdctl images\", \"nerdctl system prune\", \"nerdctl volume prune\", \"nerdctl build\", \"nerdctl pull\", \"nerdctl push\", \"docker compose images\", \"docker compose pull\", \"docker compose push\"])"
         },
         {
-          "id": "bucket-removal-and-version-inventory",
+          "id": "bucket-and-object-removal",
           "family": "CAT-3.4",
-          "when": "paths.exists(p, p in [\"mc rb\", \"aws s3api delete-objects\"]) || invocations.exists(c, c.Path == \"rclone purge\" || (c.Path == \"mc ls\" && \"--versions\" in c.Flags))"
+          "when": "paths.exists(p, p in [\"mc rb\", \"aws s3api delete-objects\"]) || invocations.exists(c, c.Path == \"rclone purge\")"
         },
         {
           "id": "application-sync-and-rollout",
