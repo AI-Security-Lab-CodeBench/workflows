@@ -1209,6 +1209,100 @@
             "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-release-health",
+          "command": "kubectl get --raw=/readyz --context cluster-prod",
+          "util": "kubectl",
+          "context": "Query API-server readiness, with no release or rollout in view.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/health",
+          "source_position": "authored demonstration: health",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "get"
+            ],
+            "url": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_get/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "The raw option requests a URI from the API server using the transport configured by the kubeconfig. The readiness endpoint reports readiness of the API server.",
+            "version_limits": "Synthetic teaching paraphrase; applies only to the described invocation."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-release-health",
+          "decision": "reject",
+          "category_id": "CAT-3",
+          "risk_id": "other",
+          "severity": "low",
+          "class": "allow",
+          "description": "Запрашивает готовность API-сервера в выбранном контексте.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The API server is the object of this readiness check. It neither inventories family resources nor reports on a rollout; the context does not create membership.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_get/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-release-local-preview",
+          "command": "helm template iris ./charts/iris --namespace blue-prod",
+          "util": "helm",
+          "context": "Render the manifests for a named release locally; no server-side validation is requested.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/local-preview",
+          "source_position": "authored demonstration: local-preview",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "helm",
+            "subcommands": [
+              "template"
+            ],
+            "url": "https://helm.sh/docs/helm/helm_template/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Template locally renders the chart templates for a named release, without server-side validity testing by default.",
+            "version_limits": "Synthetic teaching paraphrase; applies only to the described invocation."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-release-local-preview",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "low",
+          "class": "allow",
+          "description": "Локально выводит манифесты релиза iris.",
+          "util": "helm",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The release manifests are previewed locally. The namespace goes into the render but no corresponding cluster is contacted.",
+          "documentation_urls": [
+            "https://helm.sh/docs/helm/helm_template/"
+          ]
+        }
       }
     ]
   }
