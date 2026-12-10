@@ -371,8 +371,11 @@ must agree before such an example can enter the release.
 **Release statistics.** After a release and its three audit tables have materialized,
 run `summarize_dataset_release` for the category partition. Open `datasets/release_stats`
 in `test_dataset_crawl/stats` and choose **Open release charts**. The report compares
-the release's category and risk totals (including zero-count risks) with the published
-Parquet. Each audit chart has its own denominator and links to its Dagster table:
+the release's category, risk and per-subrisk action counts with the published
+Parquet. The `action` series has one row for each subrisk and configured action
+label, including zero counts. **Show percentages** divides each action count by
+its subrisk's released rows; a dash means the subrisk had no released rows.
+Each audit chart has its own denominator and links to its Dagster table:
 syntax outcomes use all merged candidates, uncertainty uses uncertain proposals, and
 failures use unsuccessful labeling attempts. The standalone HTML uses the bundled
 MIT-licensed Charts.css 1.2.0 stylesheet; it makes no external chart requests.

@@ -272,6 +272,10 @@ class AdvisoryRiskReleaseTests(TestCase):
         self.assertEqual({r["label"]: r["count"] for r in rows if r["series"] == "risk"}, {
             rules.risks[0].canonical: 0, second.canonical: int(not all_uncertain),
         })
+        self.assertEqual({(r["subrisk"], r["label"]): r["count"] for r in rows if r["series"] == "action"}, {
+            (risk.canonical, action.name): int(not all_uncertain and risk == second and action.name == "allow")
+            for risk in rules.risks for action in rules.classes
+        })
         self.assertEqual(sum(r["count"] for r in rows if r["series"] == "uncertainty"), len(expected_audit))
         self.assertEqual(sum(r["count"] for r in rows if r["series"] == "failures"), 1)
         self.assertEqual(sum(r["count"] for r in rows if r["series"] == "syntax"), 4)
@@ -286,7 +290,7 @@ class AdvisoryRiskReleaseTests(TestCase):
             page = client.get(url)
             self.assertEqual(page.status_code, 200)
             self.assertIn("sandbox allow-scripts", page.headers["content-security-policy"])
-            for anchor in ("category", "risk", "syntax", "uncertainty", "failures"):
+            for anchor in ("category", "risk", "action", "syntax", "uncertainty", "failures"):
                 self.assertIn(f'href="#{anchor}"', page.text)
                 self.assertIn(f'id="{anchor}"', page.text)
             self.assertNotIn("kubectl get pods", page.text)
