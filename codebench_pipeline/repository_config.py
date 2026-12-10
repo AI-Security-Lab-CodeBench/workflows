@@ -16,7 +16,7 @@ RepositoryBranch = Literal["dataset", "documentation"]
 RepositoryId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]*$")]
 Commit = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{40}$")]
 RepositoryName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*$")]
-RepositoryScope = Literal["cheatsheet", "tldr", "aws_examples", "readme", "compose", "markdown_files"]
+RepositoryScope = Literal["cheatsheet", "tldr", "aws_examples", "readme", "compose", "markdown_files", "reference_files"]
 RepositoryFormat = Literal["text", "markdown"]
 RepositoryLicense = Literal["Apache-2.0", "CC0-1.0", "CC-BY-4.0"]
 RepositoryUse = Literal["retain_and_quote_attributed_examples"]
@@ -39,7 +39,7 @@ def check_path(path: str) -> None:
 
 def selector_format(selector: RepositoryScope) -> RepositoryFormat:
     match selector:
-        case "cheatsheet" | "aws_examples":
+        case "cheatsheet" | "aws_examples" | "reference_files":
             return "text"
         case "tldr" | "readme" | "compose" | "markdown_files":
             return "markdown"
@@ -82,6 +82,11 @@ class RepositoryOriginIdentity(RepositoryModel):
                 raise PydanticCustomError(
                     "repository_markdown_paths", "Markdown file scope requires only explicit Markdown paths"
                 )
+        elif selector == "reference_files":
+            if not self.included_paths or self.excluded_paths or any(
+                not path.endswith((".rst", ".mdx")) for path in self.included_paths
+            ):
+                raise PydanticCustomError("repository_reference_paths", "Reference file scope requires explicit RST or MDX paths")
         elif self.included_paths:
             raise PydanticCustomError(
                 "repository_included_paths", "Explicit repository paths require the Markdown file scope"
@@ -119,7 +124,7 @@ def repository_origin_matches(origin: RepositoryOriginScope, branch: RepositoryB
             and origin.provenance_type in {"human_authored", "human_collected"}
         )
     return (
-        origin.scope in {"tldr", "aws_examples", "markdown_files"}
+        origin.scope in {"tldr", "aws_examples", "markdown_files", "reference_files"}
         and origin.source_type != "community_command_corpus"
         and origin.provenance_type in {"vendor_documentation", "community_documentation"}
     )

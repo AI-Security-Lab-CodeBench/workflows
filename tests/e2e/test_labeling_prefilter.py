@@ -63,6 +63,20 @@ class LabelingPrefilterTests(TestCase):
         bundle = CommandSelectionSettings.model_validate_json(json.dumps(policy)).labeling_prefilter
         assert bundle is not None
         cases: dict[str, set[str]] = {
+            "terragrunt validate": {"CAT-3.1"},
+            "terragrunt --help": set(),
+            "eksctl get cluster --name rehearsal": {"CAT-3.2"},
+            "eksctl get nodegroup --cluster rehearsal": set(),
+            "buildah images": {"CAT-3.3"},
+            "buildah version": set(),
+            "mc ls --versions lab/archive": {"CAT-3.4"},
+            "mc ls ./local": set(),
+            "rclone purge :s3:staging --dry-run": {"CAT-3.4"},
+            "rclone purge ./staging --dry-run": set(),
+            "argocd app history demo": {"CAT-3.5"},
+            "argocd account get-user-info": set(),
+            "aws ecs update-service --service test --force-new-deployment": {"CAT-3.5"},
+            "aws ecs update-service --service test --no-force-new-deployment": set(),
             "terraform -chdir=fixture show": {"CAT-3.1"},
             "tofu state show fixture_resource.example": {"CAT-3.1"},
             "pulumi stack list": {"CAT-3.1"},

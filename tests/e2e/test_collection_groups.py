@@ -42,6 +42,28 @@ from codebench_pipeline.storage import IntegrityError
 MERGE_KEY: Final = AssetKey(["datasets", "merged_command_candidates"])
 
 
+def test_publisher_reference_examples_replay_exact_source_spans(tmp_path: Path) -> None:
+    from codebench_pipeline.repository_branch_config import load_repository_branch
+    from codebench_pipeline.repository_etl import authorize_adapter, repository_rows, source_span
+    from codebench_pipeline.source_transform_contract import TransformContext
+
+    declaration = load_repository_branch(Path("business-configs/categories/cat3/collection/documentation-crawl.json"))
+    origins = {origin.origin_id: origin.runtime() for origin in declaration.origins}
+    for name, text, expected in (
+        ("minio-docs", "Café\n.. code-block:: shell\n   :class: example\n\n   mc ls test/archive\n\nEnd.\n   mc ls ignored\n", "mc ls test/archive"),
+        ("fly-docs", "<!--\n```sh\nfly deploy ignored\n```\n-->\n```console\n$ fly releases\nfly deploy output\n```\n", "fly releases"),
+    ):
+        origin = origins[name]
+        assert origin.scope == "reference_files"
+        context = TransformContext("fixture", "https://example.test/guide", sha256(text.encode()).hexdigest(),
+                                   json.loads(origin.transform.options_json))
+        adapter = authorize_adapter(origin.transform)
+        row, = repository_rows(text, adapter, context)
+        span = source_span(text, row.source_position)
+        assert row.command == expected == text.encode()[span.byte_start:span.byte_end].decode()
+        assert tuple(repository_rows(text, adapter, context)) == (row,)
+
+
 def test_crawl_partition_identity(tmp_path: Path) -> None:
     registry = DatasetRegistry(tmp_path)
     original = fixture_spec(tmp_path)

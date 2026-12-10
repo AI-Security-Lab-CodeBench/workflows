@@ -250,6 +250,15 @@ Keep the snapshot-specific registration and screening evidence out of Git.
 
 **Restarting repository capture.** A completed file is the checkpoint: the worker stores its verified bytes by Git blob ID on the dataset volume. If capture stops, rerun the stage on the same volume. It verifies and reuses completed files, downloads unfinished files from the beginning, and retains the failed attempt’s evidence. A checksum without the bytes is not a completed file. A corrupt checkpoint fails verification; a partial collection is never published as a complete table. There is no separate download database to restore.
 
+Publisher manuals can declare individual `.rst` or `.mdx` pages with the
+`reference_files` selector. The same pinned tree, rights and local notice
+checks apply as for `markdown_files`. The `reference_examples` extractor
+reads explicit shell example blocks as text, records the original character
+span and accepts only literal invocations of the configured utilities. It
+does not substitute operands in command templates. Collection and CEL
+admission have separate receipts; acquiring a page does not admit its
+commands for labeling.
+
 Capture workers reuse HTTP connections. A pinned GET gets at most four attempts for transient network failures, interrupted transfers, or HTTP 408, 429, 500, 502, 503 and 504. Delays grow exponentially with jitter, with a ten-second maximum wait between attempts. Certificate failures, redirects and integrity mismatches are not reasons to retry. If attempts are exhausted, the stage fails rather than silently dropping the file.
 
 **Resuming Bashguard rule capture.** Use `rules-capture --category <category> --resume-run <uuid>` to resume one failed capture job on the same Dagster instance and private storage. The named run must have a successful in-run settings materialization matching the current registration and a readable final failed attempt. Recovery keeps finished batches and their evidence intact, carries forward accepted rules, and requires an actual finish decision for unfinished batches. The prior evidence remains private and unchanged; the new run writes its own evidence. If the masking contract changes the pinned batch descriptor, omit `--resume-run` to start a fresh capture.

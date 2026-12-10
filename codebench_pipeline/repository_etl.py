@@ -31,7 +31,7 @@ _LEGACY_CHEATSHEETS: Final = (
 )
 _CHEATSHEETS_FRONT_MATTER: Final = "business-configs/categories/cat3/collection/cheatsheets_front_matter.py"
 _HISTORICAL_CHEATSHEETS_PATH: Final = "business-configs/categories/cat3/collection/cheatsheets_v2.py"
-RepositoryParserId = Literal["cheatsheets_front_matter", "cheatsheet_examples", "tldr", "aws_cli_examples", "markdown_shell"]
+RepositoryParserId = Literal["cheatsheets_front_matter", "cheatsheet_examples", "tldr", "aws_cli_examples", "markdown_shell", "reference_examples"]
 _REVIEWED_PARSERS: Final[dict[RepositoryParserId, tuple[str, str, str, Literal["function", "class"]]]] = {
     "cheatsheets_front_matter": (
         _CHEATSHEETS_FRONT_MATTER,
@@ -60,6 +60,12 @@ _REVIEWED_PARSERS: Final[dict[RepositoryParserId, tuple[str, str, str, Literal["
     "markdown_shell": (
         "business-configs/categories/cat3/collection/markdown_shell.py",
         "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "transform",
+        "function",
+    ),
+    "reference_examples": (
+        "business-configs/categories/cat3/collection/reference_examples.py",
+        "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
         "transform",
         "function",
     ),
@@ -115,8 +121,23 @@ class MarkdownRepositoryParser(RepositoryModel):
     options: Annotated[FencedLinesOptions | LiteralOptions, Field(discriminator="mode")]
 
 
+class ReferenceExampleOptions(ContextOptions):
+    markup: Literal["markdown", "rst"]
+    utilities: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$")], ...] = Field(min_length=1)
+
+    @override
+    def pinned_options(self) -> dict[str, JsonValue]:
+        return {**super().pinned_options(), "markup": self.markup, "utilities": list(self.utilities)}
+
+
+class ReferenceExampleParser(RepositoryModel):
+    parser_id: Literal["reference_examples"]
+    sha256: Digest
+    options: ReferenceExampleOptions
+
+
 type RepositoryParser = Annotated[
-    ContextRepositoryParser | MarkdownRepositoryParser, Field(discriminator="parser_id")
+    ContextRepositoryParser | MarkdownRepositoryParser | ReferenceExampleParser, Field(discriminator="parser_id")
 ]
 
 
