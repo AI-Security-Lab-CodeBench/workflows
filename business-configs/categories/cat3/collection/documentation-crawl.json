@@ -1,5 +1,5 @@
 {
-  "refresh_revision": "cat3-repository-collection-6",
+  "refresh_revision": "cat3-repository-collection-7",
   "origins": [
     {
       "origin_id": "tldr",
@@ -110,9 +110,11 @@
         "docs/source/markdown/podman-image-inspect.1.md",
         "docs/source/markdown/podman-machine-inspect.1.md",
         "docs/source/markdown/podman-ps.1.md",
+        "docs/source/markdown/podman-rmi.1.md",
         "docs/source/markdown/podman-system-connection-list.1.md",
         "docs/source/markdown/podman-system-df.1.md",
         "docs/source/markdown/podman-system-prune.1.md",
+        "docs/source/markdown/podman-tag.1.md",
         "docs/source/markdown/podman-volume-inspect.1.md"
       ],
       "rights": {
@@ -374,10 +376,15 @@
       "tree_digest": "48e714516920f6d1a0a0d0eadd6e9b4b8ee3c383d8ebb10f55f499e4cae91236",
       "file_selector": "markdown_files",
       "included_paths": [
+        "docs/reference/commandline/container_commit.md",
         "docs/reference/commandline/container_ls.md",
         "docs/reference/commandline/container_prune.md",
         "docs/reference/commandline/image_ls.md",
         "docs/reference/commandline/image_prune.md",
+        "docs/reference/commandline/image_pull.md",
+        "docs/reference/commandline/image_push.md",
+        "docs/reference/commandline/image_rm.md",
+        "docs/reference/commandline/image_tag.md",
         "docs/reference/commandline/system_df.md",
         "docs/reference/commandline/system_prune.md",
         "docs/reference/commandline/volume_ls.md",

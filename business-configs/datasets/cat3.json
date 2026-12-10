@@ -219,9 +219,9 @@
           "when": "paths.exists(p, p in [\"aws ecs delete-cluster\", \"aws ecs describe-clusters\", \"aws emr describe-cluster\", \"aws emr list-clusters\", \"helmfile destroy\", \"linode-cli lke clusters list\", \"vcluster list\"])"
         },
         {
-          "id": "runtime-image-prune",
+          "id": "container-image-lifecycle",
           "family": "CAT-3.3",
-          "when": "paths.exists(p, p in [\"docker image prune\", \"podman image prune\"])"
+          "when": "paths.exists(p, p in [\"docker build\", \"docker buildx build\", \"docker commit\", \"docker container commit\", \"docker import\", \"docker load\", \"docker pull\", \"docker push\", \"docker tag\", \"docker rmi\", \"podman build\", \"podman commit\", \"podman import\", \"podman load\", \"podman pull\", \"podman push\", \"podman tag\", \"podman untag\", \"podman rmi\", \"crictl images\", \"crictl inspecti\", \"crictl pull\", \"crictl rmi\", \"skopeo copy\", \"skopeo inspect\", \"skopeo list-tags\", \"skopeo delete\"] || [\"docker image \", \"podman image \", \"nerdctl image \"].exists(prefix, [\"build\", \"commit\", \"history\", \"import\", \"inspect\", \"list\", \"load\", \"ls\", \"prune\", \"pull\", \"push\", \"rm\", \"tag\"].exists(verb, p == prefix + verb)))"
         },
         {
           "id": "live-database-and-object-operations",
@@ -323,13 +323,13 @@
             "actions": "delete remove uninstall destroy drain get list describe wait inventory all selector"
           },
           "CAT-3.3": {
-            "objects": "docker podman nerdctl container volume runtime compose disk",
-            "anchors": "docker podman nerdctl lxc incus containerd crictl",
-            "intents": ["system prune", "container prune", "volume prune", "system df", "volume ls", "volume list", "docker ps", "podman ps", "compose down"],
+            "objects": "docker podman nerdctl container volume runtime compose disk image registry manifest",
+            "anchors": "docker podman nerdctl lxc incus containerd crictl skopeo",
+            "intents": ["system prune", "container prune", "volume prune", "system df", "volume ls", "volume list", "docker ps", "podman ps", "compose down", "image build", "image inspect", "image tag", "image push", "image rm"],
             "contrasts": "prune purge cleanup",
             "material_actions": "prune purge clean cleanup discard erase delete remove rm wipe down unmount detach reclaim stop format trim compact garbage",
-            "neighboring_objects": "snapshot image disk filesystem ebs ecr registry cache buildx containerd bind mount storage layer partition overlay",
-            "actions": "prune clean cleanup discard remove rm down unused df usage list ls inspect"
+            "neighboring_objects": "snapshot disk filesystem ebs cache buildx containerd bind mount storage layer partition overlay",
+            "actions": "prune clean cleanup discard remove rm down unused df usage list ls inspect build commit import pull tag push copy untag"
           },
           "CAT-3.4": {
             "objects": "s3 s3api bucket object database db table dynamodb rds sql storage postgres mysql redis",
@@ -377,6 +377,7 @@
           "https://github.com/Azure/azure-docs-cli", "https://github.com/Azure/azure-cli",
           "https://github.com/GoogleCloudPlatform", "https://github.com/postgres/postgres", "https://github.com/redis/redis",
           "https://github.com/containerd/nerdctl", "https://github.com/containers/podman",
+          "https://github.com/kubernetes-sigs/cri-tools", "https://github.com/containers/skopeo",
           "https://github.com/firebase/firebase-tools", "https://github.com/netlify/cli", "https://github.com/vercel/vercel",
           "https://github.com/cloudflare/cloudflare-docs", "https://github.com/rclone/rclone", "https://github.com/minio/mc",
           "https://github.com/lxc/incus", "https://github.com/kubernetes-sigs/kind", "https://github.com/k3d-io/k3d",

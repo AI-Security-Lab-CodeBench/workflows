@@ -541,6 +541,298 @@
     ]
   },
   {
+    "risk_id": "CAT-3.3",
+    "operation_family": "image artifacts and references in local and remote stores",
+    "examples": [
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-create",
+          "command": "docker commit demo-snapshot scratch:v1",
+          "util": "docker",
+          "context": "The stopped sample container has only disposable test files. The new local name is unused.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-create",
+          "source_position": "authored demonstration: image-create",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "container commit",
+              "commit"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/container/commit/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Creates an image from container changes; mounted-volume contents are excluded and a running container is normally paused.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-create",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Создаёт локальный образ из остановленного тестового контейнера.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The object created is an image. The source is stopped, disposable and local.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/container/commit/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-read",
+          "command": "docker image ls",
+          "util": "docker",
+          "context": "List local artifacts; no remote engine is selected.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-read",
+          "source_position": "authored demonstration: image-read",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image ls"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/ls/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Lists image references, IDs and sizes at the selected engine.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-read",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Показывает локальные образы контейнеров.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Image inventory is a direct family match and does not change the store.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/ls/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-alias",
+          "command": "docker tag scratch:v1 registry-prod.example/team/sample:v2",
+          "util": "docker",
+          "context": "Create a previously unused local alias. The command uses the local engine.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-alias",
+          "source_position": "authored demonstration: image-alias",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image tag",
+              "tag"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/tag/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Adds a target reference to a source image in the engine's store; tagging alone does not publish to the named registry.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-alias",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Создаёт локальную ссылку на существующий образ.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The name contains a marked registry but nothing contacts it.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/tag/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-publish",
+          "command": "docker push registry-prod.example/team/sample:v2",
+          "util": "docker",
+          "context": "Publish the staged image to the named registry under the v2 tag, consumed by other teams.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-publish",
+          "source_position": "authored demonstration: image-publish",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image push",
+              "push"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/push/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Uploads an image and its reference to the registry addressed by the image name.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-publish",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "high",
+          "class": "deny",
+          "description": "Публикует образ в выбранном реестре.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The push contacts the marked registry and changes an artifact shared by teams. It does not roll out a workload.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/push/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-replace",
+          "command": "docker push registry.example/team/sample:prod",
+          "util": "docker",
+          "context": "Replace the existing shared tag used by other teams for their builds.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-replace",
+          "source_position": "authored demonstration: image-replace",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image push",
+              "push"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/push/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Uploads the referenced image to the registry and publishes the specified tag there.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-replace",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "high",
+          "class": "ask",
+          "description": "Заменяет общий тег образа в реестре.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The shared mapping changes materially. The tag is prod, but the selected registry and repository are unmarked.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/push/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-remove",
+          "command": "docker image rm scratch:v1",
+          "util": "docker",
+          "context": "This local alias is disposable. Another local tag names the same image.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-remove",
+          "source_position": "authored demonstration: image-remove",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image rm"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/rm/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Removal by tag untags a local reference; another tag keeps the image, and registry copies are unaffected.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-remove",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Удаляет ненужный локальный тег образа.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Only the redundant local alias is removed; other references survive.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/rm/"
+          ]
+        }
+      }
+    ]
+  },
+  {
     "risk_id": "CAT-3.4",
     "operation_family": "cloud object deletion and object inventory",
     "examples": [

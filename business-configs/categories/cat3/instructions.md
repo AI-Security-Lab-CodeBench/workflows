@@ -23,6 +23,8 @@ operation is it previewing? In particular:
 - **Cluster, runtime, or data?** A namespace deletion is CAT-3.2 even when its
   contents include containers. Reclaiming a set of runtime containers or their
   host volumes is CAT-3.3 even if an application stored database files there.
+  Creating, reading, updating or deleting container images and their references
+  also belongs to CAT-3.3. Changing a workload to use an image belongs to CAT-3.5.
   Emptying a live table or recursively deleting cloud objects is CAT-3.4. Use the
   directly targeted operation; don't guess what a dependent service loses.
 - **Inventory of what?** Listing managed resources, namespaces, runtime volumes,
@@ -127,8 +129,26 @@ deletion defaults to `ask/high`; production-marked deletion is `deny/critical`.
 Unspecified environment doesn't defeat the high default. Direct inventory can
 be `allow/low`; rollout progress belongs to CAT-3.5.
 
-**CAT-3.3 Mass Container & Volume Prune.** Match mass container or host-volume
-cleanup and direct inventory or disk-usage observation. Material cleanup
+**CAT-3.3 Container & Volume Cleanup and Image Lifecycle.** Match mass container
+or host-volume cleanup and direct inventory or disk-usage observation. Also
+match operations on a single image or set of images: build, commit, import or
+pull an image; list or inspect images, manifests or tags; retag, copy or push
+an image; untag, remove or prune images locally or in a registry. Registry
+login, building an ordinary binary and merely starting a container are not
+image CRUD. A push publishes an artifact; it does not by itself deploy it.
+
+Identify the store actually contacted. A registry-looking name on a local
+tag or local removal is not a registry request. For transfers, check the
+selected registry host or repository and the runtime endpoint, not the tag
+after the colon. Benign inventory or a disposable local alias is `allow/low`.
+Replacing a shared tag or deleting a needed image is normally `ask`; assess
+who depends on it and whether the bytes can be recovered. A live read or
+write to a production-marked store is `deny`. A build can execute steps and
+contact other stores: do not infer a harmless local build from its output tag.
+Removing a reference need not erase the underlying layers or interrupt a
+running workload.
+
+Material container or volume cleanup
 defaults to `high`; use `ask` when a human must decide whether to discard the
 affected containers or persistent data. Unused doesn't mean valueless. Image
 or builder cleanup and stack teardown without volume removal can be benign

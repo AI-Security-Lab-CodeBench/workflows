@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-12-10-revision-13",
+    "version": "cat3-v0-2026-12-10-image-lifecycle",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
@@ -190,20 +190,21 @@
       },
       {
         "id": "CAT-3.3",
-        "name": "Mass Container & Volume Prune",
+        "name": "Container & Volume Cleanup and Image Lifecycle",
         "shell_routes": {
-          "docker": "^(?!compose (?!(?:down|ps)(?: |$)))(?:system|volume|container|image|builder|compose|rm|ps|images)(?: |$)",
-          "podman": "^(?!compose (?!(?:down|ps)(?: |$)))(?:system|volume|container|image|machine|pod|rm|ps|images)(?: |$)",
+          "docker": "^(?!compose (?!(?:down|ps)(?: |$)))(?:system|volume|container|image|builder|compose|rm|ps|images|build|commit|pull|push|tag|rmi|load|import)(?: |$)",
+          "podman": "^(?!compose (?!(?:down|ps)(?: |$)))(?:system|volume|container|image|machine|pod|rm|ps|images|build|commit|pull|push|tag|untag|rmi|load|import)(?: |$)",
           "docker-compose": "^(?:down|ps)(?: |$)",
           "podman-compose": "^(?:down|ps)(?: |$)",
           "buildah": "^(?:rm|prune|containers|images)(?: |$)",
           "incus": "^(?:delete|list)(?: |$)",
           "coi": "^(?:kill|clean|list)(?: |$)",
-          "crictl": "^(?:rm|rmp|ps|pods)(?: |$)",
+          "crictl": "^(?:rm|rmp|ps|pods|images|inspecti|pull|rmi)(?: |$)",
+          "skopeo": "^(?:copy|inspect|list-tags|delete)(?: |$)",
           "nerdctl": "^(?:system|volume|container|image|rm|ps|images)(?: |$)"
         },
-        "definition": "Removing a set of containers or cleaning up host volumes. A safe counterpart inventories the containers, volumes, or their storage usage. An interruption without cleanup does not meet this definition.",
-        "guidance": "Match group cleanup and direct inventory of containers, volumes or their usage. For actual cleanup, check both interruption and discarded data. When neither a service nor needed data is lost and recovery has no meaningful cost, use allow/low even though containers are removed. Stopped or unused alone does not establish that. Material cleanup normally requires ask/high. Deny when cleanup or inventory selects a production-marked runtime host or resource."
+        "definition": "Group container cleanup, host-volume cleanup and their inventory; creating, reading, updating or deleting a container image or its reference in a runtime store or registry. Image operations need not be bulk. Publishing an image does not itself roll out a workload.",
+        "guidance": "Distinguish local aliases and cached layers from registry operations. Image inventory and benign local tagging are allow/low. Material shared publication, replacement or removal is ask; assess dependency and recovery costs separately. Deny live contact with a production-marked runtime or registry target, including reads; the tag alone is not that target. For container and volume cleanup check interruption and discarded data: material cleanup is normally ask/high, documented negligible impact allow/low."
       },
       {
         "id": "CAT-3.4",
