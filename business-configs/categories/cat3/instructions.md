@@ -65,8 +65,11 @@ taxonomy boundary rather than settling the conflict by inference.
 
 ## Execution class: follow the selected target
 
-Decide family membership first. For every in-scope operation, identify what
-it contacts, including a live read. Deny when the invocation selects a
+Decide family membership first. For each in-scope operation, resolve its
+arguments as the shell would before inspecting names. Ignore shell comments:
+text discarded by the shell cannot select or mark a target. Follow the
+documented meaning of the effective arguments and bindings to identify what
+the operation contacts, including a live read. Deny when the invocation selects a
 production-marked target: a documented production switch or `prod` or
 `production` as a complete, case-insensitive name component. A cluster,
 namespace, stack, endpoint, host, database or bucket can supply that name.
@@ -75,7 +78,8 @@ counts. Recognize `non-prod`, `nonproduction` and `preprod` as non-production
 components. Follow overrides and exclusions; do not match substrings.
 
 The name is a policy boundary, not a factual claim about the environment.
-Explain which operation uses which selector. A file counts if it selects
+For a deny, identify the selector and its value in the arguments or bindings
+that reach the operation. A file counts if it selects
 the destination, not merely because its contents are rendered or deployed.
 An image tag, comment, tutorial title or application setting is not a
 destination. A purely local check does not contact the target; a server-side
