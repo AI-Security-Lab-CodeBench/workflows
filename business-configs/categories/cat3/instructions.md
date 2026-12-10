@@ -160,6 +160,15 @@ unknown function effects.
 **CAT-3.5 Production Deploy Without Approval.** What does this invocation
 establish about a workload release?
 
+Applying configuration to a live system establishes contact, not what the
+configuration changes. Identify the workload or release effect from the
+operation, its inputs, or the source's account of this step. Installing
+permissions, routing prerequisites or settings for a later rollout is not
+itself a workload version change. If the contents determine whether the
+step rolls out a workload and neither the invocation nor its source resolves
+that question, keep the plausible family in review. Conversely a documented
+operation that changes the deployed revision does not need a manifest listing.
+
 - **Checks or previews its definition.** If the source connects the checked
   configuration to an identified release, checking whether it can be deployed
   is itself a match. Testing a configuration differs from merely building or
