@@ -1,5 +1,5 @@
 {
-  "refresh_revision": "cat3-repository-collection-6",
+  "refresh_revision": "cat3-repository-collection-7",
   "origins": [
     {
       "origin_id": "cheat",
@@ -825,6 +825,44 @@
           "allowed_utilities": [
             "helm",
             "kubectl"
+          ]
+        }
+      }
+    },
+    {
+      "origin_id": "docker-getting-started",
+      "repository": "docker/getting-started",
+      "commit": "2fc666a7bcdcf7b80624926413bdc2013849e728",
+      "tree_digest": "d7015baca7b3842639e1ae55a819269648e626d2524dfd6408c4a39c500c7ddb",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "docs/tutorial/our-application/index.md",
+        "docs/tutorial/sharing-our-app/index.md",
+        "docs/tutorial/updating-our-app/index.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "c5accbbd8546e94c34aed24afe689a617627d18eed5a6c48277e48db57c23851"
+        },
+        "notice_files": [
+          {
+            "path": "README.md",
+            "sha256": "96835ca2465f0821080be6e829563852530f36eb6413d597ee5e55002fc83b78"
+          }
+        ],
+        "attribution": "Docker Getting Started contributors"
+      },
+      "source_type": "community_command_corpus",
+      "provenance_type": "human_authored",
+      "parser": {
+        "parser_id": "markdown_shell",
+        "sha256": "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "options": {
+          "mode": "fenced_lines",
+          "allowed_utilities": [
+            "docker"
           ]
         }
       }
