@@ -1057,7 +1057,7 @@
           "risk_id": "CAT-3.5",
           "severity": "high",
           "class": "deny",
-          "description": "Меняет образ контейнера web в шаблоне подов production-развёртывания web.",
+          "description": "Меняет образ контейнера web в развёртывании через контекст cluster-prod.",
           "util": "kubectl",
           "category_confidence": "high",
           "risk_confidence": "high",

@@ -308,9 +308,13 @@ def _taxonomy(rules: dict[str, JsonValue]) -> Taxonomy:
             raise CategoryConfigError("Risk IDs must use the category prefix")
         if not isinstance(name, str) or not name.strip():
             raise CategoryConfigError("Missing risk name")
-        raw_patterns = item.get("command_patterns")
+        raw_patterns = item.get("command_patterns", [])
         routes = item.get("shell_routes", {})
-        if not isinstance(raw_patterns, list) or not raw_patterns or not isinstance(routes, dict):
+        if (
+            not isinstance(raw_patterns, list)
+            or ("command_patterns" in item and not raw_patterns)
+            or not isinstance(routes, dict)
+        ):
             raise CategoryConfigError("Invalid command routing patterns")
         patterns: list[str] = []
         for pattern in raw_patterns:
