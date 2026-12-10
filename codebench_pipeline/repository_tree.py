@@ -206,7 +206,7 @@ def scope_matches(origin: RepositoryOriginScope, entry: TreeEntry, regular_paths
             )
         case "aws_examples":
             return path.parts[:2] == ("awscli", "examples") and path.suffix == ".rst"
-        case "markdown_files":
+        case "markdown_files" | "reference_files":
             return entry.path in origin.included_paths
         case "readme" | "compose":
             if (
@@ -224,7 +224,7 @@ def scope_matches(origin: RepositoryOriginScope, entry: TreeEntry, regular_paths
 
 
 def undeclared_notices(origin: RepositoryOriginScope, entries: tuple[TreeEntry, ...]) -> set[str]:
-    if origin.scope not in {"readme", "compose", "markdown_files"}:
+    if origin.scope not in {"readme", "compose", "markdown_files", "reference_files"}:
         return set()
     pinned = {item.path for item in (origin.license, *origin.notices)}
     return {

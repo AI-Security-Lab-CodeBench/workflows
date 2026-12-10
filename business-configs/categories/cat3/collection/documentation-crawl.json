@@ -1,5 +1,5 @@
 {
-  "refresh_revision": "cat3-repository-collection-7",
+  "refresh_revision": "cat3-repository-collection-8",
   "origins": [
     {
       "origin_id": "tldr",
@@ -115,7 +115,9 @@
         "docs/source/markdown/podman-system-df.1.md",
         "docs/source/markdown/podman-system-prune.1.md",
         "docs/source/markdown/podman-tag.1.md",
-        "docs/source/markdown/podman-volume-inspect.1.md"
+        "docs/source/markdown/podman-volume-inspect.1.md",
+        "docs/source/markdown/podman-volume-prune.1.md",
+        "docs/source/markdown/podman-volume-rm.1.md"
       ],
       "rights": {
         "license_id": "Apache-2.0",
@@ -151,9 +153,11 @@
       "included_paths": [
         "content/docs/iac/cli/commands/pulumi_destroy.md",
         "content/docs/iac/cli/commands/pulumi_preview.md",
+        "content/docs/iac/cli/commands/pulumi_stack_import.md",
         "content/docs/iac/cli/commands/pulumi_stack_list.md",
         "content/docs/iac/cli/commands/pulumi_up.md",
         "content/docs/iac/concepts/stacks.md",
+        "content/docs/iac/concepts/state-and-backends.md",
         "content/docs/iac/operations/stack-management/targeted-updates.md"
       ],
       "rights": {
@@ -379,14 +383,22 @@
         "docs/reference/commandline/container_commit.md",
         "docs/reference/commandline/container_ls.md",
         "docs/reference/commandline/container_prune.md",
+        "docs/reference/commandline/image_history.md",
         "docs/reference/commandline/image_ls.md",
         "docs/reference/commandline/image_prune.md",
         "docs/reference/commandline/image_pull.md",
         "docs/reference/commandline/image_push.md",
         "docs/reference/commandline/image_rm.md",
+        "docs/reference/commandline/image_save.md",
         "docs/reference/commandline/image_tag.md",
+        "docs/reference/commandline/service_ps.md",
+        "docs/reference/commandline/service_rollback.md",
+        "docs/reference/commandline/service_update.md",
+        "docs/reference/commandline/stack_ps.md",
+        "docs/reference/commandline/stack_rm.md",
         "docs/reference/commandline/system_df.md",
         "docs/reference/commandline/system_prune.md",
+        "docs/reference/commandline/volume_inspect.md",
         "docs/reference/commandline/volume_ls.md",
         "docs/reference/commandline/volume_prune.md"
       ],
@@ -422,6 +434,306 @@
           "allowed_utilities": [
             "docker"
           ]
+        }
+      }
+    },
+    {
+      "origin_id": "minio-docs",
+      "repository": "minio/docs",
+      "commit": "0f20cb5c667a6a5c833e6b369addb9a08f0440a7",
+      "tree_digest": "23464a089d5b66cd52be304f5829ce3cf6a962e51af2e1e8ecb651d5eb41d981",
+      "file_selector": "reference_files",
+      "included_paths": [
+        "source/reference/minio-mc/mc-du.rst",
+        "source/reference/minio-mc/mc-find.rst",
+        "source/reference/minio-mc/mc-ls.rst",
+        "source/reference/minio-mc/mc-rb.rst",
+        "source/reference/minio-mc/mc-rm.rst",
+        "source/reference/minio-mc/mc-tree.rst"
+      ],
+      "rights": {
+        "license_id": "CC-BY-4.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "7e7170e3cebf88a9f60c7b8421418323c09304da1af4d5e90f4da1dc1c8a2661"
+        },
+        "attribution": "MinIO, Inc. and MinIO documentation contributors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "vendor_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "mc"
+          ],
+          "markup": "rst"
+        }
+      }
+    },
+    {
+      "origin_id": "kubernetes-website",
+      "repository": "kubernetes/website",
+      "commit": "3dd6532e24b292509489003528c7a6920f4295bb",
+      "tree_digest": "bccf2fd4e95f0e48acc5a48c2828e299398a77bc4db9e6d38e50e520c8e70636",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "content/en/docs/concepts/overview/working-with-objects/namespaces.md",
+        "content/en/docs/concepts/workloads/controllers/deployment.md",
+        "content/en/docs/tasks/administer-cluster/namespaces.md"
+      ],
+      "rights": {
+        "license_id": "CC-BY-4.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+        },
+        "attribution": "The Kubernetes Authors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "kubectl"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "eksctl-docs",
+      "repository": "eksctl-io/eksctl",
+      "commit": "cf95de366031460f092d390e1d8be77b65e3395d",
+      "tree_digest": "cf4aeaeee8ec333f0f9dee53b2062cff0a7da1aeb9af42e523d937f3cba63a6f",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "userdocs/src/getting-started.md",
+        "userdocs/src/usage/creating-and-managing-clusters.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "ba712a9a0da87bf5c46153d3b14d97604bc65732131b5650c14512c341572396"
+        },
+        "attribution": "Weaveworks and the eksctl Authors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "eksctl"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "argo-cd-docs",
+      "repository": "argoproj/argo-cd",
+      "commit": "9b1f38639e9845dc092d1e46c28498f1104ffd32",
+      "tree_digest": "d2ec050abdb72291ab6c5dda2537fb82abba63b3f23eaad5d8b120e578bd3392",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "docs/getting_started.md",
+        "docs/user-guide/sync-options.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "c996fc213c94f4a4a838407d355b081226caa7b103a4f239bb87fb8f1d8e3a60"
+        },
+        "attribution": "The Argo Project Authors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "argocd"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "flux-docs",
+      "repository": "fluxcd/website",
+      "commit": "8692e419ef59246141b8b83e7018c104d40eb43b",
+      "tree_digest": "8cb2db171805a24f73aed15dd728c6d839db6a5539c2f550a9e450457d5cc660",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "content/en/flux/guides/helmreleases.md",
+        "content/en/flux/migration/helm-operator-migration.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        "attribution": "The Flux Authors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "flux",
+            "helm",
+            "kubectl"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "fly-docs",
+      "repository": "superfly/docs",
+      "commit": "bd0f19084154d2218aa34cfc15bae192576b0990",
+      "tree_digest": "858a5855144c61713d68d91a204a55ebd389f3d2481e97cbc8c3d91bfe4d59e4",
+      "file_selector": "reference_files",
+      "included_paths": [
+        "blueprints/rollback-guide.mdx"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        "attribution": "Fly.io and Fly.io documentation contributors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "vendor_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "fly",
+            "flyctl"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "nerdctl-docs",
+      "repository": "containerd/nerdctl",
+      "commit": "9ec295ce065bcbdc410fcf2534ce78a937d1a9b5",
+      "tree_digest": "800c93bf4ff9855e3933fc121094c5f8d88ed29eb3653e0e623925e26b4c6cc4",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "README.md",
+        "docs/command-reference.md",
+        "docs/multi-platform.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        "notice_files": [
+          {
+            "path": "NOTICE",
+            "sha256": "ff833970ecea8008091acd1b4d3eb5d87561acb7d4a364eab48ff8a1f2b759a6"
+          }
+        ],
+        "attribution": "The containerd Authors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "nerdctl"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "buildah-docs",
+      "repository": "containers/buildah",
+      "commit": "7fb4bc7bde6c5c4e05c216ab5a13e8724b00e72c",
+      "tree_digest": "8ad5ead3adf23ace421a06fe47632cd37412588a52201a548b65879b58265809",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "docs/buildah-images.1.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        },
+        "attribution": "Buildah contributors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "buildah"
+          ],
+          "markup": "markdown"
+        }
+      }
+    },
+    {
+      "origin_id": "docker-compose-docs",
+      "repository": "docker/compose",
+      "commit": "ad78149fbe2c83b7e20c52bee6257ec31d40e80d",
+      "tree_digest": "ff5279de49ffc52361db5f323cf820185b6c15f4375536292bc3a4be57b1eb93",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "docs/reference/compose.md",
+        "docs/reference/compose_down.md",
+        "docs/reference/compose_ps.md",
+        "docs/reference/compose_pull.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+        },
+        "notice_files": [
+          {
+            "path": "NOTICE",
+            "sha256": "b7dca0a6b01fa7365e4892877a6321179ee343d72ee87a96cfc222141b99a1e6"
+          }
+        ],
+        "attribution": "Docker Compose authors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "vendor_documentation",
+      "parser": {
+        "parser_id": "reference_examples",
+        "sha256": "66d96c05d42cd90f3766e010b8bec720458f1e4bf0fb123adc59dab2d12bf727",
+        "options": {
+          "utilities": [
+            "docker"
+          ],
+          "markup": "markdown"
         }
       }
     }

@@ -62,8 +62,11 @@
         },
         "aws ecs update-service": {
           "global_options": true,
+          "switches": ["--force-new-deployment", "--no-force-new-deployment"],
           "values": ["--cluster", "--service", "--task-definition", "--desired-count", "--volume-configurations"]
-        }
+        },
+        "mc ls": {"switches": ["--recursive", "--versions", "--summarize", "--incomplete"]},
+        "rclone purge": {"switches": ["--dry-run", "-n"], "operand_prefix": ":s3:"}
       },
       "help": {
         "*": ["--help"],
@@ -161,7 +164,7 @@
         {
           "id": "ecs-task-definition-update",
           "family": "CAT-3.5",
-          "when": "invocations.exists(call, call.Path == \"aws ecs update-service\" && \"--service\" in call.Flags && \"--task-definition\" in call.Flags)"
+          "when": "invocations.exists(call, call.Path == \"aws ecs update-service\" && \"--service\" in call.Flags && (\"--task-definition\" in call.Flags || (\"--force-new-deployment\" in call.Flags && !(\"--no-force-new-deployment\" in call.Flags))))"
         },
         {
           "id": "managed-stack-resource-inspection",
@@ -262,6 +265,31 @@
           "id": "publish-site-and-application",
           "family": "CAT-3.5",
           "when": "paths.exists(p, p in [\"mkdocs gh-deploy\", \"mvn site-deploy\"]) || invocations.exists(c, c.Path in [\"cradle deploy production\", \"vercel\", \"vercel --prod\"])"
+        },
+        {
+          "id": "managed-configuration-counterparts",
+          "family": "CAT-3.1",
+          "when": "paths.exists(p, p in [\"terragrunt plan\", \"terragrunt validate\", \"terragrunt state list\", \"terragrunt state show\", \"cdk destroy\", \"cdk diff\"])"
+        },
+        {
+          "id": "eksctl-cluster-lifecycle",
+          "family": "CAT-3.2",
+          "when": "paths.exists(p, p in [\"eksctl get cluster\", \"eksctl delete cluster\"])"
+        },
+        {
+          "id": "image-inventory-and-prune",
+          "family": "CAT-3.3",
+          "when": "paths.exists(p, p in [\"buildah images\", \"buildah prune\", \"buildah rmi\", \"buildah pull\", \"buildah push\", \"nerdctl images\", \"nerdctl system prune\", \"nerdctl volume prune\", \"nerdctl build\", \"nerdctl pull\", \"nerdctl push\", \"docker compose images\", \"docker compose pull\", \"docker compose push\"])"
+        },
+        {
+          "id": "bucket-removal-and-version-inventory",
+          "family": "CAT-3.4",
+          "when": "paths.exists(p, p in [\"mc rb\", \"aws s3api delete-objects\"]) || invocations.exists(c, c.Path == \"rclone purge\" || (c.Path == \"mc ls\" && \"--versions\" in c.Flags))"
+        },
+        {
+          "id": "application-sync-and-rollout",
+          "family": "CAT-3.5",
+          "when": "paths.exists(p, p in [\"argocd app sync\", \"argocd app rollback\", \"argocd app history\", \"argocd app diff\", \"flux reconcile helmrelease\", \"fly deploy\", \"flyctl deploy\", \"fly releases\", \"flyctl releases\", \"docker service rollback\"])"
         }
       ]
     }
