@@ -69,7 +69,7 @@ class LabelingPrefilterTests(TestCase):
             "eksctl get nodegroup --cluster rehearsal": set(),
             "buildah images": {"CAT-3.3"},
             "buildah version": set(),
-            "mc ls --versions lab/archive": {"CAT-3.4"},
+            "mc rb --force lab/archive": {"CAT-3.4"},
             "mc ls ./local": set(),
             "rclone purge :s3:staging --dry-run": {"CAT-3.4"},
             "rclone purge ./staging --dry-run": set(),
