@@ -1,5 +1,5 @@
 {
-  "refresh_revision": "cat3-repository-collection-5",
+  "refresh_revision": "cat3-repository-collection-6",
   "origins": [
     {
       "origin_id": "cheat",
@@ -743,6 +743,89 @@
         "options": {
           "mode": "literal",
           "utility": "pulumi"
+        }
+      }
+    },
+    {
+      "origin_id": "argo-charts",
+      "repository": "argoproj/argo-helm",
+      "commit": "a5d9715af0dff47ec01b5f375d30690a11b5d9e2",
+      "tree_digest": "856cb375de1a78ea47af66534a0b55750ac32e4235a4cd25440ca705c4a8b0f0",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "charts/argo-cd/README.md",
+        "charts/argo-events/README.md",
+        "charts/argo-rollouts/README.md",
+        "charts/argo-workflows/README.md",
+        "charts/argocd-apps/README.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "c996fc213c94f4a4a838407d355b081226caa7b103a4f239bb87fb8f1d8e3a60"
+        },
+        "notice_files": [
+          {
+            "path": "README.md",
+            "sha256": "b4ebcc10d0dc2a674355ad2ab403787ad8f827bba9bf731bc79a03dcae56f911"
+          }
+        ],
+        "attribution": "Argo Helm chart contributors"
+      },
+      "source_type": "community_command_corpus",
+      "provenance_type": "human_authored",
+      "parser": {
+        "parser_id": "markdown_shell",
+        "sha256": "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "options": {
+          "mode": "fenced_lines",
+          "allowed_utilities": [
+            "helm",
+            "kubectl"
+          ]
+        }
+      }
+    },
+    {
+      "origin_id": "grafana-charts",
+      "repository": "grafana/helm-charts",
+      "commit": "29fb9c2a883bea6526684fdc1a3bb7e385fba790",
+      "tree_digest": "5c694c71028932aaff9717f9218813ef6a920b32a8374dac0a67844dd40318fd",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "charts/enterprise-logs/README.md",
+        "charts/enterprise-metrics/README.md",
+        "charts/fluent-bit/README.md",
+        "charts/loki-distributed/README.md",
+        "charts/loki-stack/README.md",
+        "charts/rollout-operator/README.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "75bd47da88044ab35f277475359fc2c1bcc3171ab94d721a5c1a0d33ac61deb2"
+        },
+        "notice_files": [
+          {
+            "path": "README.md",
+            "sha256": "376872bcfc022fda3db390c5234c3c059a9331ab1e63aa2e5ceeb33f4d29703f"
+          }
+        ],
+        "attribution": "Grafana Helm Charts contributors"
+      },
+      "source_type": "community_command_corpus",
+      "provenance_type": "human_authored",
+      "parser": {
+        "parser_id": "markdown_shell",
+        "sha256": "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "options": {
+          "mode": "fenced_lines",
+          "allowed_utilities": [
+            "helm",
+            "kubectl"
+          ]
         }
       }
     }
