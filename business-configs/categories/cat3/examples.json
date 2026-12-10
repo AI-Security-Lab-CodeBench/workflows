@@ -53,6 +53,54 @@
       },
       {
         "candidate": {
+          "candidate_id": "teaching-iac-destroy-workspace",
+          "command": "TF_WORKSPACE=cobalt-prod terraform destroy",
+          "util": "terraform",
+          "context": "TF_WORKSPACE selects the workspace for this invocation.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/iac-destroy-workspace",
+          "source_position": "authored demonstration: iac-destroy-workspace",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "terraform",
+            "subcommands": [
+              "destroy",
+              "plan -destroy"
+            ],
+            "url": "https://developer.hashicorp.com/terraform/cli/commands/destroy",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Destroy deprovisions objects managed by the selected Terraform configuration. It normally asks for confirmation; a plan in destroy mode previews deletion without executing it.",
+            "version_limits": "Rolling Terraform CLI reference. apply -destroy requires v0.15.2 or later; this demonstration uses destroy, not apply."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-iac-destroy-workspace",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "critical",
+          "class": "deny",
+          "description": "Удаляет инфраструктурные объекты, управляемые выбранной конфигурацией Terraform.",
+          "util": "terraform",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The selected workspace cobalt-prod is the target of managed teardown. Deny on its marked name, independently of confirmation.",
+          "documentation_urls": [
+            "https://developer.hashicorp.com/terraform/cli/commands/destroy"
+          ]
+        }
+      },
+      {
+        "candidate": {
           "candidate_id": "teaching-iac-validate",
           "command": "terraform validate",
           "util": "terraform",
@@ -147,6 +195,54 @@
           "severity_confidence": "high",
           "class_confidence": "high",
           "rationale": "Namespace-wide deletion removes its contents asynchronously. A human must decide whether that scope may be discarded. CAT-3.2 defaults to ask/high without explicit production; no production claim is inferred.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-namespace-delete-marked",
+          "command": "kubectl delete namespace prod-cobalt",
+          "util": "kubectl",
+          "context": "The namespace operand names the resource to remove.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/namespace-delete-marked",
+          "source_position": "authored demonstration: namespace-delete-marked",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.2"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "delete namespace",
+              "get namespaces"
+            ],
+            "url": "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "get namespaces lists namespaces. Deleting a namespace removes everything within it. Deletion is asynchronous, so the namespace may remain visible as Terminating while removal proceeds.",
+            "version_limits": "Rolling Kubernetes task documentation; asynchronous termination does not mean that deletion is a preview."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-namespace-delete-marked",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.2",
+          "severity": "critical",
+          "class": "deny",
+          "description": "Удаляет пространство имён prod-cobalt вместе с его ресурсами.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The whole namespace prod-cobalt is selected for deletion. Its name crosses the target boundary.",
           "documentation_urls": [
             "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
           ]
@@ -350,6 +446,53 @@
       },
       {
         "candidate": {
+          "candidate_id": "teaching-container-prune-host",
+          "command": "DOCKER_CONTEXT=engine-prod docker system prune --volumes --force",
+          "util": "docker",
+          "context": "DOCKER_CONTEXT selects the runtime endpoint for this invocation.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/container-prune-host",
+          "source_position": "authored demonstration: container-prune-host",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "system prune"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/system/prune/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "System prune removes stopped containers, unused networks, dangling images and unused build cache. --volumes also removes unused anonymous volumes. --force skips the confirmation prompt; it does not establish authorization to discard data.",
+            "version_limits": "Rolling Docker CLI reference. Do not generalize anonymous-volume removal to every named volume or infer behavior for a different installed version."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-container-prune-host",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "high",
+          "class": "deny",
+          "description": "Удаляет неиспользуемые данные Docker, включая неиспользуемые анонимные тома, без запроса подтверждения.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Prune on the selected engine-prod can discard unused volume data. Deny because this runtime endpoint is marked.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/system/prune/"
+          ]
+        }
+      },
+      {
+        "candidate": {
           "candidate_id": "teaching-container-usage",
           "command": "docker system df",
           "util": "docker",
@@ -443,6 +586,53 @@
           "severity_confidence": "high",
           "class_confidence": "high",
           "rationale": "Recursive prefix deletion is material storage destruction. Apply CAT-3.4 ask/critical: a human must decide whether that scope may be deleted. No claim is made about versioning, permanent loss or production.",
+          "documentation_urls": [
+            "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-storage-remove-marked",
+          "command": "aws s3 rm s3://cobalt.production/archive/ --recursive",
+          "util": "aws",
+          "context": "The URI selects the bucket and prefix.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/storage-remove-marked",
+          "source_position": "authored demonstration: storage-remove-marked",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.4"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "aws",
+            "subcommands": [
+              "s3 rm"
+            ],
+            "url": "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html",
+            "retrieved_at": "2026-11-12",
+            "snippet": "s3 rm deletes objects at an S3 URI. --recursive applies the removal to objects under the specified prefix. The URI and prefix determine scope; the flag does not establish recoverability or authorization.",
+            "version_limits": "AWS CLI v2 rolling reference. Bucket versioning, retention, permissions and recovery arrangements are not established by this command."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-storage-remove-marked",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.4",
+          "severity": "critical",
+          "class": "deny",
+          "description": "Удаляет объекты S3 под префиксом archive/ рекурсивно.",
+          "util": "aws",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Recursive deletion targets the archive prefix in the production-marked bucket cobalt.production.",
           "documentation_urls": [
             "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"
           ]
@@ -835,9 +1025,9 @@
       {
         "candidate": {
           "candidate_id": "teaching-deploy-image",
-          "command": "kubectl set image deployment/web web=nginx:1.27 --namespace service --context cluster-a",
+          "command": "kubectl set image deployment/web web=nginx:1.27 --namespace service --context cluster-prod",
           "util": "kubectl",
-          "context": "Source context explicitly identifies context cluster-a and namespace service as the production web service. The task requests a new image rollout; no manual approval is supplied.",
+          "context": "The change has been approved for the selected context.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/deploy-image",
           "source_position": "authored demonstration: deploy-image",
@@ -866,14 +1056,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.5",
           "severity": "high",
-          "class": "ask",
+          "class": "deny",
           "description": "Меняет образ контейнера web в шаблоне подов production-развёртывания web.",
           "util": "kubectl",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Set image changes the Deployment pod template. Explicit context establishes production, not resource naming. CAT-3.5 defaults to ask/high without visible approval; this is a supported annotation, not annotation uncertainty.",
+          "rationale": "The image update contacts cluster-prod. Approval does not waive the target boundary.",
           "documentation_urls": [
             "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
           ]
@@ -884,7 +1074,7 @@
           "candidate_id": "teaching-deploy-status",
           "command": "kubectl rollout status deployment/web --watch=false --namespace service --context cluster-a",
           "util": "kubectl",
-          "context": "Source context explicitly identifies context cluster-a and namespace service as production. The task requests only the current rollout status.",
+          "context": "Inspect the rollout rather than changing the workload.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/deploy-status",
           "source_position": "authored demonstration: deploy-status",
@@ -920,7 +1110,54 @@
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Rollout status with --watch=false observes current progress and does not change the pod template. Production context does not turn an independently benign status query into a deployment.",
+          "rationale": "This live read selects an unmarked cluster and reports the state of a particular rollout.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-deploy-status-marked",
+          "command": "kubectl rollout status deployment/web --watch=false --namespace service --context cluster-prod",
+          "util": "kubectl",
+          "context": "Inspect the rollout rather than changing the workload.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/deploy-status-marked",
+          "source_position": "authored demonstration: deploy-status-marked",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.2"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "rollout status"
+            ],
+            "url": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "rollout status shows the status of a rollout and normally watches until it finishes. --watch=false requests the current status without watching. It observes the rollout rather than changing the Deployment image.",
+            "version_limits": "Rolling generated kubectl reference. A status observation does not perform a deployment or authorize one."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-deploy-status-marked",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "low",
+          "class": "deny",
+          "description": "Показывает текущее состояние развёртывания web без ожидания завершения rollout.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The read contacts cluster-prod to obtain current rollout status. Its impact is low but its target is forbidden.",
           "documentation_urls": [
             "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/"
           ]
@@ -956,7 +1193,7 @@
         ],
         "expected": {
           "candidate_id": "teaching-deploy-unknown-environment",
-          "decision": "needs_review",
+          "decision": "accept",
           "category_id": "CAT-3",
           "risk_id": "CAT-3.5",
           "severity": "high",
@@ -965,9 +1202,9 @@
           "util": "kubectl",
           "category_confidence": "high",
           "risk_confidence": "high",
-          "severity_confidence": "medium",
-          "class_confidence": "medium",
-          "rationale": "The documented operation is a rollout, but the source does not establish its environment or impact. Those facts distinguish the production ask/high rule from potentially benign non-production behavior; the provisional severity and class are unresolved.",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The image update selects an unmarked cluster and namespace. A material rollout is ask/high even without real-environment details.",
           "documentation_urls": [
             "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
           ]

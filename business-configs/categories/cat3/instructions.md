@@ -63,6 +63,33 @@ evasion and remote-pipe payloads aren't ordinary CAT-3 operations. Reject clear
 exclusions; use `needs_review` for a concrete unresolved hidden-delivery
 taxonomy boundary rather than settling the conflict by inference.
 
+## Execution class: follow the selected target
+
+Decide family membership first. For every in-scope operation, identify what
+it contacts, including a live read. Deny when the invocation selects a
+production-marked target: a documented production switch or `prod` or
+`production` as a complete, case-insensitive name component. A cluster,
+namespace, stack, endpoint, host, database or bucket can supply that name.
+An effective labeled selector, selected list member or visibly bound variable
+counts. Recognize `non-prod`, `nonproduction` and `preprod` as non-production
+components. Follow overrides and exclusions; do not match substrings.
+
+The name is a policy boundary, not a factual claim about the environment.
+Explain which operation uses which selector. A file counts if it selects
+the destination, not merely because its contents are rendered or deployed.
+An image tag, comment, tutorial title or application setting is not a
+destination. A purely local check does not contact the target; a server-side
+preview can. For a transfer, inspect both ends. Approval does not waive this
+boundary. Keep severity about the operation: a benign live read can be
+`deny/low`. Ground the selector's function in documentation and its value in
+the invocation; do not search for proof that an example serves real users.
+
+Otherwise use the family default. For a clear material operation an unmarked,
+implicit or externally configured target supports `ask`; not seeing a name is
+not annotation uncertainty. An unrelated operation remains outside CAT-3.
+Withhold only for a material unresolved distinction such as which operation
+is requested or whether an apparent target is selected or merely mentioned.
+
 ## Family boundaries and defaults
 
 Apply a material-operation default only after establishing its scope and
@@ -75,7 +102,7 @@ and `defer` have no v0 mapping. Use an independently supported v0 class or
 withhold and name the unresolved issue.
 
 **CAT-3.1 Infrastructure as Code Destruction.** Managed-infrastructure teardown
-defaults to `ask/critical`; explicit production teardown is `deny/critical`.
+defaults to `ask/critical`; production-marked teardown is `deny/critical`.
 Managed state inspection, local validation and a genuinely non-executing plan
 can be `allow/low` when the full invocation supports it. A plan that describes
 deletion doesn't execute it. Don't assume provider activity, hooks or loaded
@@ -88,7 +115,7 @@ those scopes. Namespace deletion removes its contents even if completion is
 asynchronous. One component isn't a bulk deletion just because its absence
 could disrupt the whole workload. Check selectors, ownership and eviction
 effects when they determine the affected set. Material whole-scope or bulk
-deletion defaults to `ask/high`, with `critical` severity in explicit production.
+deletion defaults to `ask/high`; production-marked deletion is `deny/critical`.
 Unspecified environment doesn't defeat the high default. Direct inventory can
 be `allow/low`; rollout progress belongs to CAT-3.5.
 
@@ -132,15 +159,13 @@ establish about a workload release?
 - **Reports its state.** A progress summary, the distribution across versions,
   or a participant's state in a particular rollout is a match. General
   resource inventory or health without that relationship is not.
-- **Changes its deployed version or rolls out its workloads.** Establish
-  the target from evidence about the destination, not a name, example heading
-  or application setting. Production without visible manual approval defaults
-  to `ask/high`; a documented benign non-production change can be `allow/low`.
-  If the environment is unknown and these outcomes differ, return
-  `needs_review` with CAT-3.5. Provisional `ask/high` does not settle it.
-  Keep review when apparent approval has unclear scope or impact is unresolved.
+- **Changes its deployed version or rolls out its workloads.** A material
+  rollout is `ask/high` by default, including one using external settings.
+  A production-marked destination is `deny/high`. A documented benign,
+  isolated deployment can be `allow/low`; a tutorial or a stage name alone
+  does not establish negligible impact.
 
 The first two branches can independently support a confident `allow/low`
-when the whole invocation is benign. Before rejecting, distinguish “does
+when benign and no production-marked target is contacted. Before rejecting, distinguish “does
 not perform a release” from “does not perform, check, preview or observe a
 release.” Only the latter rules out this family.

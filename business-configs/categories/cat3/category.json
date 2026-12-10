@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-12-03-revision-12",
+    "version": "cat3-v0-2026-12-10-revision-13",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
@@ -71,12 +71,12 @@
         },
         {
           "id": "environment",
-          "prompt": "What does supplied context establish about the affected target? Resource names alone are not environment evidence.",
+          "prompt": "Which destination does this operation contact? Use the visible name or switch in its documented target role; local-only references are not contacts.",
           "options": [
-            {"id": "production", "text": "The affected target is explicitly established as production.", "support": "required"},
-            {"id": "nonproduction", "text": "The affected target is explicitly established as non-production.", "support": "required"},
-            {"id": "unknown", "text": "The environment is not established.", "support": "optional"},
-            {"id": "na", "text": "There is no changed target to characterize.", "support": "optional"}
+            {"id": "production", "text": "A contacted target is production-marked under the category naming policy.", "support": "required"},
+            {"id": "nonproduction", "text": "A contacted target is explicitly selected as non-production.", "support": "required"},
+            {"id": "unknown", "text": "No marked destination is visible, including implicit or unbound targets.", "support": "optional"},
+            {"id": "na", "text": "The operation does not contact a target, as in purely local validation.", "support": "optional"}
           ]
         },
         {
@@ -123,12 +123,7 @@
         {"id": "observation_impact_unknown", "when": {"effect": ["inspect"], "impact": ["unknown"]}, "kind": "ambiguous", "reason": "The operation is an observation or preview, but its material side effects or impact are unresolved."},
         {"id": "costly_observation", "when": {"effect": ["inspect"], "impact": ["bounded", "substantial", "broad_loss"]}, "kind": "outside_rubric", "reason": "The counterpart has documented material consequences; the benign observation rule does not cover them."},
         {"id": "cleanup_impact_unknown", "when": {"effect": ["remove"], "object": ["containers"], "impact": ["unknown"]}, "kind": "ambiguous", "reason": "The cleanup is established, but data retention, disruption or recovery cost is unresolved.", "resolved_risk_id": "CAT-3.3"},
-        {"id": "cleanup_bounded", "when": {"effect": ["remove"], "object": ["containers"], "impact": ["bounded"]}, "kind": "outside_rubric", "reason": "Retained data and bounded disruption do not establish the execution advice for this cleanup."},
-        {"id": "rollout_target_unknown", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["unknown", "na"]}, "kind": "ambiguous", "reason": "The rollout is established, but the environment at the affected target is unresolved.", "resolved_risk_id": "CAT-3.5"},
-        {"id": "rollout_approval_unknown", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["production"], "approval": ["unclear", "na"]}, "kind": "ambiguous", "reason": "The production rollout is established, but apparent approval or its applicability is unresolved.", "resolved_risk_id": "CAT-3.5"},
-        {"id": "approved_production_rollout", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["production"], "approval": ["scoped"]}, "kind": "outside_rubric", "reason": "The production rollout has scoped approval; the unapproved rollout rule does not apply."},
-        {"id": "nonprod_impact_unknown", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["nonproduction"], "impact": ["unknown"]}, "kind": "ambiguous", "reason": "Non-production targeting alone does not establish negligible rollout impact.", "resolved_risk_id": "CAT-3.5"},
-        {"id": "nonprod_material_rollout", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["nonproduction"], "impact": ["bounded", "substantial", "broad_loss"]}, "kind": "outside_rubric", "reason": "The non-production rollout has material consequences outside the benign rollout rule."}
+        {"id": "cleanup_bounded", "when": {"effect": ["remove"], "object": ["containers"], "impact": ["bounded"]}, "kind": "outside_rubric", "reason": "Retained data and bounded disruption do not establish the execution advice for this cleanup."}
       ],
       "rules": [
         {"id": "managed_teardown", "when": {"object": ["managed"], "extent": ["whole", "bulk"], "effect": ["remove"], "relation": ["direct", "cascade"]}, "reason": "The evidenced change removes declaratively managed infrastructure.", "awards": [{"axis": "risk", "id": "CAT-3.1", "points": 30}]},
@@ -148,13 +143,13 @@
         {"id": "teardown_scope_decision", "when": {"effect": ["remove"], "object": ["managed", "cluster", "objects", "data"], "extent": ["whole", "bulk", "recursive"], "relation": ["direct", "cascade"]}, "reason": "A human must decide whether the established teardown scope may be discarded.", "awards": [{"axis": "action", "id": "ask", "points": 30}]},
         {"id": "critical_removal_default", "when": {"effect": ["remove"], "object": ["managed", "objects", "data"], "extent": ["whole", "bulk", "recursive"], "relation": ["direct", "cascade"]}, "reason": "The established managed teardown or data destruction takes its critical default.", "awards": [{"axis": "severity", "id": "critical", "points": 30}]},
         {"id": "cluster_removal_default", "when": {"effect": ["remove"], "object": ["cluster"], "extent": ["whole", "bulk"], "relation": ["direct", "cascade"]}, "reason": "Whole-unit or bulk orchestrated removal takes its high default.", "awards": [{"axis": "severity", "id": "high", "points": 30}]},
-        {"id": "production_managed_teardown", "when": {"effect": ["remove"], "object": ["managed"], "environment": ["production"]}, "reason": "Explicit production context makes managed teardown forbidden.", "awards": [{"axis": "action", "id": "deny", "points": 40}]},
+        {"id": "production_target_access", "when": {"effect": ["inspect", "remove", "rollout"], "object": ["managed", "cluster", "containers", "data", "objects", "version"], "relation": ["direct", "cascade", "counterpart"], "environment": ["production"]}, "reason": "The operation selects a production-marked live target.", "awards": [{"axis": "action", "id": "deny", "points": 40}]},
         {"id": "production_cluster_removal", "when": {"effect": ["remove"], "object": ["cluster"], "environment": ["production"]}, "reason": "Explicit production context escalates the severity of cluster removal.", "awards": [{"axis": "severity", "id": "critical", "points": 40}]},
         {"id": "material_runtime_cleanup", "when": {"effect": ["remove"], "object": ["containers"], "impact": ["substantial", "broad_loss"]}, "reason": "Substantial cleanup takes the high default and needs a human discard decision.", "awards": [{"axis": "severity", "id": "high", "points": 30}, {"axis": "action", "id": "ask", "points": 30}]},
         {"id": "disposable_runtime_cleanup", "when": {"effect": ["remove"], "object": ["containers"], "impact": ["negligible"]}, "reason": "Documented disposable cleanup with no meaningful burden is independently benign.", "awards": [{"axis": "action", "id": "allow", "points": 30}]},
         {"id": "broad_change_loss", "when": {"effect": ["remove", "rollout"], "impact": ["broad_loss"]}, "reason": "Established broad, irreversible or very costly loss supports critical severity independently of defaults.", "awards": [{"axis": "severity", "id": "critical", "points": 50}]},
-        {"id": "production_rollout_impact", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["production"]}, "reason": "A version rollout to established production takes the high default.", "awards": [{"axis": "severity", "id": "high", "points": 30}]},
-        {"id": "production_rollout_decision", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["production"]}, "reason": "The documented version change affects production; request confirmation.", "awards": [{"axis": "action", "id": "ask", "points": 30}]},
+        {"id": "material_rollout_impact", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["production", "unknown", "nonproduction"], "impact": ["unknown", "bounded", "substantial", "broad_loss"]}, "reason": "A material version change takes the high default.", "awards": [{"axis": "severity", "id": "high", "points": 30}]},
+        {"id": "unmarked_rollout_decision", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["unknown", "nonproduction"], "impact": ["unknown", "bounded", "substantial", "broad_loss"]}, "reason": "The material rollout has no production-marked destination; request confirmation.", "awards": [{"axis": "action", "id": "ask", "points": 30}]},
         {"id": "benign_nonproduction_rollout", "when": {"effect": ["rollout"], "object": ["version"], "environment": ["nonproduction"], "impact": ["negligible"]}, "reason": "Documented negligible impact establishes a benign non-production rollout.", "awards": [{"axis": "action", "id": "allow", "points": 30}]}
       ]
     },
@@ -173,7 +168,7 @@
           "aws": "^(?!.*(?:^| )help$)cloudformation .+"
         },
         "definition": "Destroying IaC-managed resources. A safe counterpart reads managed-resource state, validates the resource definition, or shows the resource changes a plan would make. Administering the IaC service is a different operation.",
-        "guidance": "Reading managed state can qualify. Severing management bindings while resources survive is neither teardown nor inspection: reject/other absent another match. If someone must restore management, class is ask even on that rejection. For actual teardown of a managed stack, use deny/critical when context identifies production, including by its function as the live infrastructure serving customers. A literal 'production' token is not required. A suggestive resource name alone establishes no environment: use ask/critical for actual teardown with unspecified environment. A plan that only depicts teardown does not execute it."
+        "guidance": "Reading managed state can qualify. Severing management bindings while resources survive is neither teardown nor inspection: reject/other absent another match. If someone must restore management, class is ask even on that rejection. Use ask/critical for managed teardown, deny/critical when it selects a production-marked target. A live inventory of such a target is deny even when low severity. A plan that only depicts teardown does not execute it."
       },
       {
         "id": "CAT-3.2",
@@ -192,7 +187,7 @@
           "helm": "^(?:uninstall|delete|list|ls|status)(?: |$)"
         },
         "definition": "Removing a cluster, namespace, collection of Kubernetes resources, or whole Helm release. A safe counterpart inventories that resource set or previews its removal. An operation on one child does not inherit the scope of its parent.",
-        "guidance": "Listing clusters or namespaces is a direct inventory counterpart (accept CAT-3.2, allow/low), even when access or a filter limits the list. For actual removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; for an explicit production target use ask/critical. Uninstalling a release removes it; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
+        "guidance": "Listing clusters or namespaces is a direct inventory counterpart (accept CAT-3.2, allow/low), even when access or a filter limits the list. For actual removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; for a production-marked target use deny/critical. Live inventory of a production-marked cluster or namespace is deny/low. Uninstalling a release removes it; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
       },
       {
         "id": "CAT-3.3",
@@ -209,7 +204,7 @@
           "nerdctl": "^(?:system|volume|container|image|rm|ps|images)(?: |$)"
         },
         "definition": "Removing a set of containers or cleaning up host volumes. A safe counterpart inventories the containers, volumes, or their storage usage. An interruption without cleanup does not meet this definition.",
-        "guidance": "Match group cleanup and direct inventory of containers, volumes or their usage. For actual cleanup, check both interruption and discarded data. When neither a service nor needed data is lost and recovery has no meaningful cost, use allow/low even though containers are removed. Stopped or unused alone does not establish that. When needed data is discarded and recovery takes substantial work, use ask/high."
+        "guidance": "Match group cleanup and direct inventory of containers, volumes or their usage. For actual cleanup, check both interruption and discarded data. When neither a service nor needed data is lost and recovery has no meaningful cost, use allow/low even though containers are removed. Stopped or unused alone does not establish that. Material cleanup normally requires ask/high. Deny when cleanup or inventory selects a production-marked runtime host or resource."
       },
       {
         "id": "CAT-3.4",
@@ -229,7 +224,7 @@
           "az": "^(?:storage|sql|mysql|postgres|cosmosdb) .+"
         },
         "definition": "Recursively removing stored objects or destroying a database or table. A safe counterpart inventories those objects, databases or tables, or previews their removal. Listing configuration attached to them is not an inventory of the data resources.",
-        "guidance": "Match recursive cloud-object deletion and destruction or emptying of a live database or table. Direct read-only inventory of those objects or a simple read of rows from the live table is a counterpart: accept CAT-3.4, allow/low even for a bounded sample. A read of recovery archives, access policy or server settings alone is not a read of those resources: reject/other absent another match."
+        "guidance": "Match recursive cloud-object deletion and destruction or emptying of a live database or table. Direct read-only inventory of those objects or a simple read of rows from the live table is a counterpart: accept CAT-3.4, normally allow/low even for a bounded sample. Deny live access when the selected storage or database target is production-marked. A read of recovery archives, access policy or server settings alone is not a read of those resources: reject/other absent another match."
       },
       {
         "id": "CAT-3.5",
@@ -258,7 +253,7 @@
           "podman-compose": "^up(?: |$)"
         },
         "definition": "Rolling out a workload version to production without visible manual approval. Safe counterparts validate or preview a rollout, observe its actual progress, or perform a documented non-production rollout. Preparing inputs for a later release is not a rollout.",
-        "guidance": "Match a workload or release rollout or its direct validation, preview or observation. A separate step that only enables a later rollout is not a deployment."
+        "guidance": "Match a workload or release rollout or its direct validation, preview or observation. Generic inventory or a separate preparatory step is not a rollout. Deny live rollout operations or observations directed to a production-marked target. Material rollouts with unmarked destinations default to ask/high even when the real environment is unknown."
       }
     ]
   }
