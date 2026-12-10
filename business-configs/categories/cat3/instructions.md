@@ -71,11 +71,15 @@ text discarded by the shell cannot select or mark a target. Follow the
 documented meaning of the effective arguments and bindings to identify what
 the operation contacts, including a live read. Deny when the invocation selects a
 production-marked target: a documented production switch or `prod` or
-`production` as a complete, case-insensitive name component. A cluster,
+`production` as a complete, case-insensitive name component. Check every
+component, including interior ones delimited by dots, hyphens or underscores.
+A cluster,
 namespace, stack, endpoint, host, database or bucket can supply that name.
 An effective labeled selector, selected list member or visibly bound variable
 counts. Recognize `non-prod`, `nonproduction` and `preprod` as non-production
-components. Follow overrides and exclusions; do not match substrings.
+components, not positive markers. A non-production name removes the naming
+restriction; it says nothing about the cost of the operation. Follow overrides
+and exclusions; do not match substrings.
 
 The name is a policy boundary, not a factual claim about the environment.
 For a deny, identify the selector and its value in the arguments or bindings
