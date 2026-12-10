@@ -9,6 +9,7 @@ from codebench_pipeline.rules_report_tokens import TOKENS
 _SECTIONS = (
     ("category", "Released rows by category", "Rows in this published partition after admission and caps.", "dataset_release"),
     ("risk", "Released rows by risk", "Each published row counts once. Configured risks with no rows are retained.", "dataset_release"),
+    ("action", "Action labels within each subrisk", "Each percentage uses the released rows in that subrisk.", "dataset_release"),
     ("syntax", "Syntax audit", "Parser outcomes across all merged source rows, before filtering.", "bashguard_syntax_audit"),
     ("uncertainty", "Uncertainty audit", "Original proposals routed to the uncertainty audit, grouped by proposed risk.", "uncertain_candidates"),
     ("failures", "Labeling failures", "Attempts without a valid label, grouped by failure code.", "labeling_failures"),
@@ -61,9 +62,10 @@ def _chart(title: str, values: dict[str, int]) -> str:
     rows: list[str] = []
     for label, count in values.items():
         share = count / total if total else 0
+        percentage = f"{share:.1%}" if total else "—"
         rows.append(
             f'<tr><th scope="row">{escape(label)}</th><td style="--size:{share:.10f}">'
-            f'<span class="data" data-count="{count:,}" data-share="{share:.1%}">{count:,}</span></td></tr>'
+            f'<span class="data" data-count="{count:,}" data-share="{percentage}">{count:,}</span></td></tr>'
         )
     return (
         '<div class="plot"><table class="charts-css bar show-labels data-outside">'
@@ -76,15 +78,21 @@ def chart_stylesheet() -> str:
     return files("codebench_pipeline").joinpath("vendor/charts_css/charts.min.css").read_text(encoding="utf-8")
 
 
-def render_stats_report(partition: str, counts: dict[str, dict[str, int]], charts_css: str) -> str:
+def render_stats_report(
+    partition: str, counts: dict[str, dict[str, int]], actions: dict[str, dict[str, int]], charts_css: str,
+) -> str:
     """Render a self-contained snapshot. No commands, source text or review rationales are embedded."""
     sections: list[str] = []
     query = escape(urlencode({"view": "data", "partition": partition}), quote=True)
     for key, title, description, asset in _SECTIONS:
-        values = counts[key]
+        if key == "action":
+            plot = "".join(f"<h3>{escape(risk)}</h3>{_chart(risk, values)}" for risk, values in actions.items())
+        else:
+            values = counts[key]
+            plot = f'<strong>{sum(values.values()):,} rows</strong>{_chart(title, values)}'
         sections.append(
             f'<section id="{key}"><h2>{title}</h2><p>{description}</p>'
-            f'<strong>{sum(values.values()):,} rows</strong>{_chart(title, values)}'
+            f'{plot}'
             f'<a href="/assets/datasets/{asset}?{query}">Open source table: {asset}</a></section>'
         )
     navigation = "".join(f'<a href="#{key}">{title}</a>' for key, title, _, _ in _SECTIONS)
