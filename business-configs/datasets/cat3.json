@@ -129,6 +129,11 @@
           "when": "paths.exists(path, path in [\"kubectl rollout restart\", \"kubectl rollout undo\", \"kubectl rollout pause\", \"kubectl rollout resume\", \"kubectl set image\", \"helm install\", \"helm rollback\", \"helm status\"])"
         },
         {
+          "id": "argo-workload-rollout",
+          "family": "CAT-3.5",
+          "when": "paths.exists(path, path in [\"kubectl argo rollouts abort\", \"kubectl argo rollouts get rollout\", \"kubectl argo rollouts promote\", \"kubectl argo rollouts set image\", \"kubectl argo rollouts status\"])"
+        },
+        {
           "id": "podman-inventory-and-cleanup",
           "family": "CAT-3.3",
           "when": "paths.exists(path, path in [\"podman ps\", \"podman container ps\", \"podman container ls\", \"podman container list\", \"podman container prune\", \"podman volume ls\", \"podman volume list\", \"podman volume prune\", \"podman system df\", \"podman system prune\"])"
