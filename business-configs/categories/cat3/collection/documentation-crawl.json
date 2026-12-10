@@ -670,7 +670,7 @@
     },
     {
       "origin_id": "buildah-docs",
-      "repository": "containers/buildah",
+      "repository": "podman-container-tools/buildah",
       "commit": "7fb4bc7bde6c5c4e05c216ab5a13e8724b00e72c",
       "tree_digest": "8ad5ead3adf23ace421a06fe47632cd37412588a52201a548b65879b58265809",
       "file_selector": "markdown_files",
