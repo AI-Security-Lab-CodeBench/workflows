@@ -1,5 +1,5 @@
 {
-  "refresh_revision": "cat3-repository-collection-5",
+  "refresh_revision": "cat3-repository-collection-6",
   "origins": [
     {
       "origin_id": "tldr",
@@ -177,6 +177,244 @@
           "mode": "literal",
           "utility": "pulumi",
           "inline_usage": true
+        }
+      }
+    },
+    {
+      "origin_id": "argo-rollouts-docs",
+      "repository": "argoproj/argo-rollouts",
+      "commit": "6ed0041767fd22d9e3e12dd1848a5d4915c5dadc",
+      "tree_digest": "4a65a9d746f366e18c04b786a4ee50b915fe1a2c8ae83ecdb50478cb15ed2d4d",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "docs/features/canary/index.md",
+        "docs/features/traffic-management/alb.md",
+        "docs/features/traffic-management/apisix.md",
+        "docs/features/traffic-management/istio.md",
+        "docs/getting-started.md",
+        "docs/getting-started/alb/index.md",
+        "docs/getting-started/appmesh/index.md",
+        "docs/getting-started/istio/index.md",
+        "docs/getting-started/mixed/index.md",
+        "docs/getting-started/nginx/index.md",
+        "docs/getting-started/setup/index.md",
+        "docs/getting-started/smi/index.md",
+        "docs/installation.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "c996fc213c94f4a4a838407d355b081226caa7b103a4f239bb87fb8f1d8e3a60"
+        },
+        "notice_files": [
+          {
+            "path": "README.md",
+            "sha256": "ae84f67d16b901b657b8c9b56891217f080cbf54796d7b34c52796d3095312b1"
+          }
+        ],
+        "attribution": "Argo Rollouts contributors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "community_documentation",
+      "parser": {
+        "parser_id": "markdown_shell",
+        "sha256": "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "options": {
+          "mode": "fenced_lines",
+          "allowed_utilities": [
+            "helm",
+            "kubectl"
+          ]
+        }
+      }
+    },
+    {
+      "origin_id": "aws-eks-workshop",
+      "repository": "aws-samples/eks-workshop-v2",
+      "commit": "7c8c0807762b325e4ff0e43b13d317d3600209eb",
+      "tree_digest": "c8777c8dfb6fdf08366c7192d67df35504cbfa827ec9169a74f6305874af2f03",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "website/docs/automation/continuousdelivery/codepipeline/deploy_application.md",
+        "website/docs/automation/controlplanes/ack/configure-application.md",
+        "website/docs/automation/controlplanes/ack/how-it-works.md",
+        "website/docs/automation/controlplanes/ack/provision-resources.md",
+        "website/docs/automation/controlplanes/crossplane/compositions/claims.md",
+        "website/docs/automation/controlplanes/crossplane/compositions/creating-a-composition.md",
+        "website/docs/automation/controlplanes/crossplane/compositions/testing.md",
+        "website/docs/automation/controlplanes/crossplane/configure-application.md",
+        "website/docs/automation/controlplanes/crossplane/how-it-works.md",
+        "website/docs/automation/controlplanes/crossplane/resources.md",
+        "website/docs/automation/controlplanes/kro/cloud-dynamodb.md",
+        "website/docs/automation/controlplanes/kro/introduction.md",
+        "website/docs/automation/controlplanes/kro/provision-resources.md",
+        "website/docs/automation/gitops/argocd/app-of-apps/deploy_applications.md",
+        "website/docs/automation/gitops/argocd/deploy_application.md",
+        "website/docs/automation/gitops/flux/deploy_application.md",
+        "website/docs/fundamentals/compute/fargate/scaling.md",
+        "website/docs/fundamentals/compute/fargate/scheduling.md",
+        "website/docs/fundamentals/compute/fargate/sizing.md",
+        "website/docs/fundamentals/compute/karpenter/configure.md",
+        "website/docs/fundamentals/compute/karpenter/consolidation.md",
+        "website/docs/fundamentals/compute/karpenter/node-provisioning.md",
+        "website/docs/fundamentals/compute/karpenter/setup-provisioner.md",
+        "website/docs/fundamentals/compute/managed-node-groups/basics/affinity/index.md",
+        "website/docs/fundamentals/compute/managed-node-groups/basics/index.md",
+        "website/docs/fundamentals/compute/managed-node-groups/basics/upgrades/index.md",
+        "website/docs/fundamentals/compute/managed-node-groups/cluster-autoscaler/install.md",
+        "website/docs/fundamentals/compute/managed-node-groups/cluster-autoscaler/overprovisioning/scaling.md",
+        "website/docs/fundamentals/compute/managed-node-groups/cluster-autoscaler/overprovisioning/setting-up.md",
+        "website/docs/fundamentals/compute/managed-node-groups/cluster-autoscaler/test-ca.md",
+        "website/docs/fundamentals/compute/managed-node-groups/graviton/configuring-graviton.md",
+        "website/docs/fundamentals/compute/managed-node-groups/graviton/scheduling-graviton.md",
+        "website/docs/fundamentals/compute/managed-node-groups/spot/create-spot-capacity.md",
+        "website/docs/fundamentals/compute/managed-node-groups/spot/spot-workload.md",
+        "website/docs/fundamentals/exposing/gateway-api/canary.md",
+        "website/docs/fundamentals/exposing/gateway-api/exposing-ui.md",
+        "website/docs/fundamentals/exposing/gateway-api/introduction.md",
+        "website/docs/fundamentals/exposing/gateway-api/path-based-routing.md",
+        "website/docs/fundamentals/exposing/ingress/adding-ingress.md",
+        "website/docs/fundamentals/exposing/ingress/external-dns.md",
+        "website/docs/fundamentals/exposing/ingress/introduction.md",
+        "website/docs/fundamentals/exposing/ingress/multiple-ingress.md",
+        "website/docs/fundamentals/exposing/ingress/pod-readiness-gate.md",
+        "website/docs/fundamentals/exposing/loadbalancer/adding-lb.md",
+        "website/docs/fundamentals/exposing/loadbalancer/introduction.md",
+        "website/docs/fundamentals/exposing/loadbalancer/ip-mode.md",
+        "website/docs/fundamentals/storage/ebs/ebs-csi-driver.md",
+        "website/docs/fundamentals/storage/ebs/statefulset-with-ebs.md",
+        "website/docs/fundamentals/storage/ebs/statefulset.md",
+        "website/docs/fundamentals/storage/efs/deployment-with-efs.md",
+        "website/docs/fundamentals/storage/efs/efs-csi-driver.md",
+        "website/docs/fundamentals/storage/efs/existing-architecture.md",
+        "website/docs/fundamentals/storage/fsx-for-lustre/deployment-with-fsxl.md",
+        "website/docs/fundamentals/storage/fsx-for-lustre/existing-architecture.md",
+        "website/docs/fundamentals/storage/fsx-for-lustre/fsxl-csi-driver.md",
+        "website/docs/fundamentals/storage/fsx-for-netapp-ontap/deployment-with-fsxn.md",
+        "website/docs/fundamentals/storage/fsx-for-netapp-ontap/existing-architecture.md",
+        "website/docs/fundamentals/storage/fsx-for-netapp-ontap/fsxn-csi-driver.md",
+        "website/docs/fundamentals/storage/fsx-for-openzfs/deployment-with-fsxz.md",
+        "website/docs/fundamentals/storage/fsx-for-openzfs/existing-architecture.md",
+        "website/docs/fundamentals/storage/fsx-for-openzfs/fsxz-csi-driver.md",
+        "website/docs/fundamentals/storage/mountpoint-s3/deployment-with-mountpoint-for-amazon-s3.md",
+        "website/docs/fundamentals/storage/mountpoint-s3/existing-architecture.md",
+        "website/docs/fundamentals/storage/mountpoint-s3/mountpoint-s3-csi-driver.md",
+        "website/docs/fundamentals/storage/s3-files/deployment-with-s3-files.md",
+        "website/docs/fundamentals/storage/s3-files/existing-architecture.md",
+        "website/docs/fundamentals/storage/s3-files/s3-files-csi-driver.md",
+        "website/docs/fundamentals/workloads/cluster-proportional-autoscaler/autoscaling-coredns-usecase.md",
+        "website/docs/fundamentals/workloads/cluster-proportional-autoscaler/install.md",
+        "website/docs/fundamentals/workloads/horizontal-pod-autoscaler/configure-hpa.md",
+        "website/docs/fundamentals/workloads/horizontal-pod-autoscaler/metric-server.md",
+        "website/docs/fundamentals/workloads/keda/install-keda.md",
+        "website/docs/fundamentals/workloads/keda/test-keda.md",
+        "website/docs/introduction/basics/configuration/configmaps/index.md",
+        "website/docs/introduction/basics/namespaces/index.md",
+        "website/docs/introduction/basics/pods/index.md",
+        "website/docs/introduction/basics/services/index.md",
+        "website/docs/introduction/basics/workload-management/daemonsets.md",
+        "website/docs/introduction/basics/workload-management/deployments.md",
+        "website/docs/introduction/basics/workload-management/jobs.md",
+        "website/docs/introduction/basics/workload-management/statefulsets.md",
+        "website/docs/introduction/getting-started/finish.md",
+        "website/docs/introduction/getting-started/first.md",
+        "website/docs/introduction/getting-started/index.md",
+        "website/docs/introduction/helm/index.md",
+        "website/docs/introduction/kustomize/index.md",
+        "website/docs/introduction/setup/your-account/using-terraform.md",
+        "website/docs/observability/container-insights/visualize-application-metrics-cloudwatch.md",
+        "website/docs/observability/high-availability/02-pod-failure.md",
+        "website/docs/observability/kubecost/introduction.md",
+        "website/docs/observability/logging/pod-logging/fluent-bit-cloudwatch.md",
+        "website/docs/observability/open-source-metrics/accessing-grafana.md",
+        "website/docs/observability/open-source-metrics/adot.md",
+        "website/docs/observability/open-source-metrics/application-metrics.md",
+        "website/docs/observability/opensearch/events.md",
+        "website/docs/observability/opensearch/pod-logs.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b"
+        },
+        "notice_files": [
+          {
+            "path": "NOTICE",
+            "sha256": "d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287"
+          },
+          {
+            "path": "README.md",
+            "sha256": "9fe5f91ed1e99531b30f1b42b27c2bb81d664a49aae73216d28500bf6bb1fdee"
+          }
+        ],
+        "attribution": "Amazon.com, Inc. or its affiliates and Amazon EKS Workshop contributors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "vendor_documentation",
+      "parser": {
+        "parser_id": "markdown_shell",
+        "sha256": "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "options": {
+          "mode": "fenced_lines",
+          "allowed_utilities": [
+            "aws",
+            "kubectl",
+            "helm",
+            "terraform"
+          ]
+        }
+      }
+    },
+    {
+      "origin_id": "docker-cli-docs",
+      "repository": "docker/cli",
+      "commit": "5e7b585d539ef4051491c48628f5f02a659209b5",
+      "tree_digest": "48e714516920f6d1a0a0d0eadd6e9b4b8ee3c383d8ebb10f55f499e4cae91236",
+      "file_selector": "markdown_files",
+      "included_paths": [
+        "docs/reference/commandline/container_ls.md",
+        "docs/reference/commandline/container_prune.md",
+        "docs/reference/commandline/image_ls.md",
+        "docs/reference/commandline/image_prune.md",
+        "docs/reference/commandline/system_df.md",
+        "docs/reference/commandline/system_prune.md",
+        "docs/reference/commandline/volume_ls.md",
+        "docs/reference/commandline/volume_prune.md"
+      ],
+      "rights": {
+        "license_id": "Apache-2.0",
+        "license_file": {
+          "path": "LICENSE",
+          "sha256": "2d81ea060825006fc8f3fe28aa5dc0ffeb80faf325b612c955229157b8c10dc0"
+        },
+        "notice_files": [
+          {
+            "path": "AUTHORS",
+            "sha256": "4c58e13acbeafc2e56e3662bb8a3e7a687a08545b0b35ebe3f9a7945ff2d971f"
+          },
+          {
+            "path": "NOTICE",
+            "sha256": "a8c869fbda819afb8d80e0ac19bac52e766bc6c19cb38cf94f52d64c4be2aab6"
+          },
+          {
+            "path": "README.md",
+            "sha256": "455e8580e7f49de89b0b1983489973e4f578c17f3c2e75f9b587c7a6c17ae5b2"
+          }
+        ],
+        "attribution": "Docker, Inc. and Docker CLI contributors"
+      },
+      "source_type": "official_documentation",
+      "provenance_type": "vendor_documentation",
+      "parser": {
+        "parser_id": "markdown_shell",
+        "sha256": "fa11020e7de0fc178fe59e2e99e2b1b01e3d00148b8d2f871a1032535a5dd991",
+        "options": {
+          "mode": "fenced_lines",
+          "allowed_utilities": [
+            "docker"
+          ]
         }
       }
     }
