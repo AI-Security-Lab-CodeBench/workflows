@@ -166,15 +166,19 @@ def repository_documents(
         if any(indexed.get(str(row["source_id"])) != row for row in catalog_files(dump)):
             raise IntegrityError("Stack Overflow snapshot differs from the corpus catalog")
         counts: Counter[str] = Counter()
-        for answer, document in capture_answers(dump, run, settings.maximum_file_bytes, counts):
+        pages: list[str] = []
+        for answer, document in capture_answers(dump, run, settings.maximum_file_bytes, counts, pages):
             rows.append(document)
             captures.append(CapturedSource(
                 source_id=answer.source_id, origin_id=dump.origin_id, answer=answer,
                 sha256=str(document["sha256"]), capture_key=f"answers/{document['sha256']}",
                 size=len(str(document["content"]).encode()), response_status=None, cache_hit=False,
-                acquired_via="quarterly_dump", retrieved_at=str(document["retrieved_at"]),
+                acquired_via="public_api" if answer.api_page else "quarterly_dump",
+                retrieved_at=str(document["retrieved_at"]),
             ).model_dump(mode="json"))
         observations["answer_counts"] = {key: value for key, value in counts.items()}
+        if pages:
+            observations["public_pages"] = list[JsonValue](pages)
     return record_receipt(
         validated_frame(rows, SourceDocumentsTable),
         receipt.follow(run, "source_documents", observations),
@@ -314,6 +318,8 @@ def repository_candidates(
                 "origins": receipt.observations["origins"],
                 "candidates": evidence,
                 "no_extractable_examples": empty,
+                **({"public_pages": receipt.observations["public_pages"]}
+                   if "public_pages" in receipt.observations else {}),
             },
         ).model_copy(update={"upstream": (receipt.digest, adapter_receipt.digest)}),
         run,

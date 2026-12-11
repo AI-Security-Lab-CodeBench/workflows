@@ -1,3 +1,4 @@
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Literal, Self
 
@@ -49,20 +50,47 @@ class PostsFile(RepositoryModel):
         return f"https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/posts/{self.name}"
 
 
+class PublicAnswers(RepositoryModel):
+    start: date
+    end_exclusive: date
+    maximum_pages: int = Field(ge=1, le=25, strict=True)
+
+    @model_validator(mode="after")
+    def check_range(self) -> Self:
+        if not 0 < (self.end_exclusive - self.start).days <= 31:
+            raise ValueError("Public answers require a bounded activity window of 1–31 UTC days")
+        return self
+
+    @property
+    def url(self) -> str:
+        start = int(datetime.combine(self.start, time.min, UTC).timestamp())
+        stop = int(datetime.combine(self.end_exclusive, time.min, UTC).timestamp())
+        return (
+            "https://api.stackexchange.com/2.3/answers?site=stackoverflow&filter=withbody"
+            f"&sort=activity&order=asc&min={start}&max={stop-1}&pagesize=100"
+        )
+
+
 class AnswerDump(RepositoryModel):
     origin_id: Literal["stackoverflow"] = "stackoverflow"
     snapshot: str = Field(pattern=r"^20[0-9]{2}-Q[1-4]$")
     files: tuple[PostsFile, ...] = Field(min_length=1)
     minimum_score: int = Field(ge=0, strict=True)
     parser: AnswerParser
+    public_answers: PublicAnswers | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_files(self) -> Self:
         names = {item.name for item in self.files}
-        if len(names) != len(self.files) or ("Posts.xml" in names and len(names) != 1):
+        if (len(names) != len(self.files) or len({item.sha256 for item in self.files}) != len(names)
+                or ("Posts.xml" in names and len(names) != 1)):
             raise ValueError("Select Posts.xml or unique yearly Parquet shards, never both")
         if "Posts.xml" not in names and self.snapshot != "2024-Q1":
             raise ValueError("The ClickHouse mirror is the April 2024 snapshot")
+        if self.public_answers:
+            start = self.public_answers.start
+            if f"{start.year}-Q{1 + (start.month-1)//3}" <= self.snapshot:
+                raise ValueError("Public answer activity must follow the quarterly snapshot")
         self.parser.runtime()
         return self
 

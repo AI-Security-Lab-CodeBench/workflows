@@ -13,7 +13,20 @@ _PROMPT = re.compile(r"^[ \t]*\$[ \t]+")
 _UNSUPPORTED = re.compile(r"[<>`|;&\x00]|\$\(|\.\.\.|…|\{\{|\\$|(?:^|\s)#")
 _SECRET = re.compile(r"(?i)(?:--?(?:password|token|secret|access-key)(?:=|\s)|://[^\s/]+@)")
 _BLOCK = re.compile(r"<pre(?:\s[^>]*)?>\s*$", re.IGNORECASE)
-_PROSE = re.compile(r"\s(?:this|the|your|and|instead|would|should|will)\s", re.IGNORECASE)
+_PROSE = re.compile(r"\s(?:this|the|your|and|or|instead|would|should|will)\s", re.IGNORECASE)
+_CONTINUATION = re.compile(r"(?<=[ \t])\\\r?\n(?=[ \t]+\S)")
+
+
+def _lines(block: str) -> Iterator[tuple[int, str]]:
+    """Keep offsets in rendered HTML, including the complete physical continuation lines."""
+    offset = 0
+    for boundary in re.finditer(r"\r?\n", block):
+        if boundary.start() and _CONTINUATION.match(block, boundary.start() - 1):
+            continue
+        yield offset, block[offset:boundary.start()]
+        offset = boundary.end()
+    if offset < len(block):
+        yield offset, block[offset:]
 
 
 def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[CanonicalSourceRow]:
@@ -24,8 +37,7 @@ def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[
         assert isinstance(body, str)
         for match in _CODE.finditer(body):
             block = match[1]
-            lines = block.splitlines(keepends=True)
-            console = any(_PROMPT.match(line) for line in lines)
+            console = any(_PROMPT.match(line) for line in block.splitlines())
             before = body[:match.start()]
             inline = not _BLOCK.search(before)
             paragraphs = _PARAGRAPH.findall(before[-2000:])
@@ -35,17 +47,18 @@ def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[
                 left, right = before.rfind("<p>"), body.find("</p>", match.end())
                 if left > before.rfind("</p>") and right != -1:
                     description = unescape(re.sub(r"<[^>]*>", "", body[left:right]))
-            offset = match.start(1)
             continued = False
-            for line in lines:
+            for offset, line in _lines(block):
                 prompt = _PROMPT.match(line)
                 raw = line[prompt.end() if prompt else 0:].strip()
-                start = offset + line.find(raw)
-                offset += len(line)
-                previous, continued = continued, raw.endswith(("\\", "|", "&"))
+                start = match.start(1) + offset + line.find(raw)
+                previous, continued = continued, raw.endswith(("\\", "|", "&", "&amp;"))
                 if previous or continued or (console and not prompt) or not raw or len(raw) > 1024:
                     continue
-                command = unescape(raw).strip()
+                joined = _CONTINUATION.sub("", raw)
+                command = unescape(joined).strip()
+                if "\n" in command or "\r" in command:
+                    continue
                 if not command or _UNSUPPORTED.search(command) or _SECRET.search(command) or _PROSE.search(command):
                     continue
                 if command.split(maxsplit=1)[0] not in utilities:
@@ -64,6 +77,7 @@ def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[
                     source_position=f"document; characters {start}:{start + len(raw)}",
                     transformations=[
                         "Stack Overflow inline code" if inline else "Stack Overflow code block",
-                        *(["HTML entity decoding"] if raw != command else []),
+                        *(["Shell line continuation"] if raw != joined else []),
+                        *(["HTML entity decoding"] if joined != command else []),
                     ],
                 )

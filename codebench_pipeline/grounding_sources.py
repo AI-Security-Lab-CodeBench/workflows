@@ -150,10 +150,16 @@ class RepositoryBranchEvidence:
         if answer := source.answer:
             dump = self.config.stackoverflow
             observed = self.receipt.observations["origins"]
+            pages = self.receipt.observations.get("public_pages")
             if (
                 self.receipt.branch != "dataset" or dump is None or source.origin_id != dump.origin_id
                 or not isinstance(observed, dict) or observed.get(dump.origin_id) != dump.model_dump(mode="json")
-                or answer.file_sha256 not in {item.sha256 for item in dump.files}
+                or (answer.api_page is None and answer.file_sha256 not in {item.sha256 for item in dump.files})
+                or (answer.api_page is not None and (
+                    not dump.public_answers or not isinstance(pages, list)
+                    or not answer.api_page <= len(pages) <= dump.public_answers.maximum_pages
+                    or pages[answer.api_page - 1] != answer.file_sha256
+                ))
                 or answer.score < dump.minimum_score
                 or source.capture_key != f"answers/{source.capture_sha256}"
                 or (source.source_id, source.source_url, source.license, source.attribution)
@@ -166,7 +172,7 @@ class RepositoryBranchEvidence:
                 TRANSFORM_OPTIONS.validate_json(adapter.transform.options_json),
             )
             identity = sha256(f"{source.source_id}\n{row.source_position}\n{row.command}".encode()).hexdigest()
-            if original_id != identity or not any(
+            if original_id != identity or row.util != row.command.split(maxsplit=1)[0] or not any(
                 (ex.command, ex.source_position, ex.context, ex.transformations)
                 == (row.command, row.source_position, row.context, row.transformations)
                 for ex in repository_rows(body.decode(), adapter, context)
