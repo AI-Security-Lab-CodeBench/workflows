@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shlex
+from collections import Counter
 from http.client import HTTPException
 
 from pandera.typing import DataFrame
@@ -23,6 +24,7 @@ from codebench_pipeline.dataset_records import CandidateRecord
 from codebench_pipeline.repository_acquisition import (
     CAPTURED_SOURCES,
     CATALOG_SOURCES,
+    CapturedSource,
     CaptureRuntime,
     capture_sources,
     catalog_origin,
@@ -47,6 +49,7 @@ from codebench_pipeline.repository_receipts import (
 )
 from codebench_pipeline.repository_tree import raw_url
 from codebench_pipeline.source_transform_contract import TRANSFORM_OPTIONS, TransformContext
+from codebench_pipeline.stackoverflow_dump import capture_answers, catalog_files
 from codebench_pipeline.stage_implementation import ImplementationSource
 from codebench_pipeline.storage import IntegrityError
 
@@ -99,6 +102,9 @@ def repository_catalog(
                     "rationale": source.exclusion or origin.use,
                 }
             )
+    if dump := settings.stackoverflow:
+        rows.extend(catalog_files(dump))
+        origins[dump.origin_id] = dump.model_dump(mode="json")
     return record_receipt(
         validated_frame(rows, SourceCatalogTable),
         RepositoryReceipt(
@@ -155,11 +161,23 @@ def repository_documents(
                 }
             )
             captures.append(capture.model_dump(mode="json"))
+    observations: dict[str, JsonValue] = {"origins": receipt.observations["origins"], "captures": captures}
+    if dump := settings.stackoverflow:
+        if any(indexed.get(str(row["source_id"])) != row for row in catalog_files(dump)):
+            raise IntegrityError("Stack Overflow snapshot differs from the corpus catalog")
+        counts: Counter[str] = Counter()
+        for answer, document in capture_answers(dump, run, settings.maximum_file_bytes, counts):
+            rows.append(document)
+            captures.append(CapturedSource(
+                source_id=answer.source_id, origin_id=dump.origin_id, answer=answer,
+                sha256=str(document["sha256"]), capture_key=f"answers/{document['sha256']}",
+                size=len(str(document["content"]).encode()), response_status=None, cache_hit=False,
+                acquired_via="quarterly_dump", retrieved_at=str(document["retrieved_at"]),
+            ).model_dump(mode="json"))
+        observations["answer_counts"] = {key: value for key, value in counts.items()}
     return record_receipt(
         validated_frame(rows, SourceDocumentsTable),
-        receipt.follow(
-            run, "source_documents", {"origins": receipt.observations["origins"], "captures": captures}
-        ),
+        receipt.follow(run, "source_documents", observations),
         run,
     )
 
@@ -283,6 +301,7 @@ def repository_candidates(
                 "source_span": source_span(text, row.source_position).model_dump(mode="json"),
                 "license": document["license"],
                 "attribution": document["attribution"],
+                **({"answer": capture.answer.model_dump(mode="json")} if capture.answer else {}),
             }
         if len(rows) == previous_count:
             empty.append(source_id)

@@ -7,7 +7,7 @@ from http.client import HTTPException
 from pathlib import PurePosixPath
 from typing import Literal
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from codebench_pipeline.collection_stage_settings import RepositoryCaptureOrigin
 from codebench_pipeline.repository_config import Commit, RepositoryModel, RepositoryOriginScope
@@ -24,6 +24,7 @@ from codebench_pipeline.repository_tree import (
     undeclared_notices,
     validate_tree,
 )
+from codebench_pipeline.stackoverflow_dump import Answer
 from codebench_pipeline.storage import IntegrityError
 from scripts.dataset_schema import SECRET_PATTERNS
 
@@ -40,14 +41,15 @@ class CatalogSource(RepositoryModel):
 class CapturedSource(RepositoryModel):
     source_id: str
     origin_id: str
-    git_blob_sha1: str
+    git_blob_sha1: str = Field(default="", exclude_if=lambda value: not value)
+    answer: Answer | None = Field(default=None, exclude_if=lambda value: value is None)
     sha256: str
     capture_key: str
     size: int
     response_status: int | None
     cache_hit: bool
     acquired_via: Literal[
-        "https", "repository_cache", "verified_prepared_cache", "v2_cache", "verified_v1_cache"
+        "https", "repository_cache", "verified_prepared_cache", "v2_cache", "verified_v1_cache", "quarterly_dump"
     ] = "https"
     retrieved_at: str
 

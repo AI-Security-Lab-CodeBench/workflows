@@ -1,5 +1,23 @@
 {
-  "refresh_revision": "cat3-repository-collection-7",
+  "refresh_revision": "cat3-repository-collection-8",
+  "stackoverflow": {
+    "snapshot": "2024-Q1",
+    "files": [
+      {"name": "2024.parquet", "size": 338404102, "sha256": "618588574839ca88eebbc1bdcc9ed61bc4cc879819c2bd1e641eb54a1ea1d7be"}
+    ],
+    "minimum_score": 0,
+    "parser": {
+      "parser_id": "stackoverflow_answers",
+      "sha256": "ebe330b826b5fa45ac7bca89a690c6110d5a950ead471cf037b086f176ea05cc",
+      "utilities": [
+        "aws", "az", "gcloud", "gsutil", "terraform", "tofu", "pulumi", "cdk", "sam",
+        "serverless", "sst", "kubectl", "helm", "oc", "eksctl", "kind", "k3d", "minikube",
+        "kops", "docker", "docker-compose", "podman", "podman-compose", "buildah", "incus",
+        "crictl", "skopeo", "nerdctl", "psql", "mysql", "redis-cli", "dropdb", "rclone",
+        "mc", "oci", "b2", "vercel", "netlify", "fly", "railway", "wrangler", "kamal", "argocd"
+      ]
+    }
+  },
   "origins": [
     {
       "origin_id": "cheat",

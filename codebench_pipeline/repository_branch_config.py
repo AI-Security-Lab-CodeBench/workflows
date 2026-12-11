@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import ConfigDict, Field, RootModel, model_validator
 from pydantic_core import PydanticCustomError
@@ -27,13 +27,44 @@ from codebench_pipeline.repository_config import (
     selector_format,
 )
 from codebench_pipeline.repository_etl import (
+    AnswerParser,
     RepositoryParser,
     RepositoryParserId,
     repository_parser_transform,
     reviewed_parser,
 )
 from codebench_pipeline.source_transform_contract import TRANSFORM_OPTIONS, SourceTransformConfig
-from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.storage import IntegrityError, digest, fingerprint
+
+
+class PostsFile(RepositoryModel):
+    name: str = Field(pattern=r"^(Posts\.xml|20[0-9]{2}\.parquet)$")
+    sha256: Digest
+    size: int = Field(gt=0, strict=True)
+
+    @property
+    def url(self) -> str:
+        if self.name == "Posts.xml":
+            return "https://stackoverflow.com/help/data-dumps"
+        return f"https://datasets-documentation.s3.eu-west-3.amazonaws.com/stackoverflow/parquet/posts/{self.name}"
+
+
+class AnswerDump(RepositoryModel):
+    origin_id: Literal["stackoverflow"] = "stackoverflow"
+    snapshot: str = Field(pattern=r"^20[0-9]{2}-Q[1-4]$")
+    files: tuple[PostsFile, ...] = Field(min_length=1)
+    minimum_score: int = Field(ge=0, strict=True)
+    parser: AnswerParser
+
+    @model_validator(mode="after")
+    def check_files(self) -> Self:
+        names = {item.name for item in self.files}
+        if len(names) != len(self.files) or ("Posts.xml" in names and len(names) != 1):
+            raise ValueError("Select Posts.xml or unique yearly Parquet shards, never both")
+        if "Posts.xml" not in names and self.snapshot != "2024-Q1":
+            raise ValueError("The ClickHouse mirror is the April 2024 snapshot")
+        self.parser.runtime()
+        return self
 
 
 def check_origin_identities(origins: tuple[RepositoryOriginIdentity, ...]) -> None:
@@ -88,6 +119,7 @@ class _RepositoryBranchDeclaration[Origin: DeclaredRepositoryOrigin](RepositoryM
     origins: tuple[Origin, ...] = Field(min_length=1)
     maximum_file_bytes: MaximumFileBytes = Field(default=DEFAULT_MAXIMUM_FILE_BYTES, strict=True)
     capture_workers: CaptureWorkers = Field(default=DEFAULT_CAPTURE_WORKERS, strict=True)
+    stackoverflow: AnswerDump | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_origins(self) -> Self:
@@ -101,6 +133,7 @@ class _RepositoryBranchDeclaration[Origin: DeclaredRepositoryOrigin](RepositoryM
             selected_origins=tuple(origin.runtime() for origin in self.origins),
             maximum_file_bytes=self.maximum_file_bytes,
             workers=self.capture_workers,
+            stackoverflow=self.stackoverflow,
         )
 
 
@@ -198,6 +231,7 @@ class RepositoryBranchRuntime(RepositorySettings):
     branch: RepositoryBranch
     declaration_revision: RepositoryId
     selected_origins: tuple[RepositoryOrigin, ...]
+    stackoverflow: AnswerDump | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_branch(self) -> Self:
@@ -205,6 +239,10 @@ class RepositoryBranchRuntime(RepositorySettings):
             raise IntegrityError(
                 f"Repository origin provenance or scope differs from the {self.branch} branch"
             )
+        if self.stackoverflow and (self.branch != "dataset" or any(
+            origin.origin_id == self.stackoverflow.origin_id for origin in self.selected_origins
+        )):
+            raise IntegrityError("Stack Overflow requires a distinct dataset origin")
         return self
 
     def origins(self, branch: RepositoryBranch) -> tuple[RepositoryOrigin, ...]:
@@ -213,10 +251,21 @@ class RepositoryBranchRuntime(RepositorySettings):
         return self.selected_origins
 
     def branch_digest(self, branch: RepositoryBranch) -> str:
-        return self.digest_for_origins(branch, self.origins(branch))
+        base = self.digest_for_origins(branch, self.origins(branch))
+        if self.stackoverflow is None:
+            return base
+        return fingerprint({
+            "repositories": base,
+            "stackoverflow": self.stackoverflow.model_dump(mode="json"),
+            "reader": digest(Path(__file__).with_name("stackoverflow_dump.py")),
+        })
 
 
 type RepositoryAcquisitionConfig = RepositoryBranchRuntime | RepositoryConfig
+
+
+def answer_dump(config: RepositoryAcquisitionConfig) -> AnswerDump | None:
+    return config.stackoverflow if isinstance(config, RepositoryBranchRuntime) else None
 
 
 def load_repository_branch(path: Path) -> RepositoryBranchDeclaration:
