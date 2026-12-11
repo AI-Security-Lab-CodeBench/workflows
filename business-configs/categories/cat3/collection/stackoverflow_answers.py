@@ -14,6 +14,7 @@ _UNSUPPORTED = re.compile(r"[<>`|;&\x00]|\$\(|\.\.\.|…|\{\{|\\$|(?:^|\s)#")
 _SECRET = re.compile(r"(?i)(?:--?(?:password|token|secret|access-key)(?:=|\s)|://[^\s/]+@)")
 _BLOCK = re.compile(r"<pre(?:\s[^>]*)?>\s*$", re.IGNORECASE)
 _PROSE = re.compile(r"\s(?:this|the|your|and|or|instead|would|should|will)\s", re.IGNORECASE)
+_PLACEHOLDER = re.compile(r"(?:^|[\s=/])(?:\[[A-Za-z][\w ./-]*\]|\{[A-Za-z][\w ./-]*\})")
 _CONTINUATION = re.compile(r"(?<=[ \t])\\\r?\n(?=[ \t]+\S)")
 
 
@@ -61,7 +62,7 @@ def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[
                     continue
                 if not command or _UNSUPPORTED.search(command) or _SECRET.search(command) or _PROSE.search(command):
                     continue
-                if command.split(maxsplit=1)[0] not in utilities:
+                if command.split(maxsplit=1)[0] not in utilities or _PLACEHOLDER.search(command):
                     continue
                 try:
                     words = shlex.split(command)

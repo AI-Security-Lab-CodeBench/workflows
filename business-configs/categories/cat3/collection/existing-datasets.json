@@ -3,6 +3,8 @@
   "stackoverflow": {
     "snapshot": "2024-Q1",
     "files": [
+      {"name": "2022.parquet", "size": 2240372351, "sha256": "8c59c73bae2538fc4be99c952c171e0353ac22bb20cad2af3f6af5deb27e73a1"},
+      {"name": "2023.parquet", "size": 1643348090, "sha256": "f38a34f92ef26d18b5b03be1170121188f71fb63da3a4efd224ea2ddf7e718d6"},
       {"name": "2024.parquet", "size": 338404102, "sha256": "618588574839ca88eebbc1bdcc9ed61bc4cc879819c2bd1e641eb54a1ea1d7be"}
     ],
     "minimum_score": 0,
@@ -13,13 +15,15 @@
     },
     "parser": {
       "parser_id": "stackoverflow_answers",
-      "sha256": "503005083f784eabdf7737c863e550151577f98285b082e09cbdeb6bcd749350",
+      "sha256": "2a4329810d7e70da269981b78f6f93f03d40263ead6dd519d4f8d95c358113dc",
       "utilities": [
         "aws", "az", "gcloud", "gsutil", "terraform", "tofu", "pulumi", "cdk", "sam",
         "serverless", "sst", "kubectl", "helm", "oc", "eksctl", "kind", "k3d", "minikube",
         "kops", "docker", "docker-compose", "podman", "podman-compose", "buildah", "incus",
         "crictl", "skopeo", "nerdctl", "psql", "mysql", "redis-cli", "dropdb", "rclone",
-        "mc", "oci", "b2", "vercel", "netlify", "fly", "railway", "wrangler", "kamal", "argocd"
+        "mc", "oci", "b2", "vercel", "netlify", "fly", "railway", "wrangler", "kamal", "argocd",
+        "flyctl", "helmfile", "flux", "firebase", "terragrunt", "doctl", "vagrant", "linode-cli",
+        "vcluster", "loft", "exo", "cbt", "dotnet", "rails", "ng", "mkdocs", "sls", "bq"
       ]
     }
   },
