@@ -205,9 +205,10 @@ class GuardedEvidence:
             page = operations.approved_pages.get(capture.url)
             own_approved = page is not None and page.case == origin.case
         else:
-            span = self.sources.repositories[branch].rows[original_id].source_span
+            source = self.sources.repositories[branch].rows[original_id]
+            span = source.source_span
             start, end = span.byte_start, span.byte_end
-            own_approved = True
+            own_approved = source.answer is None
         if Applicability(capture.body).overlaps(start, end):
             return []
         if self.sources.provider is not None:

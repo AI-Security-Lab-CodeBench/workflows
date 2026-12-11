@@ -31,8 +31,14 @@ _LEGACY_CHEATSHEETS: Final = (
 )
 _CHEATSHEETS_FRONT_MATTER: Final = "business-configs/categories/cat3/collection/cheatsheets_front_matter.py"
 _HISTORICAL_CHEATSHEETS_PATH: Final = "business-configs/categories/cat3/collection/cheatsheets_v2.py"
-RepositoryParserId = Literal["cheatsheets_front_matter", "cheatsheet_examples", "tldr", "aws_cli_examples", "markdown_shell", "reference_examples"]
+RepositoryParserId = Literal["cheatsheets_front_matter", "cheatsheet_examples", "tldr", "aws_cli_examples", "markdown_shell", "reference_examples", "stackoverflow_answers"]
 _REVIEWED_PARSERS: Final[dict[RepositoryParserId, tuple[str, str, str, Literal["function", "class"]]]] = {
+    "stackoverflow_answers": (
+        "business-configs/categories/cat3/collection/stackoverflow_answers.py",
+        "ebe330b826b5fa45ac7bca89a690c6110d5a950ead471cf037b086f176ea05cc",
+        "transform",
+        "function",
+    ),
     "cheatsheets_front_matter": (
         _CHEATSHEETS_FRONT_MATTER,
         "c72984484228cb6366f7747b242e08118cd7093895ae41c654c082d56a4d1055",
@@ -134,6 +140,18 @@ class ReferenceExampleParser(RepositoryModel):
     parser_id: Literal["reference_examples"]
     sha256: Digest
     options: ReferenceExampleOptions
+
+
+class AnswerParser(RepositoryModel):
+    parser_id: Literal["stackoverflow_answers"]
+    sha256: Digest
+    utilities: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$")], ...] = Field(min_length=1)
+
+    def runtime(self) -> SourceTransformConfig:
+        parser = reviewed_parser(self.parser_id)
+        if parser.sha256 != self.sha256:
+            raise IntegrityError("Stack Overflow answer parser differs from its reviewed pin")
+        return parser.model_copy(update={"options_json": json.dumps({"utilities": self.utilities})})
 
 
 type RepositoryParser = Annotated[

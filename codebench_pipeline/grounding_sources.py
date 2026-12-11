@@ -4,7 +4,7 @@ from hashlib import sha256
 from typing import Final, assert_never
 
 import pandas as pd
-from pydantic import JsonValue, TypeAdapter
+from pydantic import Field, JsonValue, TypeAdapter
 
 from codebench_pipeline.collection_config import DeclaredCollection
 from codebench_pipeline.dataset_records import CandidateRecord
@@ -27,9 +27,11 @@ from codebench_pipeline.labeling_stage_settings import (
 )
 from codebench_pipeline.models import Digest
 from codebench_pipeline.repository_config import check_path
-from codebench_pipeline.repository_etl import SourceSpan, source_span
+from codebench_pipeline.repository_etl import SourceSpan, authorize_adapter, repository_rows, source_span
 from codebench_pipeline.repository_receipts import RepositoryReceipt, RepositoryRun, canonical
 from codebench_pipeline.repository_tree import tree_url
+from codebench_pipeline.source_transform_contract import TRANSFORM_OPTIONS, TransformContext
+from codebench_pipeline.stackoverflow_dump import Answer
 from codebench_pipeline.storage import IntegrityError, fingerprint
 
 BRANCH_METADATA: Final = TypeAdapter(dict[str, dict[str, JsonValue]])
@@ -71,6 +73,7 @@ class RepositoryCandidate(GroundingRecord):
     source_span: SourceSpan
     license: str
     attribution: str
+    answer: Answer | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 REPOSITORY_CANDIDATES: Final = TypeAdapter(dict[str, RepositoryCandidate])
@@ -128,11 +131,8 @@ class RepositoryBranchEvidence:
 
     def candidate(self, row: CandidateRecord, original_id: str, run: RepositoryRun) -> CandidateCapture:
         source = self.rows[original_id]
-        origin = self.current_origin(source.origin_id)
         if (
-            origin.license_id != source.license
-            or origin.attribution != source.attribution
-            or (row.source_id, row.source_url, row.source_position)
+            (row.source_id, row.source_url, row.source_position)
             != (f"{self.receipt.branch}:{source.source_id}", source.source_url, source.source_position)
         ):
             raise IntegrityError("Candidate provenance differs from its current repository authorization")
@@ -147,6 +147,39 @@ class RepositoryBranchEvidence:
         ):
             raise IntegrityError("Repository candidate span is outside its verified capture")
         span = body[start:end].decode()
+        if answer := source.answer:
+            dump = self.config.stackoverflow
+            observed = self.receipt.observations["origins"]
+            if (
+                self.receipt.branch != "dataset" or dump is None or source.origin_id != dump.origin_id
+                or not isinstance(observed, dict) or observed.get(dump.origin_id) != dump.model_dump(mode="json")
+                or answer.file_sha256 not in {item.sha256 for item in dump.files}
+                or answer.score < dump.minimum_score
+                or source.capture_key != f"answers/{source.capture_sha256}"
+                or (source.source_id, source.source_url, source.license, source.attribution)
+                != (answer.source_id, answer.url, answer.content_license, answer.attribution)
+            ):
+                raise IntegrityError("Answer differs from the authorized Stack Overflow snapshot")
+            adapter = authorize_adapter(dump.parser.runtime())
+            context = TransformContext(
+                source.source_id, source.source_url, source.capture_sha256,
+                TRANSFORM_OPTIONS.validate_json(adapter.transform.options_json),
+            )
+            identity = sha256(f"{source.source_id}\n{row.source_position}\n{row.command}".encode()).hexdigest()
+            if original_id != identity or not any(
+                (ex.command, ex.source_position, ex.context, ex.transformations)
+                == (row.command, row.source_position, row.context, row.transformations)
+                for ex in repository_rows(body.decode(), adapter, context)
+            ):
+                raise IntegrityError("Stack Overflow answer command failed extractor replay")
+            binding = fingerprint({"origin": dump.model_dump(mode="json"), "source": source.model_dump(mode="json")})
+            return CandidateCapture(
+                source.origin_id, binding, source.source_url, body, source.capture_sha256,
+                answer.file_sha256, source_versions(body, start),
+            )
+        origin = self.current_origin(source.origin_id)
+        if origin.license_id != source.license or origin.attribution != source.attribution:
+            raise IntegrityError("Candidate provenance differs from its current repository authorization")
         origin_bytes = origin_binding_payload(run, origin.origin_sha256)
         if row.command not in span:
             from codebench_pipeline.guarded_publication_source_replay import verify_extracted_command

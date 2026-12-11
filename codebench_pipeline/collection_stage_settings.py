@@ -2,7 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from codebench_pipeline.category_rules import CategoryRules
 from codebench_pipeline.collection_config import DeclaredSourceStageConfig
@@ -11,7 +11,7 @@ from codebench_pipeline.discovery_config import DiscoveryInference
 from codebench_pipeline.keenable_inspection import InspectionTaxonomy
 from codebench_pipeline.keenable_policy import KeenableSnippetSettings
 from codebench_pipeline.models import Digest
-from codebench_pipeline.repository_branch_config import RepositoryAcquisitionConfig
+from codebench_pipeline.repository_branch_config import AnswerDump, RepositoryAcquisitionConfig, answer_dump
 from codebench_pipeline.repository_config import (
     CaptureWorkers,
     Commit,
@@ -38,6 +38,7 @@ class RepositoryStageBinding(ConfigArtifact):
 class RepositoryCatalogSettings(RepositoryStageBinding):
     origins: tuple[RepositoryOriginScope, ...]
     maximum_file_bytes: MaximumFileBytes
+    stackoverflow: AnswerDump | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def project(cls, config: RepositoryAcquisitionConfig, branch: RepositoryBranch) -> Self:
@@ -49,6 +50,7 @@ class RepositoryCatalogSettings(RepositoryStageBinding):
                 for origin in config.origins(branch)
             ),
             maximum_file_bytes=config.maximum_file_bytes,
+            stackoverflow=answer_dump(config),
         )
 
 
@@ -66,6 +68,7 @@ class RepositoryCaptureSettings(RepositoryStageBinding):
     origins: tuple[RepositoryCaptureOrigin, ...]
     maximum_file_bytes: MaximumFileBytes
     workers: CaptureWorkers
+    stackoverflow: AnswerDump | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def project(cls, config: RepositoryAcquisitionConfig, branch: RepositoryBranch) -> Self:
@@ -75,6 +78,7 @@ class RepositoryCaptureSettings(RepositoryStageBinding):
             origins=tuple(RepositoryCaptureOrigin.from_scope(origin) for origin in config.origins(branch)),
             maximum_file_bytes=config.maximum_file_bytes,
             workers=config.workers,
+            stackoverflow=answer_dump(config),
         )
 
 
@@ -88,6 +92,12 @@ class RepositoryExtractionSettings(RepositoryStageBinding):
 
     @classmethod
     def project(cls, config: RepositoryAcquisitionConfig, branch: RepositoryBranch) -> Self:
+        dump = answer_dump(config)
+        additional = () if dump is None else (
+            RepositoryExtractionOrigin(
+                origin_id=dump.origin_id, parser=RepositoryParserPin.from_transform(dump.parser.runtime())
+            ),
+        )
         return cls(
             branch=branch,
             declaration_digest=config.branch_digest(branch),
@@ -97,7 +107,7 @@ class RepositoryExtractionSettings(RepositoryStageBinding):
                     parser=RepositoryParserPin.from_transform(origin.transform),
                 )
                 for origin in config.origins(branch)
-            ),
+            ) + additional,
         )
 
 

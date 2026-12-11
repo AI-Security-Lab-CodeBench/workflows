@@ -21,7 +21,7 @@ from codebench_pipeline.category_rules import (
 from codebench_pipeline.collection_config import DeclaredCollection, KeenableSnippetDeclaration
 from codebench_pipeline.keenable_policy import KeenableSourceAccess
 from codebench_pipeline.models import Digest
-from codebench_pipeline.repository_branch_config import RepositoryAcquisitionConfig
+from codebench_pipeline.repository_branch_config import AnswerDump, RepositoryAcquisitionConfig, answer_dump
 from codebench_pipeline.repository_config import (
     Commit,
     MaximumFileBytes,
@@ -248,6 +248,7 @@ class RepositoryEvidenceSettings(StrictModel):
     receipt_config_digest: Digest
     maximum_file_bytes: MaximumFileBytes
     origins: Annotated[tuple[RepositoryEvidenceOrigin, ...], Field(min_length=1)]
+    stackoverflow: AnswerDump | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def project(cls, config: RepositoryAcquisitionConfig, branch: RepositoryBranch) -> Self:
@@ -255,6 +256,7 @@ class RepositoryEvidenceSettings(StrictModel):
             receipt_config_digest=config.branch_digest(branch),
             maximum_file_bytes=config.maximum_file_bytes,
             origins=tuple(RepositoryEvidenceOrigin.from_origin(origin) for origin in config.origins(branch)),
+            stackoverflow=answer_dump(config),
         )
 
 

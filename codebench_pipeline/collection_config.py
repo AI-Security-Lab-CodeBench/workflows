@@ -31,6 +31,7 @@ from codebench_pipeline.repository_branch_config import (
     RepositoryAcquisitionConfig,
     RepositoryBranchConfig,
     RepositoryBranchDeclaration,
+    answer_dump,
 )
 from codebench_pipeline.repository_config import RepositoryBranch, RepositoryConfig
 from codebench_pipeline.storage import IntegrityError, fingerprint
@@ -222,8 +223,13 @@ class DeclaredCollection(TypedConfig):
             raise PydanticCustomError(
                 "source_weights", "Collection declares both current and historical merge weights"
             )
+        dataset_ids = {origin.origin_id for origin in dataset_origins}
+        if dump := answer_dump(dataset):
+            if any(origin.origin_id == dump.origin_id for origin in origins):
+                raise IntegrityError("Stack Overflow origin conflicts with a declared repository")
+            dataset_ids.add(dump.origin_id)
         self.merge_config.check_origins(
-            {origin.origin_id for origin in dataset_origins},
+            dataset_ids,
             {origin.origin_id for origin in docs_origins},
         )
         return self
