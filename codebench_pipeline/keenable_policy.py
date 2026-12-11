@@ -34,6 +34,7 @@ PROVIDER: Final = "https://api.keenable.ai/v1/search"
 
 class KeenableSnippetSettings(ConfigArtifact):
     enabled: bool = Field(default=True, exclude_if=lambda enabled: enabled)
+    archive_pages_per_search: int = Field(default=0, ge=0, le=5, exclude_if=lambda count: count == 0)
     queries: (
         tuple[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)], ...]
         | None

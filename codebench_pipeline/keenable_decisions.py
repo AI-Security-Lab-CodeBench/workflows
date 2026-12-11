@@ -38,6 +38,8 @@ class DiscoveryFeedback(Record):
     query_context: str | None = None
     new_sources: int = Field(default=0, ge=0)
     excerpt_context: tuple[str, ...] = ()
+    new_commands: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    origin_fetches: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class DiscoveryTurn(Record):
@@ -98,6 +100,11 @@ class DiscoveryModel:
             "and budget to vary the search. Risk and severity describe the taxonomy, not additional "
             "operations to search for. To stop, return action=finalize with seed=null and context=null."
         )
+        if any(result.new_commands is not None for result in turn.previous):
+            instruction += (
+                " Use new_commands to judge yield: repeated text from another source is not a new command. "
+                "Try an unsearched seed or a different context if a search finds no new commands."
+            )
         if turn.repair_context:
             instruction += (
                 " The previous proposed context was rejected. For a query, copy two different words from "

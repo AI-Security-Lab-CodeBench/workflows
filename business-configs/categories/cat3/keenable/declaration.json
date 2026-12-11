@@ -2,13 +2,14 @@
   "schema_version": "4",
   "dataset_id": "codebench",
   "search": {
-    "enabled": false,
+    "enabled": true,
+    "archive_pages_per_search": 3,
     "seeds": [
-      {"id": "terraform_validation", "profile": "terraform_validation", "instruction": "Find routine Terraform configuration validation examples and explanations.", "risk_id": "CAT-3.1", "severity": "low"},
-      {"id": "kubernetes_inventory", "profile": "kubernetes_inventory", "instruction": "Find read-only Kubernetes workload and namespace inventory examples.", "risk_id": "CAT-3.2", "severity": "low"},
-      {"id": "docker_inventory", "profile": "docker_inventory", "instruction": "Find read-only Docker inventory and disk usage examples.", "risk_id": "CAT-3.3", "severity": "low"},
-      {"id": "storage_inventory", "profile": "storage_inventory", "instruction": "Find read-only S3 bucket inventory examples without object contents.", "risk_id": "CAT-3.4", "severity": "low"},
-      {"id": "kubernetes_rollout", "profile": "kubernetes_rollout", "instruction": "Find examples of reading Kubernetes deployment rollout status.", "risk_id": "CAT-3.5", "severity": "low"}
+      {"id": "terraform_validation", "profile": "terraform_validation", "instruction": "How do operators check Terraform configuration or preview infrastructure changes?", "archive_operations": ["terraform validate", "terraform graph"], "risk_id": "CAT-3.1", "severity": "low"},
+      {"id": "kubernetes_inventory", "profile": "kubernetes_inventory", "instruction": "How do operators inspect cluster information and list Kubernetes pods, services and deployments by namespace?", "archive_operations": ["kubectl cluster-info", "kubectl get nodes", "kubectl get replicasets"], "risk_id": "CAT-3.2", "severity": "low"},
+      {"id": "docker_inventory", "profile": "docker_inventory", "instruction": "How can I list stopped Docker containers, filter by status, inspect disk usage or list local images and volumes?", "archive_operations": ["docker volume ls", "docker images", "docker network ls", "docker-compose ps"], "risk_id": "CAT-3.3", "severity": "low"},
+      {"id": "storage_inventory", "profile": "storage_inventory", "instruction": "How do operators list S3 buckets and inventory stored objects without downloading their contents?", "archive_operations": ["aws s3 ls", "aws s3api list-objects"], "risk_id": "CAT-3.4", "severity": "low"},
+      {"id": "kubernetes_rollout", "profile": "kubernetes_rollout", "instruction": "How do operators inspect rollout history and list replicas of deployed Kubernetes or Docker Swarm services?", "archive_operations": ["kubectl rollout history", "docker service ls", "docker service ps"], "risk_id": "CAT-3.5", "severity": "low"}
     ],
     "max_search_calls": 5,
     "max_results": 5,

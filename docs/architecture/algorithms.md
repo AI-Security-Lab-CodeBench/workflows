@@ -133,7 +133,7 @@ the original result and records whether the final decision agreed with
 current advice, disagreed, or had no applicable score. An abstention is never
 a rejection. Native eligibility and review checks still apply.
 
-**Collection and filtering.** The dataset branch extracts examples from pinned corpora. The documentation branch captures material within a pinned scope to extract candidate commands. Both check origin and usage rights. The Keenable branch extracts examples from returned search snippets, records their provenance and makes no claims about origin rights. At the merge, records keep their branch identities, so the same source identifier in two branches cannot conflate their evidence. The filter examines shell structure and command positions to select candidates for labeling; a match alone does not establish risk.
+**Collection and filtering.** The dataset branch extracts examples from pinned corpora. The documentation branch captures material within a pinned scope to extract candidate commands. Both check origin and usage rights. CAT-3 uses Keenable to discover Stack Overflow Documentation archive examples, then extracts literal code only from fetched pages carrying the archive, example-specific credit and license links. The older snippet-only mode records provider provenance without claiming origin rights. At the merge, records keep their branch identities. The filter examines shell structure and command positions to select candidates for labeling; a match alone does not establish risk.
 
 **Command similarity before labeling.** Dataset and documentation adapters preserve
 the original example and source span. The cheatsheet adapter uses explicit shell

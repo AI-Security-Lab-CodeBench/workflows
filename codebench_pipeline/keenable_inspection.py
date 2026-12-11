@@ -27,6 +27,9 @@ class AuthoredInspection(ConfigArtifact):
     risk_id: Annotated[str, StringConstraints(pattern=r"^CAT-[1-9]\d*\.[1-9]\d*$")]
     severity: SeverityName
     profile: InspectionProfile | None = Field(default=None, exclude_if=lambda value: value is None)
+    archive_operations: tuple[Annotated[str, StringConstraints(
+        min_length=3, max_length=100, pattern=r"^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)+$"
+    )], ...] = Field(default=(), max_length=16, exclude_if=lambda values: not values)
 
     @model_validator(mode="after")
     def require_reviewed_profile(self) -> Self:

@@ -13,7 +13,9 @@ ASYNC_CLIENT = "codebench_pipeline.keenable_mcp.httpx.AsyncClient"
 
 
 @contextmanager
-def keenable_mcp_fixture(*, empty: bool = False, failed: bool = False) -> Generator[list[str]]:
+def keenable_mcp_fixture(
+    *, empty: bool = False, failed: bool = False, archive_urls: tuple[str, ...] = ()
+) -> Generator[list[str]]:
     queries: list[str] = []
 
     def respond(request: Request) -> Response:
@@ -36,6 +38,10 @@ def keenable_mcp_fixture(*, empty: bool = False, failed: bool = False) -> Genera
                 assert message["params"]["name"] == "search_web_pages"
                 queries.append(message["params"]["arguments"]["query"])
                 hits = [] if empty else [{"url": PLAN, "description": "", "snippet": SNIPPET}]
+                if archive_urls:
+                    assert message["params"]["arguments"]["site"] == "riptutorial.com"
+                    assert message["params"]["arguments"]["objective"]
+                    hits = [{"url": url, "description": "", "snippet": "Discovery only."} for url in archive_urls]
                 result = {
                     "isError": failed,
                     "content": [{"type": "text", "text": json.dumps({"results": hits})}],
