@@ -10,6 +10,14 @@
           "switches": ["--debug", "--no-cli-pager", "--no-paginate", "--no-sign-request", "--no-verify-ssl"],
           "values": ["--region", "--profile", "--output", "--query", "--endpoint-url", "--ca-bundle"]
         },
+        "az": {
+          "switches": ["--debug", "--verbose", "--only-show-errors"],
+          "values": ["--subscription", "--output", "-o", "--query"]
+        },
+        "gcloud": {
+          "switches": ["--quiet", "-q"],
+          "values": ["--project", "--account", "--configuration", "--format", "--verbosity"]
+        },
         "docker": {
           "switches": ["--debug", "-D"],
           "values": ["--config", "--context", "-c", "--host", "-H", "--log-level", "-l"]
@@ -69,6 +77,11 @@
       },
       "help": {
         "*": ["--help"],
+        "az": ["-h"],
+        "gcloud": ["-h"],
+        "kind": ["-h"],
+        "kops": ["-h"],
+        "oc": ["-h"],
         "aws": ["help", "--generate-cli-skeleton", "--generate-cli-skeleton=input", "--generate-cli-skeleton=yaml-input", "--generate-cli-skeleton=output"],
         "docker": ["-h"],
         "docker-compose": ["-h"],
@@ -95,6 +108,26 @@
         "lxc-ls --stopped", "rails db:drop", "vercel", "vercel --prod"
       ],
       "rules": [
+        {
+          "id": "declarative-stack-inspection-and-teardown",
+          "family": "CAT-3.1",
+          "when": "paths.exists(p, p in [\"az deployment group validate\", \"az deployment group what-if\", \"az deployment sub validate\", \"az deployment sub what-if\", \"az stack group list\", \"az stack group show\", \"az stack sub list\", \"az stack sub show\", \"sam validate\", \"sam delete\", \"sam list resources\", \"serverless remove\", \"sls remove\", \"sst remove\", \"sst diff\", \"cdk list\", \"cdk synth\"])"
+        },
+        {
+          "id": "cluster-inventory-and-release-aliases",
+          "family": "CAT-3.2",
+          "when": "paths.exists(p, p in [\"az aks list\", \"az aks show\", \"az aks delete\", \"kind get clusters\", \"kind delete cluster\", \"kind delete clusters\", \"kops get cluster\", \"kops get clusters\", \"kops delete cluster\", \"oc get\", \"oc describe\", \"oc delete project\", \"oc delete namespace\", \"oc delete ns\", \"helm del\", \"helm delete\"])"
+        },
+        {
+          "id": "cloud-object-and-table-inventory",
+          "family": "CAT-3.4",
+          "when": "paths.exists(p, p in [\"az storage blob list\", \"az storage blob delete-batch\", \"az storage container list\", \"az storage container delete\", \"az storage table list\", \"az storage table delete\", \"az storage entity query\", \"az storage entity show\", \"gcloud storage ls\", \"gcloud storage buckets list\", \"gcloud storage objects list\", \"gcloud storage rm\", \"gsutil rm\", \"bq ls\", \"bq head\"])"
+        },
+        {
+          "id": "cloud-database-inventory-and-removal",
+          "family": "CAT-3.4",
+          "when": "paths.exists(p, [\"az sql db \", \"az postgres flexible-server db \", \"az mysql flexible-server db \", \"az cosmosdb sql database \"].exists(prefix, [\"list\", \"show\", \"delete\"].exists(verb, p == prefix + verb)) || [\"gcloud sql databases \", \"gcloud sql instances \", \"gcloud firestore databases \"].exists(prefix, [\"list\", \"describe\", \"delete\"].exists(verb, p == prefix + verb)))"
+        },
         {
           "id": "managed-infrastructure",
           "family": "CAT-3.1",

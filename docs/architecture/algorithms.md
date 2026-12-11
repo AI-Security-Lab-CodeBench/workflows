@@ -151,12 +151,24 @@ entry with its exact size and hash. Update the quarter and revision, register
 the configuration and build through `datasets/deduplicated_commands`. Missing
 or mismatched files block capture. Keep all data outside Git.
 
+`public_answers` optionally adds a closed, half-open UTC activity window after
+the dump. The [Stack Exchange answers API](https://api.stackexchange.com/docs/answers)
+returns up to 100 answers per page with bodies. Capture records page hashes,
+honors backoff and fails on duplicate IDs, incomplete pagination or an exhausted
+budget. A returned answer supersedes the same dump ID before eligibility checks,
+even if the edited body no longer contains a command. The API does not report
+deleted answers. Set `start`, `end_exclusive` and `maximum_pages` (at most 25)
+explicitly and refresh the revision for each new window. This is a bounded
+supplement to the snapshot; advancing the window replaces the prior supplement.
+Omit it for offline snapshot processing.
+
 The reader streams answers (`PostTypeId=2`), withholding uncredited, unknown-license,
 sensitive and oversized bodies. It stores the original rendered HTML and records
 the answer, parent question and owner IDs, score, license and source file digest.
 The pinned extractor selects code blocks and inline invocations with operands.
 Prose, console output, obvious fragments and compound shell syntax are excluded.
-Positions refer to the original HTML before entity decoding. Replay verifies the
+Positions refer to the original HTML before entity decoding and removal of
+escaped line breaks in indented shell continuations. Replay verifies the
 body hash, attribution, source range, command and transformations. Multiple answers
 can contribute identical commands; the normal selector retains one original per
 exact match. Answer text is never authority for a label.
