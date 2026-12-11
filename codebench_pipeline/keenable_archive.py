@@ -20,6 +20,7 @@ _WORD = r"""(?:[a-zA-Z0-9_=:.,/][-a-zA-Z0-9_=:.,/]*|'[-\w=:.,/ ]+'|"[-\w=:.,/ ]+
 # Do not treat a new subcommand or trailing prose as part of a reviewed operation.
 _OPTION = rf"--?[a-zA-Z0-9][-a-zA-Z0-9_=:.,/]*(?:[ \t]+{_WORD})?"
 _ARGUMENTS = compile(rf"(?:[ \t]+(?>{_OPTION}|[a-zA-Z0-9_.][a-zA-Z0-9_.-]*:?/[-a-zA-Z0-9_.,/]*))*")
+_PROMPT = compile(r"^(?:\$|➜[ \t]+~)[ \t]+".encode())
 
 
 def contributor_url(url: str) -> str | None:
@@ -46,14 +47,15 @@ class ArchiveBlock:
         offset = 0
         continued = False
         lines = self.text.encode().splitlines(keepends=True)
-        console = any(line.lstrip().startswith(b"$ ") for line in lines)
+        console = any(_PROMPT.match(line.lstrip()) for line in lines)
         for line in lines:
             raw = line.strip()
-            command = raw.removeprefix(b"$ ")
+            prompt = _PROMPT.match(raw)
+            command = raw[prompt.end():] if prompt else raw
             start = offset + line.find(command)
             offset += len(line)
             continuation, continued = continued, command.endswith(b"\\")
-            if continuation or continued or len(command) > 256 or (console and raw == command):
+            if continuation or continued or len(command) > 256 or (console and not prompt):
                 continue
             literal = command.decode()
             for word in finditer(r"\S+", literal):
@@ -101,13 +103,13 @@ class _ExamplePage(HTMLParser):
             self.notice_links.add(attributes.get("href") or "")
         if not self.article:
             return
-        if tag == "h2":
-            self.example = attributes.get("id") == "example"
+        if tag == "h2" and attributes.get("id") == "example":
+            self.example = True
         if not self.example:
             return
         if tag in {"form", "script", "style", "iframe", "template"}:
             self.example = False
-        elif tag == "p":
+        elif tag in {"p", "li"}:
             self.paragraph = []
             self.inline_start = len(self.blocks)
         elif tag == "pre":
@@ -131,7 +133,7 @@ class _ExamplePage(HTMLParser):
             if text and "<" not in text and len(text) <= 16_000:
                 self.blocks.append((self.code_start, text, self.context))
             self.code_start = None
-        elif tag == "p" and self.paragraph is not None:
+        elif tag in {"p", "li"} and self.paragraph is not None:
             self.context = " ".join("".join(self.paragraph).split())[:500]
             for index in range(self.inline_start, len(self.blocks)):
                 start, block, _ = self.blocks[index]
