@@ -263,7 +263,8 @@ def test_archive_search_fetch_merge_replays_attributed_example_bytes(tmp_path: P
     html = (
         '<div class="body-article"><h2 id="example">Example</h2><p>Résumé: inspect usage.</p>'
         '<pre><code>$ docker system df -v\nTYPE TOTAL\ndocker ps -a\n$ docker system prune\n'
-        '$ docker ps -q | sort\n</code></pre><p><code>docker ps -aq</code></p></div>'
+        '$ docker ps -q | sort\n$ docker ps is an example\n$ docker ps \\\n'
+        'docker images\n</code></pre><p>List just IDs: <code>docker ps -aq</code>.</p></div>'
         '<div class="site-footer-copyright"><div>'
         '<a href="https://archive.org/details/documentation-dump.7z">Stack Overflow Documentation</a>'
         '<a href="/contributor?exampleId=31">contributors</a>'
@@ -312,6 +313,9 @@ def test_archive_search_fetch_merge_replays_attributed_example_bytes(tmp_path: P
         assert feedback and (feedback.new_commands, feedback.origin_fetches) == (2, 2)
         for candidate in receipt.candidates.values():
             credit = candidate.archive
+            assert candidate.description == (
+                "Résumé: inspect usage." if candidate.command == "docker system df -v" else "List just IDs: docker ps -aq."
+            )
             assert credit and credit.contributors == "https://riptutorial.com/contributor?exampleId=31"
             assert candidate.license == "CC-BY-SA-3.0" and credit.page_sha256 == sha256(html).hexdigest()
             block = receipt.read_body(candidate.body_sha256)

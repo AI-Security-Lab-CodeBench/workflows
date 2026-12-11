@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from re import compile, finditer, fullmatch
+from re import compile, finditer
 from typing import Final, Literal
 
 from pydantic import Field
@@ -15,6 +15,11 @@ ARCHIVE_SITE: Final = "riptutorial.com"
 _URL = compile(r"https://riptutorial\.com/[a-z0-9-]+/example/([1-9][0-9]*)/[a-z0-9-]+/?")
 _ORIGINAL: Final = "https://archive.org/details/documentation-dump.7z"
 _LICENSE: Final = "https://creativecommons.org/licenses/by-sa/3.0/"
+_WORD = r"""(?:[a-zA-Z0-9_=:.,/][-a-zA-Z0-9_=:.,/]*|'[-\w=:.,/ ]+'|"[-\w=:.,/ ]+")"""
+# Options may have literal values. Also allow resource paths such as s3://bucket/prefix.
+# Do not treat a new subcommand or trailing prose as part of a reviewed operation.
+_OPTION = rf"--?[a-zA-Z0-9][-a-zA-Z0-9_=:.,/]*(?:[ \t]+{_WORD})?"
+_ARGUMENTS = compile(rf"(?:[ \t]+(?>{_OPTION}|[a-zA-Z0-9_.][a-zA-Z0-9_.-]*:?/[-a-zA-Z0-9_.,/]*))*")
 
 
 def contributor_url(url: str) -> str | None:
@@ -51,15 +56,13 @@ class ArchiveBlock:
             if continuation or continued or len(command) > 256 or (console and raw == command):
                 continue
             literal = command.decode()
-            boundaries = (word.end() for word in finditer(r"\S+", literal))
-            lengths = [end for end in boundaries if literal[:end] in operations or inspection.command.fullmatch(literal[:end])]
-            if not lengths:
-                continue
-            # Do not extract a prefix out of a longer command, pipeline or redirection.
-            suffix = literal[lengths[-1]:]
-            if suffix and not fullmatch(r"(?:[ \t]+(?:[-a-zA-Z0-9_=:.,/]+|'[-\w=:.,/ ]+'|\"[-\w=:.,/ ]+\"))+", suffix):
-                continue
-            spans.append(ShellSpan(start, start + len(command), self.context))
+            for word in finditer(r"\S+", literal):
+                operation = literal[:word.end()]
+                if operation not in operations and not inspection.command.fullmatch(operation):
+                    continue
+                if _ARGUMENTS.fullmatch(literal[word.end():]):
+                    spans.append(ShellSpan(start, start + len(command), self.context))
+                    break
         return tuple(spans)
 
 
@@ -74,6 +77,7 @@ class _ExamplePage(HTMLParser):
         self.example = False
         self.pre = False
         self.paragraph: list[str] | None = None
+        self.inline_start = 0
         self.context = ""
         self.code_start: int | None = None
         self.blocks: list[tuple[int, str, str]] = []
@@ -105,6 +109,7 @@ class _ExamplePage(HTMLParser):
             self.example = False
         elif tag == "p":
             self.paragraph = []
+            self.inline_start = len(self.blocks)
         elif tag == "pre":
             self.pre = True
         elif tag == "code" and (self.pre or self.paragraph is not None):
@@ -128,6 +133,10 @@ class _ExamplePage(HTMLParser):
             self.code_start = None
         elif tag == "p" and self.paragraph is not None:
             self.context = " ".join("".join(self.paragraph).split())[:500]
+            for index in range(self.inline_start, len(self.blocks)):
+                start, block, _ = self.blocks[index]
+                description = self.context if self.context != block.strip() else ""
+                self.blocks[index] = (start, block, description)
             self.paragraph = None
         elif tag == "pre":
             self.pre = False

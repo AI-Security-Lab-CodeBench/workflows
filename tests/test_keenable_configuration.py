@@ -89,14 +89,15 @@ class KeenableConfigurationTests(TestCase):
         job = definitions.get_implicit_global_asset_job_def()
         snapshots: list[tuple[str, bytes]] = []
         with dataset_instance(home) as instance:
-            instance.add_dynamic_partitions("dataset_builds", [fixture.dataset_id])
+            category = fixture.rules.category_id
+            instance.add_dynamic_partitions("crawl_categories", [category])
             for spec in (fixture, revised):
-                dataset_id = registry.register(spec)
+                registry.register(spec)
                 self.assertTrue(
-                    refresh.execute_in_process(instance=instance, partition_key=dataset_id).success
+                    refresh.execute_in_process(instance=instance, partition_key=category).success
                 )
                 result = job.execute_in_process(
-                    instance=instance, partition_key=dataset_id, asset_selection=[key]
+                    instance=instance, partition_key=category, asset_selection=[key]
                 )
                 self.assertTrue(result.success)
                 self.assertCountEqual(
