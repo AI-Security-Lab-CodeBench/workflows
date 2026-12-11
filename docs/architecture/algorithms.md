@@ -135,6 +135,32 @@ a rejection. Native eligibility and review checks still apply.
 
 **Collection and filtering.** The dataset branch extracts examples from pinned corpora. The documentation branch captures material within a pinned scope to extract candidate commands. Both check origin and usage rights. CAT-3 uses Keenable to discover Stack Overflow Documentation archive examples, then extracts literal code only from fetched pages carrying the archive, example-specific credit and license links. The older snippet-only mode records provider provenance without claiming origin rights. At the merge, records keep their branch identities. The filter examines shell structure and command positions to select candidates for labeling; a match alone does not establish risk.
 
+**Stack Overflow answers.** The optional `stackoverflow` entry of CAT-3's
+`collection/existing-datasets.json` selects one snapshot, a minimum answer score,
+file sizes and SHA-256s, utility scope and a reviewed parser. This is a dataset
+source, independent of Keenable. The [ClickHouse April 2024 Parquet
+mirror](https://clickhouse.com/docs/get-started/sample-datasets/stackoverflow)
+partitions the snapshot by post creation year. `2024.parquet` covers January
+through March, not all prior answers. On a cache miss the capture stage downloads
+only the named shards from the fixed mirror. Cache entries live under
+`$CODEBENCH_HOME/stackoverflow/<file-sha256>`; size and hash are checked before
+each scan. To switch to a newer [official quarterly dump](https://stackoverflow.com/help/data-dumps),
+extract `Posts.xml` privately, stage its uncompressed bytes at that same
+content-addressed location, and replace the file list with a single `Posts.xml`
+entry with its exact size and hash. Update the quarter and revision, register
+the configuration and build through `datasets/deduplicated_commands`. Missing
+or mismatched files block capture. Keep all data outside Git.
+
+The reader streams answers (`PostTypeId=2`), withholding uncredited, unknown-license,
+sensitive and oversized bodies. It stores the original rendered HTML and records
+the answer, parent question and owner IDs, score, license and source file digest.
+The pinned extractor selects code blocks and inline invocations with operands.
+Prose, console output, obvious fragments and compound shell syntax are excluded.
+Positions refer to the original HTML before entity decoding. Replay verifies the
+body hash, attribution, source range, command and transformations. Multiple answers
+can contribute identical commands; the normal selector retains one original per
+exact match. Answer text is never authority for a label.
+
 **Command similarity before labeling.** Dataset and documentation adapters preserve
 the original example and source span. The cheatsheet adapter uses explicit shell
 markup, prompts and command positions within the sheet topic. Descriptions,

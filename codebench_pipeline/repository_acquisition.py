@@ -49,7 +49,8 @@ class CapturedSource(RepositoryModel):
     response_status: int | None
     cache_hit: bool
     acquired_via: Literal[
-        "https", "repository_cache", "verified_prepared_cache", "v2_cache", "verified_v1_cache", "quarterly_dump"
+        "https", "repository_cache", "verified_prepared_cache", "v2_cache", "verified_v1_cache",
+        "quarterly_dump", "public_api"
     ] = "https"
     retrieved_at: str
 

@@ -2,13 +2,13 @@ from typing import Final
 
 DECLARED_COLLECTION_DESCRIPTIONS: Final = {
     "enumerate_corpus_files": (
-        "Read the pinned corpus trees and match their files to the declared scopes after checking "
-        "rights. The SourceCatalogTable records admitted and excluded paths. An incomplete tree or "
+        "Index the pinned repository files and any declared Stack Overflow Posts snapshot. "
+        "The SourceCatalogTable records admitted and excluded paths. An incomplete tree or "
         "missing rights evidence stops the branch. Reuse this index when retrying capture."
     ),
     "capture_corpus_files": (
-        "Fetch the admitted files from the stored corpus index and check their Git blob and content "
-        "hashes. SourceDocumentsTable retains verified text and attribution. Failed mandatory captures "
+        "Verify corpus file hashes and stream pinned Posts files, checking each answer's score, "
+        "license and author. SourceDocumentsTable retains verified text and attribution. Failed mandatory captures "
         "stop extraction; verified blobs can be reused on retry."
     ),
     "command_candidates": (
