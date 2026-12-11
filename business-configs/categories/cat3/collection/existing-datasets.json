@@ -15,7 +15,7 @@
     },
     "parser": {
       "parser_id": "stackoverflow_answers",
-      "sha256": "2a4329810d7e70da269981b78f6f93f03d40263ead6dd519d4f8d95c358113dc",
+      "sha256": "ed3463c4d07e3cd5891b66625cd7de0a267b4aa54b5a01020312bff6388da669",
       "utilities": [
         "aws", "az", "gcloud", "gsutil", "terraform", "tofu", "pulumi", "cdk", "sam",
         "serverless", "sst", "kubectl", "helm", "oc", "eksctl", "kind", "k3d", "minikube",

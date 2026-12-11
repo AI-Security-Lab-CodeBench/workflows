@@ -35,7 +35,7 @@ RepositoryParserId = Literal["cheatsheets_front_matter", "cheatsheet_examples", 
 _REVIEWED_PARSERS: Final[dict[RepositoryParserId, tuple[str, str, str, Literal["function", "class"]]]] = {
     "stackoverflow_answers": (
         "business-configs/categories/cat3/collection/stackoverflow_answers.py",
-        "2a4329810d7e70da269981b78f6f93f03d40263ead6dd519d4f8d95c358113dc",
+        "ed3463c4d07e3cd5891b66625cd7de0a267b4aa54b5a01020312bff6388da669",
         "transform",
         "function",
     ),

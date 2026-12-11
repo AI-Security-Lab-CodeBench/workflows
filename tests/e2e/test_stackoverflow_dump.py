@@ -56,6 +56,7 @@ def test_quarterly_answer_collection(tmp_path: Path, filename: str, window: Publ
         "<p>The <code>docker build</code> and <code>helm install --set</code> references are incomplete.</p>"
         "<p><code>kubectl get pods or services</code></p>"
         "<pre><code>docker push [registry]/example\nhelm uninstall {name}</code></pre>"
+        "<pre><code>kubectl&nbsp;get pods -o wide</code></pre>"
     )
     row = dict(Id=31, ParentId="18", OwnerUserId=15, ContentLicense="CC BY-SA 4.0", PostTypeId=2, Score=6, Body=text)
     posts = [

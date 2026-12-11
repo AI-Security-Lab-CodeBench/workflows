@@ -58,7 +58,8 @@ def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[
                     continue
                 joined = _CONTINUATION.sub("", raw)
                 command = unescape(joined).strip()
-                if "\n" in command or "\r" in command:
+                # HTML whitespace such as &nbsp; is not a shell token separator.
+                if any(c.isspace() and c not in " \t" for c in command):
                     continue
                 if not command or _UNSUPPORTED.search(command) or _SECRET.search(command) or _PROSE.search(command):
                     continue
@@ -68,7 +69,7 @@ def transform(rows: Sequence[SourceRow], context: TransformContext) -> Iterator[
                     words = shlex.split(command)
                 except ValueError:
                     continue
-                if len(words) < 2 or not re.fullmatch(r"[-a-zA-Z0-9_][-\w.:/=]*", words[1]):
+                if len(words) < 2 or words[0] not in utilities or not re.fullmatch(r"[-a-zA-Z0-9_][-\w.:/=]*", words[1]):
                     continue
                 if inline and not any(word and not word.startswith("-") for word in words[2:]):
                     continue
