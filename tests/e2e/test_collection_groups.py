@@ -33,6 +33,7 @@ from codebench_pipeline.keenable_inspection import INSPECTIONS, AuthoredInspecti
 from codebench_pipeline.keenable_policy import KeenableSnippetSettings
 from codebench_pipeline.keenable_snippets import SnippetCollectionReceipt
 from codebench_pipeline.keenable_tables import PROVIDER_RECEIPT
+from codebench_pipeline.keenable_transport import DirectResponse, Request
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.source_evidence import SOURCE_RECEIPT
@@ -253,6 +254,69 @@ def test_configured_empty_keenable_merges_but_failed_replacement_cannot_reuse_it
             )
         (latest_merge,) = instance.fetch_materializations(listing, limit=1).records
         assert latest_merge.storage_id == previous_merge.storage_id
+
+
+def test_archive_search_fetch_merge_replays_attributed_example_bytes(tmp_path: Path) -> None:
+    base = "https://riptutorial.com/docker/example"
+    first, missing, overflow = (f"{base}/{i}/fixture" for i in (31, 32, 33))
+    urls = ("https://stackoverflow.com/questions/999/fixture", first, first + "#example", missing, overflow)
+    html = (
+        '<div class="body-article"><h2 id="example">Example</h2><p>Résumé: inspect usage.</p>'
+        '<pre><code>$ docker system df -v\nTYPE TOTAL\ndocker ps -a\n$ docker system prune\n'
+        '$ docker ps -q | sort\n</code></pre><p><code>docker ps -aq</code></p></div>'
+        '<div class="site-footer-copyright"><div>'
+        '<a href="https://archive.org/details/documentation-dump.7z">Stack Overflow Documentation</a>'
+        '<a href="/contributor?exampleId=31">contributors</a>'
+        '<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></div></div>'
+    ).encode()
+    requests: list[str] = []
+
+    def origin(request: Request) -> DirectResponse:
+        assert request.payload is None and not request.credential
+        requests.append(request.url)
+        assert request.url in {first, missing}
+        return DirectResponse(html, "192.0.2.1")
+
+    with (
+        collection_fixture(fixture_spec(tmp_path)) as spec,
+        dataset_instance(tmp_path) as instance,
+        keenable_mcp_fixture(archive_urls=urls) as queries,
+        patch("codebench_pipeline.keenable_archive.request_direct", side_effect=origin),
+    ):
+        search = KeenableSnippetSettings(seeds=("docker_inventory",), archive_pages_per_search=2)
+        declaration = KeenableSnippetDeclaration(schema_version="4", dataset_id=spec.dataset_id, search=search)
+        spec = with_keenable_declaration(spec, declaration)
+        DatasetRegistry(tmp_path).register(spec)
+        instance.add_dynamic_partitions("crawl_categories", [spec.rules.category_id])
+        definitions = build_definitions(tmp_path)
+        shortlist = AssetKey(["datasets", "deduplicated_commands"])
+        ancestors = definitions.resolve_asset_graph().get_ancestor_asset_keys(shortlist, include_self=True)
+        assert definitions.resolve_implicit_global_asset_job_def().execute_in_process(
+            instance=instance, partition_key=spec.rules.category_id, asset_selection=list(ancestors - {CONFIG_DIRECTORY}),
+        ).success
+        assert len(queries) == 1 and requests == [first, missing]
+        data = DatasetDataService(tmp_path, instance)
+        merged = data.read_current(spec.dataset_id, "merged_command_candidates").value
+        assert isinstance(merged, pd.DataFrame)
+        rows = merged[merged["source_url"] == first]
+        assert list(rows.command) == ["docker system df -v", "docker ps -aq"]
+        filtered = data.read_current(spec.dataset_id, "filtered_commands").value
+        selected = data.read_current(spec.dataset_id, "deduplicated_commands").value
+        assert isinstance(filtered, pd.DataFrame) and isinstance(selected, pd.DataFrame)
+        assert set(rows.command) <= set(filtered.command) and "docker system df -v" in set(selected.command)
+        receipt = SnippetCollectionReceipt.model_validate_json(merged.attrs["branch_metadata"]["keenable"][PROVIDER_RECEIPT])
+        assert [hit.outcome for hit in receipt.searches[0].hits] == [
+            "outside_archive", "extracted", "extracted", "missing_attribution", "fetch_budget",
+        ]
+        feedback = receipt.searches[0].feedback
+        assert feedback and (feedback.new_commands, feedback.origin_fetches) == (2, 2)
+        for candidate in receipt.candidates.values():
+            credit = candidate.archive
+            assert credit and credit.contributors == "https://riptutorial.com/contributor?exampleId=31"
+            assert candidate.license == "CC-BY-SA-3.0" and credit.page_sha256 == sha256(html).hexdigest()
+            block = receipt.read_body(candidate.body_sha256)
+            assert block == html[credit.block_byte_start:credit.block_byte_start + len(block)]
+            assert block[candidate.start:candidate.end] == candidate.command.encode()
 
 
 def test_disabled_keenable_replaces_prior_candidates_without_provider_calls(tmp_path: Path) -> None:

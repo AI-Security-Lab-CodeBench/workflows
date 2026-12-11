@@ -10,6 +10,13 @@ from scripts.dataset_schema import SECRET_PATTERNS
 
 from .dataframe_io import frame_bytes
 from .dataframe_schemas import CommandCandidatesTable, frame_records, validated_frame
+from .keenable_archive import (
+    ARCHIVE_SITE,
+    ArchiveAttribution,
+    ArchiveBlock,
+    contributor_url,
+    fetch_archive_example,
+)
 from .keenable_decisions import (
     DiscoveryChoice,
     DiscoveryContextError,
@@ -18,7 +25,7 @@ from .keenable_decisions import (
     DiscoveryModel,
     DiscoveryTurn,
 )
-from .keenable_inspection import INSPECTIONS, AuthoredInspection, shell_spans
+from .keenable_inspection import INSPECTIONS, AuthoredInspection, ShellSpan, shell_spans
 from .keenable_mcp import SearchResult, search_session, search_snippets
 from .keenable_policy import (
     Digest,
@@ -32,6 +39,11 @@ from .keenable_provider import KeenableIncident, KeenableTransport
 from .keenable_tables import PROVIDER_RECEIPT, provider_source_id
 
 _PARSER: Final = "keenable-inspection-shell-block-v1"
+_ARCHIVE_PARSER: Final = "stackoverflow-documentation-example-v1"
+_OBJECTIVE: Final = (
+    "Find specific Stack Overflow Documentation example pages with literal CLI invocations and "
+    "explanations of what changes with different options. Prefer worked examples over tag and topic indexes."
+)
 _INCIDENTS = TypeAdapter(list[KeenableIncident])
 _JSON = TypeAdapter(JsonValue)
 
@@ -47,13 +59,17 @@ class SnippetCandidateReceipt(Record):
     command: str
     description: str
     source_type: Literal["web_page"] = "web_page"
-    license: Literal["keenable"] = "keenable"
+    license: Literal["keenable", "CC-BY-SA-3.0"] = "keenable"
+    archive: ArchiveAttribution | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _SearchObservation(Record):
     rank: int
     url_sha256: Digest
-    outcome: Literal["extracted", "no_commands", "outside_inspection", "invalid_url", "sensitive"]
+    outcome: Literal[
+        "extracted", "no_commands", "outside_inspection", "invalid_url", "sensitive",
+        "outside_archive", "fetch_budget", "missing_attribution", "unavailable",
+    ]
     candidate_ids: tuple[Digest, ...] = ()
 
 
@@ -94,6 +110,8 @@ class SnippetCollectionReceipt(Record):
                 or not candidate.start < candidate.end <= len(body)
                 or literal != candidate.command.encode()
                 or digest(literal) != candidate.span_sha256
+                or (candidate.archive is None) != (candidate.license == "keenable")
+                or (candidate.archive is not None and candidate.archive.contributors != contributor_url(candidate.url))
             ):
                 raise ValueError("Keenable candidate does not bind to its snippet")
         return self
@@ -112,7 +130,7 @@ def _candidate_row(candidate: SnippetCandidateReceipt) -> dict[str, JsonValue]:
         "source_id": candidate.source_id,
         "source_url": candidate.url,
         "source_position": f"bytes:{candidate.start}:{candidate.end}",
-        "transformations": [_PARSER],
+        "transformations": [_ARCHIVE_PARSER if candidate.archive else _PARSER],
         "risk_candidates": [],
     }
 
@@ -176,9 +194,11 @@ class DiscoveryRun:
                     raise
                 turn = turn.model_copy(update={"repair_context": True})
 
-    async def search(self, query: str, limits: tuple[int, int], turn: int) -> SearchResult:
+    async def search(self, query: str, limits: tuple[int, int], turn: int, *, archive: bool = False) -> SearchResult:
         async def operation(key: str) -> SearchResult:
             async with search_session(key) as session:
+                if archive:
+                    return await search_snippets(session, query, limits, site=ARCHIVE_SITE, objective=_OBJECTIVE)
                 return await search_snippets(session, query, limits)
 
         incidents: list[KeenableIncident] = []
@@ -188,6 +208,24 @@ class DiscoveryRun:
             if incidents:
                 path = self.evidence / f"discovery-{turn:02}-provider-incidents.json"
                 self.write_output(path, _INCIDENTS.dump_json(incidents))
+
+
+def _extract(
+    url: str, text: str, spans: tuple[ShellSpan, ...], description: str, archive: ArchiveAttribution | None
+) -> dict[Digest, SnippetCandidateReceipt]:
+    body = text.encode()
+    body_sha256 = digest(body)
+    extracted: dict[Digest, SnippetCandidateReceipt] = {}
+    for span in spans:
+        literal = body[span.start:span.end]
+        key = _candidate_id(url, body_sha256, span.start, span.end)
+        extracted[key] = SnippetCandidateReceipt(
+            candidate_id=key, source_id=provider_source_id(url), url=url, body_sha256=body_sha256,
+            start=span.start, end=span.end, span_sha256=digest(literal), command=literal.decode(),
+            description=description or span.description, archive=archive,
+            license="CC-BY-SA-3.0" if archive else "keenable",
+        )
+    return extracted
 
 
 async def _collect(
@@ -215,6 +253,9 @@ async def _collect(
     settings_sha256 = digest(settings.model_dump_json().encode())
     seen_queries: set[Digest] = set()
     seen_sources: set[str] = set()
+    archive_pages: dict[str, tuple[ArchiveBlock, ...] | None] = {}
+    archive_mode = settings.archive_pages_per_search > 0
+    authored = {item.id: item for item in settings.authored_seeds}
     while len(searches) < limit:
         turn = DiscoveryTurn(
             available=seeds, previous=tuple(feedback), remaining_searches=limit - len(searches)
@@ -233,7 +274,9 @@ async def _collect(
             break
         inspection = inspections[seed]
         context = choice.decision.context
-        query = inspection.query if context is None else f"{inspection.query} Focus: {context}."
+        authored_seed = authored.get(seed)
+        topic = (authored_seed.instruction if authored_seed else inspection.topic) if archive_mode else inspection.query
+        query = topic if context is None else f"{topic} Focus: {context}."
         if (
             access.sensitive(seed)
             or access.sensitive(query)
@@ -246,12 +289,16 @@ async def _collect(
         seen_queries.add(query_id)
         choice = choice.model_copy(update={"query_id": query_id})
         access.write_output(decision_path, choice.model_dump_json().encode())
-        result = await access.search(query, (settings.max_results, settings.snippet_max_length), turn_number)
+        result = await access.search(
+            query, (settings.max_results, settings.snippet_max_length), turn_number, archive=archive_mode
+        )
         hits: list[_SearchObservation] = []
         candidate_count = len(candidates)
+        prior_commands = {c.command for c in candidates.values()}
         accepted: set[str] = set()
         observed_sources: set[str] = set()
         excerpt_context: dict[str, None] = {}
+        fetches = 0
         for rank, hit in enumerate(result.results, 1):
             url_sha256 = digest(hit.url.encode())
             if (canonical := canonical_url(hit.url)) is None:
@@ -267,27 +314,45 @@ async def _collect(
             if access.contains_output_credential(_JSON.dump_json(list(phrases))):
                 hits.append(_SearchObservation(rank=rank, url_sha256=url_sha256, outcome="sensitive"))
                 continue
-            body = hit.snippet.encode()
-            body_sha256 = digest(body)
-            spans = shell_spans(body)
             extracted: dict[Digest, SnippetCandidateReceipt] = {}
-            for span in spans:
-                literal = body[span.start : span.end]
-                command = literal.decode()
-                if not inspection.command.fullmatch(command):
+            bodies: dict[Digest, str] = {}
+            if archive_mode:
+                if contributor_url(canonical) is None:
+                    hits.append(_SearchObservation(rank=rank, url_sha256=url_sha256, outcome="outside_archive"))
                     continue
-                key = _candidate_id(hit.url, body_sha256, span.start, span.end)
-                extracted[key] = SnippetCandidateReceipt(
-                    candidate_id=key,
-                    source_id=provider_source_id(hit.url),
-                    url=hit.url,
-                    body_sha256=body_sha256,
-                    start=span.start,
-                    end=span.end,
-                    span_sha256=digest(literal),
-                    command=command,
-                    description=hit.description or span.description,
-                )
+                if canonical not in archive_pages:
+                    if fetches >= settings.archive_pages_per_search:
+                        hits.append(_SearchObservation(rank=rank, url_sha256=url_sha256, outcome="fetch_budget"))
+                        continue
+                    fetches += 1
+                    try:
+                        archive_pages[canonical] = await to_thread.run_sync(fetch_archive_example, canonical)
+                    except KeenableError as error:
+                        if error.status not in {301, 302, 307, 308, 404, 410}:
+                            raise
+                        hits.append(_SearchObservation(rank=rank, url_sha256=url_sha256, outcome="unavailable"))
+                        continue
+                blocks = archive_pages[canonical]
+                if blocks is None:
+                    hits.append(_SearchObservation(rank=rank, url_sha256=url_sha256, outcome="missing_attribution"))
+                    continue
+                found_code = bool(blocks)
+                for block in blocks:
+                    if access.sensitive(block.text) or access.sensitive(block.context):
+                        continue
+                    operations = authored_seed.archive_operations if authored_seed else ()
+                    selected = _extract(canonical, block.text, block.spans(inspection, operations), "", block.attribution)
+                    for candidate in selected.values():
+                        bodies[candidate.body_sha256] = block.text
+                    extracted.update(selected)
+            else:
+                body = hit.snippet.encode()
+                spans = shell_spans(body)
+                found_code = bool(spans)
+                accepted_spans = tuple(s for s in spans if inspection.command.fullmatch(body[s.start:s.end].decode()))
+                extracted = _extract(hit.url, hit.snippet, accepted_spans, hit.description, None)
+                if extracted:
+                    bodies[digest(body)] = hit.snippet
             if any(
                 access.contains_output_credential(candidate.model_dump_json().encode())
                 or access.contains_output_credential(_JSON.dump_json(_candidate_row(candidate)))
@@ -300,7 +365,7 @@ async def _collect(
                 if len(excerpt_context) < 4:
                     excerpt_context[phrase] = None
             if extracted:
-                snippets[body_sha256] = hit.snippet
+                snippets.update(bodies)
                 accepted.update(extracted)
                 for key, candidate in extracted.items():
                     candidates.setdefault(key, candidate)
@@ -308,7 +373,7 @@ async def _collect(
                 _SearchObservation(
                     rank=rank,
                     url_sha256=url_sha256,
-                    outcome="extracted" if extracted else "outside_inspection" if spans else "no_commands",
+                    outcome="extracted" if extracted else "outside_inspection" if found_code else "no_commands",
                     candidate_ids=tuple(extracted),
                 )
             )
@@ -321,6 +386,8 @@ async def _collect(
             query_context=context,
             new_sources=len(observed_sources - seen_sources),
             excerpt_context=tuple(excerpt_context),
+            new_commands=len({candidates[key].command for key in accepted} - prior_commands) if archive_mode else None,
+            origin_fetches=fetches if archive_mode else None,
         )
         seen_sources.update(observed_sources)
         feedback.append(observed)

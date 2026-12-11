@@ -69,6 +69,8 @@ async def search_snippets(
     limits: tuple[int, int],
     *,
     observe: Callable[[CallToolResult], None] | None = None,
+    site: str | None = None,
+    objective: str | None = None,
 ) -> SearchResult:
     """Search the index; Keenable returns the indexed excerpt inside one MCP text block."""
     max_results, snippet_max_length = limits
@@ -77,6 +79,8 @@ async def search_snippets(
             "search_web_pages",
             arguments={
                 "query": query,
+                **({"site": site} if site else {}),
+                **({"objective": objective} if objective else {}),
                 "max_results": max_results,
                 "snippet_max_length": snippet_max_length,
                 "output_format": "json",
