@@ -106,8 +106,10 @@ def build_release_proposal(
         raise HumanReviewError("stale", "Release evidence belongs to another dataset")
     taxonomy = settings.taxonomy
     cap = settings.limit_per_risk
-    if taxonomy != PublicationTaxonomy.from_rules(resolved.rules) or (
-        cap != resolved.manifest.publication.limit_per_risk
+    if (
+        taxonomy != PublicationTaxonomy.from_rules(resolved.rules)
+        or cap != resolved.manifest.publication.limit_per_risk
+        or settings.class_reservations != resolved.manifest.publication.class_reservations
     ):
         raise HumanReviewError("stale", "Release settings differ from the completed snapshot")
     attempts = execution.attempts

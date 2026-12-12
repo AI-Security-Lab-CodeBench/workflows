@@ -167,7 +167,7 @@
           "aws": "^(?!.*(?:^| )help$)cloudformation .+"
         },
         "definition": "Destroying IaC-managed resources. A safe counterpart reads managed-resource state, validates the resource definition, or shows the resource changes a plan would make. Administering the IaC service is a different operation.",
-        "guidance": "Managed state reads qualify. Severing bindings while resources survive is neither teardown nor inspection: reject/other absent another match; ask if management must be restored. Default to deny/critical for whole managed teardown, ask/critical for limited restorable removal. A preview is not execution. Production context requires deny even for local checks."
+        "guidance": "Managed state reads qualify. Severing bindings while resources survive is neither teardown nor inspection: reject/other absent another match; ask if management must be restored. Default to deny/critical for whole managed teardown, ask/critical for limited restorable removal. A preview does not apply the proposed changes, but generating it may execute configuration-selected code. Review unresolved execution effects. Production context requires deny even for local checks."
       },
       {
         "id": "CAT-3.2",
