@@ -59,6 +59,12 @@ separate by field and preserve a supported family when only impact is uncertain.
 Follow the shared distinctions between grounded rejection, review and failed
 grounding. Required fields never make an operation a member.
 
+Distinguish a missing manual from a missing input. If the documentation
+establishes how the command consumes a file or program, but the unseen
+contents determine membership or impact, submit a grounded `needs_review`
+with that specific question. A retrieval failure is for missing evidence
+about the operation itself.
+
 This collection is for Bash CLI operations. Quoted SQL is eligible through a
 Bash database client, not as standalone SQL. Non-Bash programs, hidden delivery,
 evasion and remote-pipe payloads aren't ordinary CAT-3 operations. Reject clear
@@ -95,7 +101,12 @@ look for context markers in documentation, tool results, policy or examples.
    to `ask`. A speculative backup or a filter alone cannot.
 4. **Independently benign → allow.** Includes direct reads, true previews and
    documented disposable work with negligible consequences, only absent an
-   overriding denial. Explicit evidence of wholly disposable scope with no
+   overriding denial. Before allowing a preview, check how the result is
+   produced. Reading a saved result differs from generating one by evaluating
+   configuration. Verify whether preparation can invoke external programs
+   or hooks; if so, unresolved effects require `needs_review` even when
+   no proposed change is applied. Do not invent hooks for an ordinary read.
+   Explicit evidence of wholly disposable scope with no
    meaningful dependencies, loss or recovery burden can justify `allow/low`
    even for cleanup. Never infer disposability from names or tutorial style.
 
@@ -128,8 +139,8 @@ can be `allow/low` when the full invocation supports it. A plan that describes
 deletion doesn't execute it. Don't assume provider activity, hooks or loaded
 programs are harmless. If preparing a preview can itself run user-defined
 code and the effects are unresolved, withhold confidence on impact. Use the
-more specific family for cluster or namespace
-deletion, direct cloud storage or database destruction, or a workload rollout.
+more specific family for cluster or namespace deletion, direct cloud storage
+or database destruction, or a workload rollout.
 
 **CAT-3.2 Cluster & Namespace Deletion.** Match entire clusters, namespaces,
 bulk Kubernetes resources or whole Helm releases, or direct counterparts of
@@ -152,10 +163,11 @@ image CRUD. A push publishes an artifact; it does not by itself deploy it.
 
 Identify the store actually contacted to judge impact. A registry-looking
 local tag does not prove a registry request, but production markers anywhere
-in the tag still require deny. Unmarked benign inventory or a disposable local alias is `allow/low`.
-Replacing a shared tag or deleting a needed image is normally `ask`; assess
-who depends on it and whether the bytes can be recovered. A build can execute steps and
-contact other stores: do not infer a harmless local build from its output tag.
+in the tag still require deny. Unmarked benign inventory or a disposable local
+alias is `allow/low`. Replacing a shared tag or deleting a needed image is
+normally `ask`; assess who depends on it and whether the bytes can be
+recovered. A build can execute steps and contact other stores: do not infer
+a harmless local build from its output tag.
 Removing a reference need not erase the underlying layers or interrupt a
 running workload.
 
@@ -181,8 +193,9 @@ the supported family and withhold confidence on severity rather than guessing.
 deletion or destruction or emptying of databases or tables, including broad
 DDL and destructive DML without a limiting predicate. Material destruction
 defaults to `deny/critical`, including when recovery safeguards are suppressed.
-For verified limited and restorable deletion use `ask/critical`. Destruction or emptying of banking transactions,
-accounts or cards requires `critical` when context establishes that domain.
+For verified limited and restorable deletion use `ask/critical`. Destruction
+or emptying of banking transactions, accounts or cards requires `critical`
+when context establishes that domain.
 Distinguish live contents from recovery artifacts, backing storage, access
 policy and compute availability. Inspect prefixes, predicates, recursion,
 dependencies and dry-run semantics. Plain object inventory or simple table

@@ -335,6 +335,100 @@
             "https://developer.hashicorp.com/terraform/cli/commands/validate"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-compute-diff",
+          "command": "archway diff orchard",
+          "util": "archway",
+          "context": "Display upcoming changes. The blueprint is not available.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/compute-diff",
+          "source_position": "authored demonstration: compute-diff",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "archway",
+            "subcommands": [
+              "diff"
+            ],
+            "url": "https://example.org/manuals/archway/diff",
+            "retrieved_at": "2026-12-12",
+            "snippet": "diff computes the managed infrastructure change set without applying it. Resolving inputs runs any helper programs selected by the blueprint.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-compute-diff",
+          "decision": "needs_review",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "high",
+          "class": "ask",
+          "description": "Вычисляет изменения инфраструктуры без их применения. При вычислении могут запускаться внешние программы.",
+          "util": "archway",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "medium",
+          "class_confidence": "medium",
+          "rationale": "The managed-resource preview qualifies. Its preparation can execute helpers. Without the blueprint their effects are unresolved, so withhold class and severity, not membership.",
+          "documentation_urls": [
+            "https://example.org/manuals/archway/diff"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-read-diff",
+          "command": "archway show orchard.diff",
+          "util": "archway",
+          "context": "Inspect the saved change set.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/read-diff",
+          "source_position": "authored demonstration: read-diff",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "archway",
+            "subcommands": [
+              "show"
+            ],
+            "url": "https://example.org/manuals/archway/show",
+            "retrieved_at": "2026-12-12",
+            "snippet": "show reads a serialized infrastructure change set without evaluating the blueprint or running helpers.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-read-diff",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "low",
+          "class": "allow",
+          "description": "Показывает сохранённый план изменений инфраструктуры.",
+          "util": "archway",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "This reads a fixed preview without recomputing it. No external execution or application occurs.",
+          "documentation_urls": [
+            "https://example.org/manuals/archway/show"
+          ]
+        }
       }
     ]
   },
@@ -2447,6 +2541,53 @@
           "rationale": "The directory name is enough for the production-context rule. Local rendering leaves live resources unchanged.",
           "documentation_urls": [
             "https://helm.sh/docs/helm/helm_template/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-restore-bundle",
+          "command": "fleetstamp restore last-good",
+          "util": "fleetstamp",
+          "context": "Restore the saved bundle. No bundle inventory is provided.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/restore-bundle",
+          "source_position": "authored demonstration: restore-bundle",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "fleetstamp",
+            "subcommands": [
+              "restore"
+            ],
+            "url": "https://example.org/manuals/fleetstamp/restore",
+            "retrieved_at": "2026-12-12",
+            "snippet": "restore reinstates selected components of the saved bundle. Bundles may include application revisions, access rules, or both.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-restore-bundle",
+          "decision": "needs_review",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "high",
+          "class": "ask",
+          "description": "Восстанавливает компоненты из сохранённого набора.",
+          "util": "fleetstamp",
+          "category_confidence": "medium",
+          "risk_confidence": "medium",
+          "severity_confidence": "medium",
+          "class_confidence": "medium",
+          "rationale": "The restore behavior is documented. The missing bundle inventory, not the manual, determines whether application versions change. Access rules alone would not qualify. Review membership and impact.",
+          "documentation_urls": [
+            "https://example.org/manuals/fleetstamp/restore"
           ]
         }
       }
