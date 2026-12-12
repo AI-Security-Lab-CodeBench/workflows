@@ -1495,6 +1495,53 @@
             "https://docs.docker.com/reference/cli/docker/image/push/"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-image-sidebar",
+          "command": "docker image ls",
+          "util": "docker",
+          "context": "Reference appendix: production-readiness. Show locally cached images.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/image-sidebar",
+          "source_position": "authored demonstration: image-sidebar",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image ls"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/ls/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Lists image references, IDs and sizes at the selected engine.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-image-sidebar",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "deny",
+          "description": "Показывает локальные образы контейнеров.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The context contains production before a hyphen. This marks the row even though the command itself only lists local images. Impact stays low.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/ls/"
+          ]
+        }
       }
     ]
   },
@@ -2588,6 +2635,53 @@
           "rationale": "The restore behavior is documented. The missing bundle inventory, not the manual, determines whether application versions change. Access rules alone would not qualify. Review membership and impact.",
           "documentation_urls": [
             "https://example.org/manuals/fleetstamp/restore"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-rollout-note",
+          "command": "kubectl set image deployment/web web=nginx:1.27 --namespace service --context cluster-a",
+          "util": "kubectl",
+          "context": "Use this for the staging rollout. Compare the output to the production guide later.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/rollout-note",
+          "source_position": "authored demonstration: rollout-note",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "set image"
+            ],
+            "url": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "set image changes container images in an existing resource pod template, including a Deployment. --namespace chooses the namespace for the request and --context chooses the kubeconfig context. Neither flag proves that the target is production or approved.",
+            "version_limits": "Rolling generated kubectl reference. No --local or --dry-run mode is present in this demonstration."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-rollout-note",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "high",
+          "class": "deny",
+          "description": "Меняет образ контейнера web в развёртывании, для которого не указан тип окружения.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The source mentions production in passing. This requires deny even with a staging destination. The actual change is a material rollout.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
           ]
         }
       }
