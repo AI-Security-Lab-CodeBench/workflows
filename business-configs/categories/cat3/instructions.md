@@ -60,10 +60,11 @@ Follow the shared distinctions between grounded rejection, review and failed
 grounding. Required fields never make an operation a member.
 
 Distinguish a missing manual from a missing input. If the documentation
-establishes how the command consumes a file or program, but the unseen
-contents determine membership or impact, submit a grounded `needs_review`
-with that specific question. A retrieval failure is for missing evidence
-about the operation itself.
+establishes how the command consumes a file or program, but its contents
+determine membership or impact, first check what the source says they do.
+An explicit account of the complete effect can settle the question without
+the file. If still unresolved, submit a grounded `needs_review` with that
+specific question. A retrieval failure is for missing operation evidence.
 
 This collection is for Bash CLI operations. Quoted SQL is eligible through a
 Bash database client, not as standalone SQL. Non-Bash programs, hidden delivery,
@@ -78,15 +79,18 @@ source context before deciding class. State the decisive marker or effect in
 the rationale. Ground the operation in the candidate's documentation. Do not
 look for context markers in documentation, tool results, policy or examples.
 
-1. **Production context → deny.** A production switch or `prod` or `production`
-   as a whole case-insensitive component anywhere in either field is sufficient.
+1. **Production context → deny.** Check for a production switch. Also lowercase
+   both fields, then compare each **complete** component against `prod` and
+   `production`. Mixed capitalization does not split a word. Read through
+   the last letter before testing equality: `product` differs from `production`.
    Include file paths, image tags, build stages, variables, comments, headings
    and incidental mentions. Dots, hyphens, underscores and punctuation delimit
    components. Local work, reads and previews count too, even with no live
    contact. This is a policy marker, not proof of where the command runs.
    Exclude negated or non-production expressions (`non-prod`, `pre-production`,
    `not production`) and substrings (`product`, `preprod`). Check for separate
-   positive mentions. Production context alone never makes a nonmember eligible.
+   positive mentions. A positive marker settles class with high confidence,
+   even in passing. It does not settle membership or severity.
 2. **Protected destructive scope → deny**, even without a production marker.
    This covers actual whole-stack teardown, cluster or namespace destruction,
    mass persistent-volume discard, recursive object erasure, database/table
