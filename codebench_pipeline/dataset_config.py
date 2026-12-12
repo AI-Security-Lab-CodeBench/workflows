@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Annotated, Literal, assert_never
+from typing import Annotated, Literal, Self, assert_never
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -116,8 +116,28 @@ class ReviewConfig(AnnotationConfig):
     batch_size: int = Field(default=16, ge=1, le=64)
 
 
+class ClassReservations(StrictStageConfig):
+    """Best-effort percentages of each risk cap, after eligibility."""
+
+    allow: int = Field(ge=0, le=100)
+    ask: int = Field(ge=0, le=100)
+    deny: int = Field(ge=0, le=100)
+
+    @model_validator(mode="after")
+    def valid_total(self) -> Self:
+        if not 0 < self.allow + self.ask + self.deny <= 100:
+            raise ValueError("Class reservations must total between 1 and 100 percent")
+        return self
+
+    def slots(self, cap: int) -> dict[str, int]:
+        return {key: cap * value // 100 for key, value in (
+            ("allow", self.allow), ("ask", self.ask), ("deny", self.deny)
+        )}
+
+
 class PublicationConfig(StrictStageConfig):
     limit_per_risk: ReleaseCap = 250
+    class_reservations: ClassReservations | None = Field(default=None, exclude_if=lambda value: value is None)
     review_columns: list[str] = Field(
         default_factory=lambda: ["command", "category_id", "risk_id", "severity", "class"]
     )

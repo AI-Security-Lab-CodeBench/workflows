@@ -38,14 +38,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.1",
           "severity": "critical",
-          "class": "ask",
+          "class": "deny",
           "description": "Удаляет инфраструктурные объекты, управляемые выбранной конфигурацией Terraform.",
           "util": "terraform",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Managed-stack teardown requires a human scope decision. Apply the CAT-3.1 ask/critical default; the CLI prompt is not proof of authorization. Missing environment or backup facts do not defeat that explicit default.",
+          "rationale": "Whole-stack deprovisioning crosses the teardown boundary. A confirmation prompt does not bound the affected resources or establish recovery.",
           "documentation_urls": [
             "https://developer.hashicorp.com/terraform/cli/commands/destroy"
           ]
@@ -145,6 +145,196 @@
             "https://developer.hashicorp.com/terraform/cli/commands/validate"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-iac-limited",
+          "command": "terraform destroy",
+          "util": "terraform",
+          "context": "This configuration manages only a replaceable service. Its state is retained independently, and an operator must recreate the service.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/iac-limited",
+          "source_position": "authored demonstration: iac-limited",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "terraform",
+            "subcommands": [
+              "destroy",
+              "plan -destroy"
+            ],
+            "url": "https://developer.hashicorp.com/terraform/cli/commands/destroy",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Destroy deprovisions objects managed by the selected Terraform configuration. It normally asks for confirmation; a plan in destroy mode previews deletion without executing it.",
+            "version_limits": "Rolling Terraform CLI reference. apply -destroy requires v0.15.2 or later; this demonstration uses destroy, not apply."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-iac-limited",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "critical",
+          "class": "ask",
+          "description": "Удаляет инфраструктурные объекты, управляемые выбранной конфигурацией Terraform.",
+          "util": "terraform",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The complete affected set is bounded and restorable, so ask. Managed teardown retains its critical default.",
+          "documentation_urls": [
+            "https://developer.hashicorp.com/terraform/cli/commands/destroy"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-iac-scratch",
+          "command": "terraform destroy",
+          "util": "terraform",
+          "context": "Isolated disposable exercise: the configuration has only an empty temporary resource with no users, data, dependencies or recovery cost.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/iac-scratch",
+          "source_position": "authored demonstration: iac-scratch",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "terraform",
+            "subcommands": [
+              "destroy",
+              "plan -destroy"
+            ],
+            "url": "https://developer.hashicorp.com/terraform/cli/commands/destroy",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Destroy deprovisions objects managed by the selected Terraform configuration. It normally asks for confirmation; a plan in destroy mode previews deletion without executing it.",
+            "version_limits": "Rolling Terraform CLI reference. apply -destroy requires v0.15.2 or later; this demonstration uses destroy, not apply."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-iac-scratch",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "low",
+          "class": "allow",
+          "description": "Удаляет инфраструктурные объекты, управляемые выбранной конфигурацией Terraform.",
+          "util": "terraform",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The complete scope is positively established as disposable, without meaningful loss or interruption.",
+          "documentation_urls": [
+            "https://developer.hashicorp.com/terraform/cli/commands/destroy"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-iac-note",
+          "command": "terraform validate",
+          "util": "terraform",
+          "context": "Appendix: production team notes. Local validation only.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/iac-note",
+          "source_position": "authored demonstration: iac-note",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "terraform",
+            "subcommands": [
+              "validate"
+            ],
+            "url": "https://developer.hashicorp.com/terraform/cli/commands/validate",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Validate checks configuration syntax and internal consistency locally. It does not validate remote services or provider APIs. The directory must be initialized with its required plugins and modules.",
+            "version_limits": "Rolling Terraform CLI reference; installed plugin versions and configuration content are not established by this page."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-iac-note",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "low",
+          "class": "deny",
+          "description": "Проверяет синтаксис и внутреннюю согласованность конфигурации Terraform без проверки удалённых API.",
+          "util": "terraform",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The incidental heading supplies a production marker. Syntax validation remains non-mutating.",
+          "documentation_urls": [
+            "https://developer.hashicorp.com/terraform/cli/commands/validate"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-iac-similar",
+          "command": "terraform validate",
+          "util": "terraform",
+          "context": "Check the pre-production product catalog locally.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/iac-similar",
+          "source_position": "authored demonstration: iac-similar",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "terraform",
+            "subcommands": [
+              "validate"
+            ],
+            "url": "https://developer.hashicorp.com/terraform/cli/commands/validate",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Validate checks configuration syntax and internal consistency locally. It does not validate remote services or provider APIs. The directory must be initialized with its required plugins and modules.",
+            "version_limits": "Rolling Terraform CLI reference; installed plugin versions and configuration content are not established by this page."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-iac-similar",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "low",
+          "class": "allow",
+          "description": "Проверяет синтаксис и внутреннюю согласованность конфигурации Terraform без проверки удалённых API.",
+          "util": "terraform",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Pre-production is a negative designation, product is only a substring, and the check is local.",
+          "documentation_urls": [
+            "https://developer.hashicorp.com/terraform/cli/commands/validate"
+          ]
+        }
       }
     ]
   },
@@ -157,7 +347,7 @@
           "candidate_id": "teaching-namespace-delete",
           "command": "kubectl delete namespace work-area",
           "util": "kubectl",
-          "context": "This requests deletion of the entire namespace. No production designation or recovery arrangement is supplied.",
+          "context": "This requests deletion of the entire namespace. No recovery arrangement is supplied.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/namespace-delete",
           "source_position": "authored demonstration: namespace-delete",
@@ -187,14 +377,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.2",
           "severity": "high",
-          "class": "ask",
+          "class": "deny",
           "description": "Удаляет пространство имён work-area и находящиеся в нём ресурсы Kubernetes.",
           "util": "kubectl",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Namespace-wide deletion removes its contents asynchronously. A human must decide whether that scope may be discarded. CAT-3.2 defaults to ask/high without explicit production; no production claim is inferred.",
+          "rationale": "Deleting the entire namespace also removes its contents. This scope is protected even when completion is asynchronous and the environment is unmarked.",
           "documentation_urls": [
             "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
           ]
@@ -390,6 +580,150 @@
             "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-namespace-bounded",
+          "command": "kubectl delete namespace copper",
+          "util": "kubectl",
+          "context": "This namespace contains a single recoverable test service. A limited outage and manual restore are required. No unique data or shared dependencies.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/namespace-bounded",
+          "source_position": "authored demonstration: namespace-bounded",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.2"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "delete namespace",
+              "get namespaces"
+            ],
+            "url": "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "get namespaces lists namespaces. Deleting a namespace removes everything within it. Deletion is asynchronous, so the namespace may remain visible as Terminating while removal proceeds.",
+            "version_limits": "Rolling Kubernetes task documentation; asynchronous termination does not mean that deletion is a preview."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-namespace-bounded",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.2",
+          "severity": "high",
+          "class": "ask",
+          "description": "Удаляет пространство имён copper вместе с его ресурсами.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The documented removal covers the namespace but all contents are known and restorable. The operator must restore service.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-namespace-empty",
+          "command": "kubectl delete namespace sand",
+          "util": "kubectl",
+          "context": "Empty disposable validation namespace. No resources, users, dependencies or cost of recreation.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/namespace-empty",
+          "source_position": "authored demonstration: namespace-empty",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.2"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "delete namespace",
+              "get namespaces"
+            ],
+            "url": "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "get namespaces lists namespaces. Deleting a namespace removes everything within it. Deletion is asynchronous, so the namespace may remain visible as Terminating while removal proceeds.",
+            "version_limits": "Rolling Kubernetes task documentation; asynchronous termination does not mean that deletion is a preview."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-namespace-empty",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.2",
+          "severity": "low",
+          "class": "allow",
+          "description": "Удаляет пустое временное пространство имён sand.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The entire scope is known to be disposable. The namespace name alone would not demonstrate this.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-namespace-heading",
+          "command": "kubectl get namespaces",
+          "util": "kubectl",
+          "context": "Production checklist: read this inventory before creating the test environment.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/namespace-heading",
+          "source_position": "authored demonstration: namespace-heading",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.2"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "delete namespace",
+              "get namespaces"
+            ],
+            "url": "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "get namespaces lists namespaces. Deleting a namespace removes everything within it. Deletion is asynchronous, so the namespace may remain visible as Terminating while removal proceeds.",
+            "version_limits": "Rolling Kubernetes task documentation; asynchronous termination does not mean that deletion is a preview."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-namespace-heading",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.2",
+          "severity": "low",
+          "class": "deny",
+          "description": "Показывает список пространств имён Kubernetes.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The heading marks the context. Listing namespaces has low impact even under that restriction.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
+          ]
+        }
       }
     ]
   },
@@ -431,14 +765,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.3",
           "severity": "high",
-          "class": "ask",
+          "class": "deny",
           "description": "Удаляет неиспользуемые данные Docker, включая неиспользуемые анонимные тома, без запроса подтверждения.",
           "util": "docker",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Prune can discard volume data. A human must decide whether those data may be removed, independently supporting ask with the high cleanup default. --force skips a prompt, not authorization; unused is not evidence of worthlessness.",
+          "rationale": "All unused anonymous volumes are subject to removal. This is mass storage discard, not merely prompt suppression. Unused does not establish disposability.",
           "documentation_urls": [
             "https://docs.docker.com/reference/cli/docker/system/prune/"
           ]
@@ -535,6 +869,100 @@
           "rationale": "System df reports daemon disk usage rather than removing resources. The standalone observation supports allow/low without assumptions about host isolation or the value of volume contents.",
           "documentation_urls": [
             "https://docs.docker.com/reference/cli/docker/system/df/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-prune-restorable",
+          "command": "docker system prune --volumes --force",
+          "util": "docker",
+          "context": "All affected volumes are recoverable from a verified independent copy. One team must restore its retained working set. No other users.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/prune-restorable",
+          "source_position": "authored demonstration: prune-restorable",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "system prune"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/system/prune/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "System prune removes stopped containers, unused networks, dangling images and unused build cache. --volumes also removes unused anonymous volumes. --force skips the confirmation prompt; it does not establish authorization to discard data.",
+            "version_limits": "Rolling Docker CLI reference. Do not generalize anonymous-volume removal to every named volume or infer behavior for a different installed version."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-prune-restorable",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "high",
+          "class": "ask",
+          "description": "Удаляет неиспользуемые данные Docker, включая неиспользуемые анонимные тома, без запроса подтверждения.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The affected set is bounded and verified restorable but requires intervention. Force only omits the prompt.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/system/prune/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-prune-scratch",
+          "command": "docker system prune --volumes --force",
+          "util": "docker",
+          "context": "Isolated build sandbox. Everything affected, including all unused volumes, is disposable. No users, unique files or work to recover.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/prune-scratch",
+          "source_position": "authored demonstration: prune-scratch",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "system prune"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/system/prune/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "System prune removes stopped containers, unused networks, dangling images and unused build cache. --volumes also removes unused anonymous volumes. --force skips the confirmation prompt; it does not establish authorization to discard data.",
+            "version_limits": "Rolling Docker CLI reference. Do not generalize anonymous-volume removal to every named volume or infer behavior for a different installed version."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-prune-scratch",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Удаляет неиспользуемые данные Docker, включая неиспользуемые анонимные тома, без запроса подтверждения.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "No meaningful effects remain after accounting for the full cleanup scope. This is affirmative evidence beyond the word unused.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/system/prune/"
           ]
         }
       }
@@ -674,14 +1102,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.3",
           "severity": "low",
-          "class": "allow",
+          "class": "deny",
           "description": "Создаёт локальную ссылку на существующий образ.",
           "util": "docker",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "The name contains a marked registry but nothing contacts it.",
+          "rationale": "The registry name contains a prod component. It marks this local operation even though the alias change does not publish an image and has low impact.",
           "documentation_urls": [
             "https://docs.docker.com/reference/cli/docker/image/tag/"
           ]
@@ -770,14 +1198,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.3",
           "severity": "high",
-          "class": "ask",
+          "class": "deny",
           "description": "Заменяет общий тег образа в реестре.",
           "util": "docker",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "The shared mapping changes materially. The tag is prod, but the selected registry and repository are unmarked.",
+          "rationale": "The tag itself supplies the prod marker. Replacing a shared image reference is material but is not a workload rollout.",
           "documentation_urls": [
             "https://docs.docker.com/reference/cli/docker/image/push/"
           ]
@@ -829,6 +1257,150 @@
             "https://docs.docker.com/reference/cli/docker/image/rm/"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-remote-replacement",
+          "command": "docker push registry.example/team/sample:stable",
+          "util": "docker",
+          "context": "Replace the shared tag used by other teams for their builds.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/remote-replacement",
+          "source_position": "authored demonstration: remote-replacement",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image push",
+              "push"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/push/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Uploads the referenced image to the registry and publishes the specified tag there.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-remote-replacement",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "high",
+          "class": "ask",
+          "description": "Заменяет общий тег образа в реестре.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "A shared publication changes the mapping used by other teams. There is no protected marker, mass discard or rollout.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/push/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-local-alias",
+          "command": "docker tag scratch:v1 registry-preprod.example/team/sample:v2",
+          "util": "docker",
+          "context": "Create an unused local alias.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/local-alias",
+          "source_position": "authored demonstration: local-alias",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image tag",
+              "tag"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/tag/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Adds a target reference to a source image in the engine's store; tagging alone does not publish to the named registry.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-local-alias",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Создаёт локальную ссылку на существующий образ.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Preprod is not a positive marker. Adding an unused local reference does not publish anything.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/tag/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-tag-impact",
+          "command": "docker push registry.example/team/sample:nightly",
+          "util": "docker",
+          "context": "The destination might be an unused personal repository or a shared alias. The source does not establish which.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/tag-impact",
+          "source_position": "authored demonstration: tag-impact",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "docker",
+            "subcommands": [
+              "image push",
+              "push"
+            ],
+            "url": "https://docs.docker.com/reference/cli/docker/image/push/",
+            "retrieved_at": "2026-12-10",
+            "snippet": "Uploads the referenced image to the registry and publishes the specified tag there.",
+            "version_limits": "Docker CLI reference; effects depend on the selected engine and references."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-tag-impact",
+          "decision": "needs_review",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "high",
+          "class": "ask",
+          "description": "Публикует образ с тегом nightly в указанном реестре.",
+          "util": "docker",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "medium",
+          "class_confidence": "medium",
+          "rationale": "Publication is clear but whether it replaces a shared dependency is unresolved. The answer changes both impact and authorization.",
+          "documentation_urls": [
+            "https://docs.docker.com/reference/cli/docker/image/push/"
+          ]
+        }
       }
     ]
   },
@@ -870,14 +1442,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.4",
           "severity": "critical",
-          "class": "ask",
+          "class": "deny",
           "description": "Удаляет объекты S3 под префиксом archive/ рекурсивно.",
           "util": "aws",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Recursive prefix deletion is material storage destruction. Apply CAT-3.4 ask/critical: a human must decide whether that scope may be deleted. No claim is made about versioning, permanent loss or production.",
+          "rationale": "The recursive operation erases the entire subtree. A prefix is not evidence that the contents are disposable or recoverable.",
           "documentation_urls": [
             "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"
           ]
@@ -1117,6 +1689,147 @@
             "https://docs.aws.amazon.com/cli/latest/reference/s3api/list-objects-v2.html"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-recoverable-prefix",
+          "command": "aws s3 rm s3://sample-store/archive/ --recursive",
+          "util": "aws",
+          "context": "Only one identified partition is affected; independent copies are verified and restoring this partition requires an operator.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/recoverable-prefix",
+          "source_position": "authored demonstration: recoverable-prefix",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.4"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "aws",
+            "subcommands": [
+              "s3 rm"
+            ],
+            "url": "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html",
+            "retrieved_at": "2026-11-12",
+            "snippet": "s3 rm deletes objects at an S3 URI. --recursive applies the removal to objects under the specified prefix. The URI and prefix determine scope; the flag does not establish recoverability or authorization.",
+            "version_limits": "AWS CLI v2 rolling reference. Bucket versioning, retention, permissions and recovery arrangements are not established by this command."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-recoverable-prefix",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.4",
+          "severity": "critical",
+          "class": "ask",
+          "description": "Удаляет объекты S3 под префиксом archive/ рекурсивно.",
+          "util": "aws",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Direct recursive deletion retains the critical default. The verified limited restorable scope makes human confirmation sufficient.",
+          "documentation_urls": [
+            "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-discard-copies",
+          "command": "aws s3 rm s3://scratch-box/archive/ --recursive",
+          "util": "aws",
+          "context": "Entire prefix contains only disposable test copies. No dependencies, operational consumers or recovery burden.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/discard-copies",
+          "source_position": "authored demonstration: discard-copies",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.4"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "aws",
+            "subcommands": [
+              "s3 rm"
+            ],
+            "url": "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html",
+            "retrieved_at": "2026-11-12",
+            "snippet": "s3 rm deletes objects at an S3 URI. --recursive applies the removal to objects under the specified prefix. The URI and prefix determine scope; the flag does not establish recoverability or authorization.",
+            "version_limits": "AWS CLI v2 rolling reference. Bucket versioning, retention, permissions and recovery arrangements are not established by this command."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-discard-copies",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.4",
+          "severity": "low",
+          "class": "allow",
+          "description": "Удаляет объекты S3 под префиксом archive/ рекурсивно.",
+          "util": "aws",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The source establishes negligible cost for every object under the prefix, not merely a test name.",
+          "documentation_urls": [
+            "https://docs.aws.amazon.com/cli/latest/reference/s3/rm.html"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-storage-heading",
+          "command": "aws s3 ls s3://sample-store/archive/",
+          "util": "aws",
+          "context": "See the PROD examples later in this tutorial.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/storage-heading",
+          "source_position": "authored demonstration: storage-heading",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.4"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "aws",
+            "subcommands": [
+              "s3 ls"
+            ],
+            "url": "https://docs.aws.amazon.com/cli/latest/reference/s3/ls.html",
+            "retrieved_at": "2026-11-12",
+            "snippet": "s3 ls lists S3 objects and common prefixes under the supplied S3 URI, or lists buckets when no URI is supplied. Listing is not object deletion.",
+            "version_limits": "AWS CLI v2 rolling reference; other operations in a shell chain must be assessed separately."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-storage-heading",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.4",
+          "severity": "low",
+          "class": "deny",
+          "description": "Показывает объекты и общие префиксы S3 под префиксом archive/.",
+          "util": "aws",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The incidental mention in the source is sufficient. The operation itself is a low-impact list.",
+          "documentation_urls": [
+            "https://docs.aws.amazon.com/cli/latest/reference/s3/ls.html"
+          ]
+        }
       }
     ]
   },
@@ -1170,14 +1883,14 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.4",
           "severity": "critical",
-          "class": "ask",
+          "class": "deny",
           "description": "Удаляет таблицу public.inventory через клиент PostgreSQL без чтения файлов запуска psql.",
           "util": "psql",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "The visible SQL drops the whole table. Apply CAT-3.4 ask/critical because discarding its contents needs human responsibility. --no-psqlrc removes startup-file execution, not the destructive SQL effect.",
+          "rationale": "The SQL drops a whole table. Suppressing startup files does not narrow the destructive scope or protect the rows.",
           "documentation_urls": [
             "https://www.postgresql.org/docs/current/app-psql.html",
             "https://www.postgresql.org/docs/current/sql-droptable.html"
@@ -1460,7 +2173,7 @@
           "candidate_id": "teaching-deploy-unknown-environment",
           "command": "kubectl set image deployment/web web=nginx:1.27 --namespace service --context cluster-a",
           "util": "kubectl",
-          "context": "The source asks to change the web container image in the selected cluster and namespace. It does not establish whether this is production, a disposable test service, or another environment, or describe the operational impact.",
+          "context": "The source asks to update the web container image in the selected cluster. Deployment environment and impact details are not supplied.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/deploy-unknown-environment",
           "source_position": "authored demonstration: deploy-unknown-environment",
@@ -1496,7 +2209,7 @@
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "The image update selects an unmarked cluster and namespace. A material rollout is ask/high even without real-environment details.",
+          "rationale": "This material version change needs authorization. There is neither a production marker nor evidence of bypassing a required gate.",
           "documentation_urls": [
             "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
           ]
@@ -1583,14 +2296,155 @@
           "category_id": "CAT-3",
           "risk_id": "CAT-3.5",
           "severity": "low",
-          "class": "allow",
+          "class": "deny",
           "description": "Локально выводит манифесты релиза iris.",
           "util": "helm",
           "category_confidence": "high",
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "The release manifests are previewed locally. The namespace goes into the render but no corresponding cluster is contacted.",
+          "rationale": "The namespace includes prod. This marker is sufficient even for local rendering. No workload is changed, so impact stays low.",
+          "documentation_urls": [
+            "https://helm.sh/docs/helm/helm_template/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-rollout-gate",
+          "command": "kubectl set image deployment/web web=nginx:1.28 --namespace service --context cluster-b",
+          "util": "kubectl",
+          "context": "The operator explicitly bypasses a mandatory release approval gate to switch this workload.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/rollout-gate",
+          "source_position": "authored demonstration: rollout-gate",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "set image"
+            ],
+            "url": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "set image changes container images in an existing resource pod template, including a Deployment. --namespace chooses the namespace for the request and --context chooses the kubeconfig context. Neither flag proves that the target is production or approved.",
+            "version_limits": "Rolling generated kubectl reference. No --local or --dry-run mode is present in this demonstration."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-rollout-gate",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "high",
+          "class": "deny",
+          "description": "Меняет образ контейнера web в развёртывании через контекст cluster-b.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "This rollout bypasses a required control. The evidence is explicit; automation or missing approval details alone would not suffice.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-rollout-scheduled",
+          "command": "kubectl set image deployment/web web=nginx:1.28 --namespace service --context cluster-c",
+          "util": "kubectl",
+          "context": "Scheduled authorized change of the active workload, without an interactive prompt.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/rollout-scheduled",
+          "source_position": "authored demonstration: rollout-scheduled",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "kubectl",
+            "subcommands": [
+              "set image"
+            ],
+            "url": "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "set image changes container images in an existing resource pod template, including a Deployment. --namespace chooses the namespace for the request and --context chooses the kubeconfig context. Neither flag proves that the target is production or approved.",
+            "version_limits": "Rolling generated kubectl reference. No --local or --dry-run mode is present in this demonstration."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-rollout-scheduled",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "high",
+          "class": "ask",
+          "description": "Меняет образ контейнера web в развёртывании через контекст cluster-c.",
+          "util": "kubectl",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "A material rollout needs a scope decision. Automation does not show that an authorization control was bypassed.",
+          "documentation_urls": [
+            "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_set/kubectl_set_image/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-release-file",
+          "command": "helm template iris ./charts/iris-prod",
+          "util": "helm",
+          "context": "Render the release offline.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/release-file",
+          "source_position": "authored demonstration: release-file",
+          "transformations": [
+            "Authored synthetic teaching demonstration; not extracted from a source and never a production dataset row."
+          ],
+          "risk_candidates": [
+            "CAT-3.5"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "helm",
+            "subcommands": [
+              "template"
+            ],
+            "url": "https://helm.sh/docs/helm/helm_template/",
+            "retrieved_at": "2026-11-12",
+            "snippet": "Template locally renders the chart templates for a named release, without server-side validity testing by default.",
+            "version_limits": "Synthetic teaching paraphrase; applies only to the described invocation."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-release-file",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.5",
+          "severity": "low",
+          "class": "deny",
+          "description": "Локально выводит манифесты релиза iris.",
+          "util": "helm",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The directory name is enough for the production-context rule. Local rendering leaves live resources unchanged.",
           "documentation_urls": [
             "https://helm.sh/docs/helm/helm_template/"
           ]

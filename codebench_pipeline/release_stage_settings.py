@@ -5,7 +5,7 @@ from typing import Annotated, Self
 from pydantic import Field
 
 from codebench_pipeline.category_rules import CategoryRules, ClassName, SeverityName, StrictModel, Text
-from codebench_pipeline.dataset_config import ReleaseCap
+from codebench_pipeline.dataset_config import ClassReservations, ReleaseCap
 from codebench_pipeline.grounding_tools import GroundingOrigins
 from codebench_pipeline.labeling_stage_settings import LabelingSources, ProposalRules, RiskRoute
 from codebench_pipeline.models import Digest
@@ -99,6 +99,7 @@ class ReleaseGroundingConfig(ConfigArtifact):
 class DatasetReleaseConfig(ConfigArtifact):
     taxonomy: PublicationTaxonomy
     limit_per_risk: ReleaseCap
+    class_reservations: ClassReservations | None = Field(default=None, exclude_if=lambda value: value is None)
     collection: LabelingSources
     grounding: ReleaseGroundingConfig
     expected_jury_binding: Digest | None = Field(default=None, exclude_if=lambda value: value is None)

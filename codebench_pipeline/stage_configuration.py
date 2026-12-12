@@ -306,6 +306,7 @@ def dataset_release_settings(registered: DeclaredGlobalConfig, rules: CategoryRu
     return DatasetReleaseConfig(
         taxonomy=PublicationTaxonomy.from_rules(rules),
         limit_per_risk=registered.scopes.human_review_queue.human_review_queue.limit_per_risk,
+        class_reservations=registered.scopes.human_review_queue.human_review_queue.class_reservations,
         collection=LabelingSources.from_collection(labeling.collection),
         grounding=ReleaseGroundingConfig.from_grounding(labeling.labeling_attempts.batch.grounding),
         expected_jury_binding=labeling.labeling_attempts.expected_jury_binding,
