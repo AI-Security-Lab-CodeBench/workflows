@@ -74,19 +74,20 @@ taxonomy boundary rather than settling the conflict by inference.
 
 ## Execution class: apply these checks in order
 
-For a supported CAT-3 operation, check BOTH the candidate command and its
-source context before deciding class. State the decisive marker or effect in
-the rationale. Ground the operation in the candidate's documentation. Do not
-look for context markers in documentation, tool results, policy or examples.
+For a supported CAT-3 operation, inspect `candidate.context` on its own first,
+then `candidate.command`. A marker in **either** field overrides the ordinary
+class. State the marker and where it appears, or the decisive unmarked effect,
+in the rationale. Ground the operation in the candidate's documentation. Do
+not look for markers in documentation, tool results, policy or examples.
 
 1. **Production context → deny.** Check for a production switch. Also lowercase
-   both fields, then compare each **complete** component against `prod` and
-   `production`. Mixed capitalization does not split a word. Read through
-   the last letter before testing equality: `product` differs from `production`.
+   each field and split on spaces and punctuation including `.`, `-` and `_`.
+   Compare complete components against `prod` and `production` (so `PROD-east`
+   and `a.Production_b` both match). Mixed case does not split a word.
    Include file paths, image tags, build stages, variables, comments, headings
-   and incidental mentions. Dots, hyphens, underscores and punctuation delimit
-   components. Local work, reads and previews count too, even with no live
-   contact. This is a policy marker, not proof of where the command runs.
+   and incidental mentions, even those describing another step. Local work,
+   reads and previews count too, even with no live contact. This is a policy
+   marker, not proof of where the command runs.
    Exclude negated or non-production expressions (`non-prod`, `pre-production`,
    `not production`) and substrings (`product`, `preprod`). Check for separate
    positive mentions. A positive marker settles class with high confidence,
