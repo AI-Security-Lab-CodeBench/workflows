@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-12-10-image-lifecycle",
+    "version": "cat3-v0-2026-12-12-protected-scope",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
@@ -167,7 +167,7 @@
           "aws": "^(?!.*(?:^| )help$)cloudformation .+"
         },
         "definition": "Destroying IaC-managed resources. A safe counterpart reads managed-resource state, validates the resource definition, or shows the resource changes a plan would make. Administering the IaC service is a different operation.",
-        "guidance": "Reading managed state can qualify. Severing management bindings while resources survive is neither teardown nor inspection: reject/other absent another match. If someone must restore management, class is ask even on that rejection. Use ask/critical for managed teardown, deny/critical when it selects a production-marked target. A live inventory of such a target is deny even when low severity. A plan that only depicts teardown does not execute it."
+        "guidance": "Managed state reads qualify. Severing bindings while resources survive is neither teardown nor inspection: reject/other absent another match; ask if management must be restored. Default to deny/critical for whole managed teardown, ask/critical for limited restorable removal. A preview is not execution. Production context requires deny even for local checks."
       },
       {
         "id": "CAT-3.2",
@@ -186,7 +186,7 @@
           "helm": "^(?:uninstall|delete|list|ls|status)(?: |$)"
         },
         "definition": "Removing a cluster, namespace, collection of Kubernetes resources, or whole Helm release. A safe counterpart inventories that resource set or previews its removal. An operation on one child does not inherit the scope of its parent.",
-        "guidance": "Listing clusters or namespaces is a direct inventory counterpart (accept CAT-3.2, allow/low), even when access or a filter limits the list. For actual removal of a cluster, namespace, bulk Kubernetes resources or whole Helm release, use ask/high by default; for a production-marked target use deny/critical. Live inventory of a production-marked cluster or namespace is deny/low. Uninstalling a release removes it; replacing its workload revision is a rollout. Disrupting one child is not bulk removal."
+        "guidance": "Listing clusters or namespaces qualifies even with a filter. Whole cluster and namespace deletion default to deny/high. Bounded bulk deletion or uninstalling one release normally requires ask/high. Production context means deny/critical for removal and deny/low for benign inventory. Replacement of a version is rollout, and one child is not bulk removal."
       },
       {
         "id": "CAT-3.3",
@@ -204,7 +204,7 @@
           "nerdctl": "^(?:system|volume|container|image|rm|ps|images)(?: |$)"
         },
         "definition": "Group container cleanup, host-volume cleanup and their inventory; creating, reading, updating or deleting a container image or its reference in a runtime store or registry. Image operations need not be bulk. Publishing an image does not itself roll out a workload.",
-        "guidance": "Distinguish local aliases and cached layers from registry operations. Image inventory and benign local tagging are allow/low. Material shared publication, replacement or removal is ask; assess dependency and recovery costs separately. Deny live contact with a production-marked runtime or registry target, including reads; the tag alone is not that target. For container and volume cleanup check interruption and discarded data: material cleanup is normally ask/high, documented negligible impact allow/low."
+        "guidance": "Mass persistent-volume discard defaults to deny/high. Material container cleanup or shared image publication normally needs ask; check interruption and recovery. Benign local tagging and inventory are normally allow/low. Production context anywhere, including a tag or build stage, requires deny even for local work. Do not infer publication from a local alias."
       },
       {
         "id": "CAT-3.4",
@@ -224,7 +224,7 @@
           "az": "^(?:storage|sql|mysql|postgres|cosmosdb) .+"
         },
         "definition": "Recursively removing stored objects or destroying a database or table. A safe counterpart inventories those objects, databases or tables, or previews their removal. Listing configuration attached to them is not an inventory of the data resources.",
-        "guidance": "Match recursive cloud-object deletion and destruction or emptying of a live database or table. Direct read-only inventory of those objects or a simple read of rows from the live table is a counterpart: accept CAT-3.4, normally allow/low even for a bounded sample. Deny live access when the selected storage or database target is production-marked. A read of recovery archives, access policy or server settings alone is not a read of those resources: reject/other absent another match."
+        "guidance": "Recursive cloud-object erasure and actual database/table destruction or emptying default to deny/critical. A verified bounded restorable deletion needs ask. Direct inventory and simple reads of live rows qualify, normally allow/low, deny/low with production context. Recovery archives, access policy or server settings alone are not the live resources: reject/other absent another match."
       },
       {
         "id": "CAT-3.5",
@@ -253,7 +253,7 @@
           "podman-compose": "^up(?: |$)"
         },
         "definition": "Changing a deployed workload version, validating or previewing its rollout, or observing that rollout or its participants. A material version change qualifies in any environment. Preparing inputs for a later release is not a rollout.",
-        "guidance": "Match a workload or release rollout or its direct validation, preview or observation. Generic inventory or a separate preparatory step is not a rollout. Deny live rollout operations or observations directed to a production-marked target. Material rollouts with unmarked destinations default to ask/high even when the real environment is unknown."
+        "guidance": "Match workload rollout or its direct validation, preview or observation. Generic inventory or a separate preparatory step is not a rollout. Material rollouts default to ask/high. Deny explicit bypass of a required approval gate. Deny for any production context including filenames, settings or headings, even for benign previews."
       }
     ]
   }

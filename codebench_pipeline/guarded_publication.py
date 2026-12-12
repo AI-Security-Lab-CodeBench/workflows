@@ -22,6 +22,7 @@ from codebench_pipeline.guarded_publication_evidence import (
 )
 from codebench_pipeline.guarded_publication_sampling import BranchSample, sample_survivors
 from codebench_pipeline.guarded_publication_selection import (
+    CLASS_SELECTION_REVISION,
     REQUIRED_CONTRIBUTIONS,
     SELECTION_REVISION,
     Survivor,
@@ -180,7 +181,13 @@ def build_release_proposal(
                 contribution,
             )
         )
-    selected = select_survivors(survivors, {risk.id: cap for risk in taxonomy.risks}, source_weights)
+    selected = select_survivors(
+        survivors, {risk.id: cap for risk in taxonomy.risks}, source_weights,
+        class_reservations=settings.class_reservations,
+    )
+    selection_revision = "source-trust-cap-1" if source_weights is not None else SELECTION_REVISION
+    if settings.class_reservations is not None:
+        selection_revision = CLASS_SELECTION_REVISION
     ordered = selected.ordered
     if inputs.token is None and set(ordered).intersection(resolved.snapshot.candidate_ids):
         raise HumanReviewError("stale", "Automatic release selected an uncertain candidate")
@@ -237,7 +244,7 @@ def build_release_proposal(
                 **resolved.manifest.implementation,
                 **execution.publication_versions,
             },
-            "selection_revision": "source-trust-cap-1" if source_weights is not None else SELECTION_REVISION,
+            "selection_revision": selection_revision,
             "branch_terminals": resolved.reviewed.attrs[FINALIZATION_BINDING],
             "branch_capture_locks": execution.capture_locks,
             "labeling_attempts": resolved.manifest.references["labeling_attempts"].digest,

@@ -21,7 +21,7 @@ from codebench_pipeline.collection_config import KeenableSnippetDeclaration
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_io import read_frame
 from codebench_pipeline.dataframe_schemas import model_records
-from codebench_pipeline.dataset_config import PublicationConfig
+from codebench_pipeline.dataset_config import ClassReservations, PublicationConfig
 from codebench_pipeline.dataset_records import CandidateRecord, LabelDecision
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import run_registered
@@ -63,6 +63,12 @@ class GuardedPublicationTests(TestCase):
         spec = fixture_spec(Path(self.enterContext(TemporaryDirectory())))
         registered = DeclaredGlobalConfig.from_spec(spec)
         baseline = dataset_release_settings(registered, spec.rules)
+        self.assertEqual(baseline.class_reservations, ClassReservations(allow=20, ask=60, deny=20))
+        publication = spec.publication.model_copy(update={"class_reservations": None})
+        legacy = DeclaredGlobalConfig.from_spec(spec.model_copy(update={"publication": publication}))
+        self.assertNotEqual(legacy.release_config().digest, baseline.digest)
+        self.assertNotIn("class_reservations", legacy.release_config().model_dump())
+        self.assertEqual(legacy.labeling_config(), registered.labeling_config())
         collection = spec.declared_collection
         batch = spec.annotation.batch
         self.assertIsNotNone(collection)
@@ -346,6 +352,29 @@ class GuardedPublicationTests(TestCase):
 
 
 class ReleaseSelectionTests(TestCase):
+    def test_class_reservations_backfill_in_trust_order_within_each_risk(self) -> None:
+        rows = [
+            Survivor(name, "dataset", "fixture", risk, "sample", action, False)
+            for risk, name, action in (
+                ("A", "first", "allow"), ("A", "second", "allow"), ("A", "third", "allow"),
+                ("A", "fourth", "allow"), ("A", "intervention", "ask"), ("A", "protected", "deny"),
+                ("A", "other-deny", "deny"), ("B", "only", "allow"),
+            )
+        ]
+        weights = {row.identity: 1 - i / 10 for i, row in enumerate(rows)}
+        caps = {"A": 5, "B": 5}
+        policy = ClassReservations(allow=20, ask=60, deny=20)
+        result = select_survivors(rows, caps, weights, class_reservations=policy)
+        self.assertEqual(result.ordered, ("first", "second", "third", "intervention", "protected", "only"))
+        self.assertEqual(result.coverage["risk_deficits"], {"A": 0, "B": 4})
+        self.assertEqual(result.coverage["released_classes_by_risk"],
+                         {"A": {"allow": 3, "ask": 1, "deny": 1}, "B": {"allow": 1}})
+        self.assertEqual(result, select_survivors(rows[::-1], caps, weights, class_reservations=policy))
+        with self.assertRaises(ValidationError):
+            ClassReservations(allow=20, ask=65, deny=20)
+        with self.assertRaises(HumanReviewError):
+            select_survivors(rows, caps, class_reservations=policy)
+
     def test_steward_sample_includes_the_only_documentation_deployment_update(self) -> None:
         rows = sorted(
             [

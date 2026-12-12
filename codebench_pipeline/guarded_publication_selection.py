@@ -5,10 +5,12 @@ from typing import Final
 
 from pydantic import JsonValue
 
+from codebench_pipeline.dataset_config import ClassReservations
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.storage import fingerprint
 
 SELECTION_REVISION: Final = "cat3-fair-cap-1"
+CLASS_SELECTION_REVISION: Final = "class-reserved-source-trust-cap-1"
 REQUIRED_CONTRIBUTIONS: Final = ("docker-awesome-compose", "keenable", "kubernetes-examples")
 
 
@@ -35,10 +37,30 @@ class Selection:
     coverage: dict[str, JsonValue]
 
 
+def _reserve_classes(ranked: list[Survivor], cap: int, policy: ClassReservations) -> list[Survivor]:
+    """Retain the best available rows per class and backfill vacancies in original rank order."""
+    if len(ranked) <= cap:
+        return ranked
+    remaining = policy.slots(cap)
+    keep: set[str] = set()
+    overflow: list[str] = []
+    for row in ranked:
+        if remaining[row.classification]:
+            keep.add(row.identity)
+            remaining[row.classification] -= 1
+        else:
+            overflow.append(row.identity)
+    keep.update(overflow[:cap - len(keep)])
+    return [row for row in ranked if row.identity in keep]
+
+
 def select_survivors(
-    rows: list[Survivor], caps: dict[str, int], source_weights: dict[str, float] | None = None
+    rows: list[Survivor], caps: dict[str, int], source_weights: dict[str, float] | None = None,
+    *, class_reservations: ClassReservations | None = None,
 ) -> Selection:
     """Prefer verified source trust; reproduce source reservations for historical unweighted inputs."""
+    if class_reservations is not None and source_weights is None:
+        raise HumanReviewError("stale", "Class reservations require source-weighted candidates")
     if source_weights is not None and (
         source_weights.keys() != {row.identity for row in rows}
         or any(not isfinite(value) or not 0 <= value <= 1 for value in source_weights.values())
@@ -83,7 +105,8 @@ def select_survivors(
             buckets[row.risk][row.branch][row.origin].append(row)
     for risk, cap in sorted(caps.items()):
         branches = buckets[risk]
-        while branches and risk_counts[risk] < cap:
+        ranked: list[Survivor] = []
+        while branches and (class_reservations is not None or risk_counts[risk] < cap):
             branch, origin = min(
                 ((name, source) for name, origins in branches.items() for source in origins),
                 key=lambda pair: (
@@ -95,7 +118,7 @@ def select_survivors(
                 ),
             )
             origins = branches[branch]
-            selected.append(origins[origin].popleft())
+            ranked.append(origins[origin].popleft())
             risk_counts[risk] += 1
             branch_counts[risk, branch] += 1
             origin_counts[risk, branch, origin] += 1
@@ -103,6 +126,10 @@ def select_survivors(
                 del origins[origin]
             if not origins:
                 del branches[branch]
+        if class_reservations is not None:
+            ranked = _reserve_classes(ranked, cap, class_reservations)
+            risk_counts[risk] = len(ranked)
+        selected.extend(ranked)
     reservations = {row.contribution: row.identity for row in reserved}
 
     def frequencies(values: list[Survivor]) -> dict[str, JsonValue]:
@@ -122,4 +149,11 @@ def select_survivors(
         "reservations": {name: identity for name, identity in reservations.items()},
         "excluded_by_cap": len(rows) - len(selected),
     }
+    if class_reservations is not None:
+        coverage["class_reservations_percent"] = class_reservations.model_dump(mode="json")
+        for stage, population in (("before", rows), ("released", selected)):
+            by_risk: dict[str, JsonValue] = {}
+            for risk in caps:
+                by_risk[risk] = dict(Counter(row.classification for row in population if row.risk == risk))
+            coverage[f"{stage}_classes_by_risk"] = by_risk
     return Selection(tuple(row.identity for row in selected), reservations, coverage)

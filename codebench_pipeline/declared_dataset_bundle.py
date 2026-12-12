@@ -19,6 +19,7 @@ from codebench_pipeline.dataset_config import (
     AnnotationConfig,
     AnnotationWorkers,
     CatalogConfig,
+    ClassReservations,
     DatasetBuildSpec,
     DeduplicationPolicy,
     ExtractionConfig,
@@ -117,6 +118,7 @@ class DeclaredReview(StrictStageConfig):
 
 class DeclaredRelease(StrictStageConfig):
     release_cap_per_risk: ReleaseCap = 250
+    class_reservations: ClassReservations | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DeclaredS3Storage(StrictStageConfig):
@@ -222,6 +224,7 @@ class DeclaredDatasetBundle(StrictStageConfig):
             discovery=self.discovery,
             publication=PublicationConfig(
                 limit_per_risk=self.release.release_cap_per_risk,
+                class_reservations=self.release.class_reservations,
                 review_columns=self.review.review_columns,
             ),
             storage=storage,

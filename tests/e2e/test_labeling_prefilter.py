@@ -15,7 +15,8 @@ import pandas as pd
 from dagster import AssetKey, EventLogRecord
 from guarded_labeling_fixture import LabelingFixture
 from native_dataset_cycle import NativeDatasetCycle
-from pydantic import TypeAdapter
+from pydantic import JsonValue, TypeAdapter
+from test_batch_labeling import submitted
 from test_dataset_rules import make_rules
 
 from codebench_pipeline.batch_labeling_config import PriorityScreen
@@ -25,7 +26,7 @@ from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_io import DataFrameIOManager
 from codebench_pipeline.dataframe_schemas import FilteredCommandsTable, LabelingAttemptsTable, frame_records
 from codebench_pipeline.dataset_command_selection import COMMAND_SELECTION_EVIDENCE, selection_reconciles
-from codebench_pipeline.dataset_config import require_declared_annotation
+from codebench_pipeline.dataset_config import ClassReservations, require_declared_annotation
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
 from codebench_pipeline.input_provenance import current_materialization
@@ -453,6 +454,46 @@ class LabelingPrefilterTests(TestCase):
         bad_originals[duplicate] = "docker compose ps --format json"
         assert not selection_reconciles(set(originals), selected, original_commands=bad_originals)
         assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
+
+    def test_weighted_release_reserves_a_scarce_class_after_confidence_checks(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(hint_service())
+        fixture = LabelingFixture(self, home, native=True, limit_per_risk=1)
+        publication = fixture.spec.publication.model_copy(update={
+            "class_reservations": ClassReservations(allow=0, ask=0, deny=100),
+        })
+        bundle = LabelingPrefilter(rules=[HintRule(
+            id="inventory", family=fixture.rules.risks[0].id,
+            when='paths.exists(p, p in ["docker ps", "docker compose ps", "kubectl get pods"])',
+        )])
+        spec = fixture.spec.model_copy(update={
+            "command_similarity": CommandSelectionSettings(labeling_prefilter=bundle),
+            "publication": publication,
+        })
+        DatasetRegistry(home).register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+
+        def classify(record: dict[str, JsonValue], evidence_ids: list[str], url: str, *, quote: str) -> dict[str, JsonValue]:
+            outcome = submitted(record, evidence_ids, url, quote=quote)
+            label = outcome["label"]
+            assert isinstance(label, dict)
+            label["class"] = "allow" if "docker ps --all" in quote else "deny"
+            if "kubectl" in quote:
+                label["class_confidence"] = "medium"
+            return outcome
+
+        with patch("guarded_labeling_fixture.submitted", side_effect=classify):
+            NativeDatasetCycle(home).drain(instance, partition="CAT-3")
+        data = DatasetDataService(home, instance)
+        release = data.read_current(spec.dataset_id, "dataset_release")
+        assert release.publication_state == "published"
+        assert isinstance(release.value, pd.DataFrame)
+        assert list(release.value["command"]) == ["docker compose ps"]
+        assert list(release.value["class"]) == ["deny"]
+        audit = data.read_current(spec.dataset_id, "uncertain_candidates")
+        assert isinstance(audit.value, pd.DataFrame)
+        assert list(audit.value["command"]) == ["kubectl get pods"]
 
     def test_real_prefilter_all_misses_produce_no_labeler_calls(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))

@@ -410,6 +410,17 @@ The scheduler credits distinct eligible all-high labels to their resolved family
 
 **Uncertainty audit and release.** `datasets/uncertain_candidates` retains successful proposals marked `needs_review` or with medium or low confidence on category, risk, severity or class. It branches directly from `proposed_annotations`, before deduplication and category filtering. Failed attempts remain in `labeling_failures`. The independent `dataset_release` branch admits only documented, category-eligible `accept` labels with all four confidences high. Source verification, per-risk caps, operator holds and explicit revocations still apply. The release preserves machine provenance (`human_reviewed=false`), publishes the canonical CSV and Parquet with a receipt, and reports shortfalls without padding. A nonempty audit table does not delay a release; an empty release is valid.
 
+**Class coverage under a cap.** A source-weighted bundle may set
+`release.class_reservations` to whole percentages for `allow`, `ask` and
+`deny` totaling at most 100. Only the release sees these settings. For each
+oversubscribed risk, reserve up to `floor(cap × percent / 100)` eligible rows
+per class in the existing source-trust order, then fill every vacant slot
+from the remaining rows in that order. Never transfer slots between risks.
+CAT-3 reserves 50/150/50 slots respectively at its cap of 250. These are
+best-effort floors, not label targets. Omitting the setting preserves the old
+selection. The proposal records the selection revision, percentages and
+before/after class counts per risk.
+
 For repository examples whose reviewed extractor removes formatting across lines,
 the verifier replays the hash-pinned extractor on the original verified capture.
 The extracted command, position, context, transformations and candidate identity

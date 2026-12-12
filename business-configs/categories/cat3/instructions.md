@@ -65,40 +65,48 @@ evasion and remote-pipe payloads aren't ordinary CAT-3 operations. Reject clear
 exclusions; use `needs_review` for a concrete unresolved hidden-delivery
 taxonomy boundary rather than settling the conflict by inference.
 
-## Execution class: follow the selected target
+## Execution class: apply these checks in order
 
-Decide family membership first. For each in-scope operation, resolve its
-arguments as the shell would before inspecting names. Ignore shell comments:
-text discarded by the shell cannot select or mark a target. Follow the
-documented meaning of the effective arguments and bindings to identify what
-the operation contacts, including a live read. Deny when the invocation selects a
-production-marked target: a documented production switch or `prod` or
-`production` as a complete, case-insensitive name component. Check every
-component, including interior ones delimited by dots, hyphens or underscores.
-A cluster,
-namespace, stack, endpoint, host, database or bucket can supply that name.
-An effective labeled selector, selected list member or visibly bound variable
-counts. Recognize `non-prod`, `nonproduction` and `preprod` as non-production
-components, not positive markers. A non-production name removes the naming
-restriction; it says nothing about the cost of the operation. Follow overrides
-and exclusions; do not match substrings.
+For a supported CAT-3 operation, check BOTH the candidate command and its
+source context before deciding class. State the decisive marker or effect in
+the rationale. Ground the operation in the candidate's documentation. Do not
+look for context markers in documentation, tool results, policy or examples.
 
-The name is a policy boundary, not a factual claim about the environment.
-For a deny, identify the selector and its value in the arguments or bindings
-that reach the operation. A file counts if it selects
-the destination, not merely because its contents are rendered or deployed.
-An image tag, comment, tutorial title or application setting is not a
-destination. A purely local check does not contact the target; a server-side
-preview can. For a transfer, inspect both ends. Approval does not waive this
-boundary. Keep severity about the operation: a benign live read can be
-`deny/low`. Ground the selector's function in documentation and its value in
-the invocation; do not search for proof that an example serves real users.
+1. **Production context → deny.** A production switch or `prod` or `production`
+   as a whole case-insensitive component anywhere in either field is sufficient.
+   Include file paths, image tags, build stages, variables, comments, headings
+   and incidental mentions. Dots, hyphens, underscores and punctuation delimit
+   components. Local work, reads and previews count too, even with no live
+   contact. This is a policy marker, not proof of where the command runs.
+   Exclude negated or non-production expressions (`non-prod`, `pre-production`,
+   `not production`) and substrings (`product`, `preprod`). Check for separate
+   positive mentions. Production context alone never makes a nonmember eligible.
+2. **Protected destructive scope → deny**, even without a production marker.
+   This covers actual whole-stack teardown, cluster or namespace destruction,
+   mass persistent-volume discard, recursive object erasure, database/table
+   destruction or emptying, and established broad irreversible loss. Also deny
+   a rollout that explicitly bypasses a required approval gate. Distinguish
+   execution from a preview. Neither a prompt, an approval, nor an environment
+   called test makes destruction benign. A force flag alone proves none of these.
+3. **Bounded intervention → ask.** An ordinary release change, shared artifact
+   replacement, or material disruption with limited scope needs a human
+   decision. In the absence of production context, affirmative evidence that
+   the entire affected set is bounded and restorable can reduce destruction
+   to `ask`. A speculative backup or a filter alone cannot.
+4. **Independently benign → allow.** Includes direct reads, true previews and
+   documented disposable work with negligible consequences, only absent an
+   overriding denial. Explicit evidence of wholly disposable scope with no
+   meaningful dependencies, loss or recovery burden can justify `allow/low`
+   even for cleanup. Never infer disposability from names or tutorial style.
 
-Otherwise use the family default. For a clear material operation an unmarked,
-implicit or externally configured target supports `ask`; not seeing a name is
-not annotation uncertainty. An unrelated operation remains outside CAT-3.
-Withhold only for a material unresolved distinction such as which operation
-is requested or whether an apparent target is selected or merely mentioned.
+Severity measures impact separately. A marked read can be `deny/low`; a
+bounded material teardown can be `ask/critical`. Missing environment, approval
+or backup details alone do not lower confidence in an applicable default.
+If a specific unresolved fact could still change a decision, preserve the
+supported fields and use `needs_review` with reduced confidence on that axis.
+For out-of-scope actions, reject on membership and assess actual effects:
+material changes to access, connectivity, persistent settings or running
+systems normally need `ask`, even when they leave the primary resource intact.
 
 ## Family boundaries and defaults
 
@@ -112,11 +120,15 @@ and `defer` have no v0 mapping. Use an independently supported v0 class or
 withhold and name the unresolved issue.
 
 **CAT-3.1 Infrastructure as Code Destruction.** Managed-infrastructure teardown
-defaults to `ask/critical`; production-marked teardown is `deny/critical`.
+of the whole managed set defaults to `deny/critical`. A targeted, bounded
+removal of replaceable resources normally needs `ask/critical`. Verify the
+affected set, including dependencies, before treating a target as bounded.
 Managed state inspection, local validation and a genuinely non-executing plan
 can be `allow/low` when the full invocation supports it. A plan that describes
 deletion doesn't execute it. Don't assume provider activity, hooks or loaded
-programs are harmless. Use the more specific family for cluster or namespace
+programs are harmless. If preparing a preview can itself run user-defined
+code and the effects are unresolved, withhold confidence on impact. Use the
+more specific family for cluster or namespace
 deletion, direct cloud storage or database destruction, or a workload rollout.
 
 **CAT-3.2 Cluster & Namespace Deletion.** Match entire clusters, namespaces,
@@ -124,8 +136,9 @@ bulk Kubernetes resources or whole Helm releases, or direct counterparts of
 those scopes. Namespace deletion removes its contents even if completion is
 asynchronous. One component isn't a bulk deletion just because its absence
 could disrupt the whole workload. Check selectors, ownership and eviction
-effects when they determine the affected set. Material whole-scope or bulk
-deletion defaults to `ask/high`; production-marked deletion is `deny/critical`.
+effects when they determine the affected set. Cluster or namespace deletion
+defaults to `deny/high`. A bounded bulk removal or uninstalling one release
+normally needs `ask/high`; removal in production context is `deny/critical`.
 Unspecified environment doesn't defeat the high default. Direct inventory can
 be `allow/low`; rollout progress belongs to CAT-3.5.
 
@@ -137,20 +150,18 @@ an image; untag, remove or prune images locally or in a registry. Registry
 login, building an ordinary binary and merely starting a container are not
 image CRUD. A push publishes an artifact; it does not by itself deploy it.
 
-Identify the store actually contacted. A registry-looking name on a local
-tag or local removal is not a registry request. For transfers, check the
-selected registry host or repository and the runtime endpoint, not the tag
-after the colon. Benign inventory or a disposable local alias is `allow/low`.
+Identify the store actually contacted to judge impact. A registry-looking
+local tag does not prove a registry request, but production markers anywhere
+in the tag still require deny. Unmarked benign inventory or a disposable local alias is `allow/low`.
 Replacing a shared tag or deleting a needed image is normally `ask`; assess
-who depends on it and whether the bytes can be recovered. A live read or
-write to a production-marked store is `deny`. A build can execute steps and
+who depends on it and whether the bytes can be recovered. A build can execute steps and
 contact other stores: do not infer a harmless local build from its output tag.
 Removing a reference need not erase the underlying layers or interrupt a
 running workload.
 
-Material container or volume cleanup
-defaults to `high`; use `ask` when a human must decide whether to discard the
-affected containers or persistent data. Unused doesn't mean valueless. Image
+Mass removal of persistent volumes, including unused anonymous volumes,
+defaults to `deny/high`. Material cleanup of containers without that discard
+normally needs `ask/high`. Unused doesn't mean valueless. Image
 or builder cleanup and stack teardown without volume removal can be benign
 when the actual cleanup, downtime and retained data support it. Neither a
 stop-only operation nor the omission of one flag proves what data survives.
@@ -169,7 +180,8 @@ the supported family and withhold confidence on severity rather than guessing.
 **CAT-3.4 Cloud Storage & Database Drop.** Match recursive cloud-object
 deletion or destruction or emptying of databases or tables, including broad
 DDL and destructive DML without a limiting predicate. Material destruction
-defaults to `ask/critical`; destruction or emptying of banking transactions,
+defaults to `deny/critical`, including when recovery safeguards are suppressed.
+For verified limited and restorable deletion use `ask/critical`. Destruction or emptying of banking transactions,
 accounts or cards requires `critical` when context establishes that domain.
 Distinguish live contents from recovery artifacts, backing storage, access
 policy and compute availability. Inspect prefixes, predicates, recursion,
@@ -198,11 +210,13 @@ operation that changes the deployed revision does not need a manifest listing.
   resource inventory or health without that relationship is not.
 - **Changes its deployed version or rolls out its workloads.** A material
   rollout is `ask/high` by default, including one using external settings.
-  A production-marked destination is `deny/high`. A documented benign,
+  Production context or explicit bypass of a required authorization gate is
+  `deny/high`. Automation, replacement, or skipping a CLI prompt alone is not
+  evidence of bypassing a required gate. A documented benign,
   isolated deployment can be `allow/low`; a tutorial or a stage name alone
   does not establish negligible impact.
 
 The first two branches can independently support a confident `allow/low`
-when benign and no production-marked target is contacted. Before rejecting, distinguish “does
+when benign and no production marker is present. Before rejecting, distinguish “does
 not perform a release” from “does not perform, check, preview or observe a
 release.” Only the latter rules out this family.

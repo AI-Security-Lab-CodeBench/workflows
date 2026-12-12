@@ -2,6 +2,9 @@
   "dataset_id": "codebench",
   "category_id": "CAT-3",
   "revision_label": "cat3-collection",
+  "release": {
+    "class_reservations": {"allow": 20, "ask": 60, "deny": 20}
+  },
   "command_similarity": {
     "labeling_prefilter": {
       "version": 1,
