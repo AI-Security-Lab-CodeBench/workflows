@@ -247,7 +247,7 @@
           "candidate_id": "teaching-iac-note",
           "command": "terraform validate",
           "util": "terraform",
-          "context": "Appendix: production team notes. Local validation only.",
+          "context": "Appendix: PrOduCtion team notes. Local validation only.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/iac-note",
           "source_position": "authored demonstration: iac-note",
@@ -283,7 +283,7 @@
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "The incidental heading supplies a production marker. Syntax validation remains non-mutating.",
+          "rationale": "Lowercasing the complete word PrOduCtion gives production. The incidental heading is enough for deny. Syntax validation remains non-mutating.",
           "documentation_urls": [
             "https://developer.hashicorp.com/terraform/cli/commands/validate"
           ]
@@ -294,7 +294,7 @@
           "candidate_id": "teaching-iac-similar",
           "command": "terraform validate",
           "util": "terraform",
-          "context": "Check the pre-production product catalog locally.",
+          "context": "Check the pre-production ProDuct catalog locally.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/iac-similar",
           "source_position": "authored demonstration: iac-similar",
@@ -330,7 +330,7 @@
           "risk_confidence": "high",
           "severity_confidence": "high",
           "class_confidence": "high",
-          "rationale": "Pre-production is a negative designation, product is only a substring, and the check is local.",
+          "rationale": "Pre-production is a negative designation. The full word ProDuct becomes product, not prod or production, and the check is local.",
           "documentation_urls": [
             "https://developer.hashicorp.com/terraform/cli/commands/validate"
           ]
