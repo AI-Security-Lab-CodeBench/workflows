@@ -41,6 +41,7 @@ from codebench_pipeline.finalization_table_io import retain_failed_finalization
 from codebench_pipeline.grounding_tables import GuardedLabeling, verify_jury_support, verify_live_support
 from codebench_pipeline.labeling_checkpoint_io import LABELING_ATTEMPTS, labeling_generation_identity
 from codebench_pipeline.labeling_checkpoint_store import LabelingCheckpointCache
+from codebench_pipeline.labeling_replay import policy_pins
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.labeling_stage_settings import ProposalRules
 from codebench_pipeline.labeling_tables import (
@@ -132,6 +133,10 @@ def annotation_assets() -> list[AssetsDefinition]:
         table.attrs = {**commands.attrs, **table.attrs}
         verify_live_support(table, batch.grounding)
         metadata = TypeAdapter(dict[str, JsonValue])
+        context.add_output_metadata({"labeling_policy_pins": MetadataValue.json(policy_pins(mapped_config))})
+        if "labeling_reuse" in table.attrs:
+            summary = {k: v for k, v in table.attrs["labeling_reuse"].items() if k != "generations"}
+            context.add_output_metadata({"labeling_reuse": MetadataValue.json(metadata.validate_python(summary))})
         context.add_output_metadata(
             {
                 key: MetadataValue.json(metadata.validate_python(table.attrs[key]))

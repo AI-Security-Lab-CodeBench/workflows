@@ -73,6 +73,7 @@ class LabelingRisk(RiskRoute):
     name: Text
     definition: Text
     guidance: Text
+    hint_instructions: str = Field(default="", exclude_if=lambda value: not value)
 
     @classmethod
     def from_rule(cls, rule: RiskRule) -> Self:
@@ -82,6 +83,7 @@ class LabelingRisk(RiskRoute):
             name=rule.name,
             definition=rule.definition,
             guidance=rule.guidance,
+            hint_instructions=rule.hint_instructions,
         )
 
 
@@ -192,6 +194,26 @@ class LabelingRules(StrictModel):
     base_prompt: str
     examples: tuple[LabelingExampleFamily, ...]
     scoring_tree: EnabledTree | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def hint_pins(self) -> dict[str, str]:
+        """Bind the model-visible instructions and demonstrations selected by each hint."""
+        return {
+            risk.id: fingerprint({
+                "instructions": risk.hint_instructions,
+                "examples": [
+                    family.model_dump(mode="json", by_alias=True)
+                    for family in self.examples if family.risk_id == risk.id
+                ],
+            })
+            for risk in self.risks
+        }
+
+    def shared_rules(self) -> Self:
+        """Everything a row can see regardless of its hints, including no-fit examples."""
+        return self.model_copy(update={
+            "risks": tuple(risk.model_copy(update={"hint_instructions": ""}) for risk in self.risks),
+            "examples": tuple(family for family in self.examples if family.risk_id == "other"),
+        })
 
     @model_validator(mode="after")
     def valid_scoring_tree(self) -> Self:

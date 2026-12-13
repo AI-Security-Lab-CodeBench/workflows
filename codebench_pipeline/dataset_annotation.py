@@ -71,8 +71,11 @@ class PromptRisk(StrictModel):
     guidance: str
 
     @classmethod
-    def from_rule(cls, rule: RiskRule | LabelingRisk) -> PromptRisk:
-        return cls(id=rule.id, name=rule.name, definition=rule.definition, guidance=rule.guidance)
+    def from_rule(cls, rule: RiskRule | LabelingRisk, *, hinted: bool = False) -> PromptRisk:
+        guidance = rule.guidance
+        if hinted and rule.hint_instructions:
+            guidance += "\n" + rule.hint_instructions
+        return cls(id=rule.id, name=rule.name, definition=rule.definition, guidance=guidance)
 
 
 class PromptTaxonomy(StrictModel):
@@ -96,7 +99,10 @@ def request(
             PromptTaxonomy(
                 category_id=rules.category_id,
                 category_name=rules.category_name,
-                risks=[PromptRisk.from_rule(rule) for rule in rules.risks],
+                risks=[
+                    PromptRisk.from_rule(rule, hinted=rule.id in candidate.risk_candidates)
+                    for rule in rules.risks
+                ],
                 classes=tuple(rules.classes),
                 severities=tuple(rules.severities),
                 description_language=rules.description_language,

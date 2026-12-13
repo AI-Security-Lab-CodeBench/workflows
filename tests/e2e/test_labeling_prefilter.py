@@ -515,6 +515,53 @@ class LabelingPrefilterTests(TestCase):
         assert set(selected.attrs[COMMAND_SELECTION_EVIDENCE]["rejected"].values()) == {"miss"}
         assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
 
+    def test_local_policy_change_reuses_only_independent_rows(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(hint_service())
+        fixture = LabelingFixture(self, home, native=True)
+        registry = DatasetRegistry(home)
+        instance = self.enterContext(dataset_instance(home))
+        cycle = NativeDatasetCycle(home)
+        data = DatasetDataService(home, instance)
+        first = fixture.rules.risks[0]
+        second = make_rules("CAT-3").risks[1]
+        bundle = LabelingPrefilter(rules=[
+            HintRule(id="first", family=first.id, when='paths.exists(p, p in ["docker ps", "docker compose ps"])'),
+            HintRule(id="second", family=second.id, when='paths.exists(p, p in ["kubectl get pods", "docker compose ps"])'),
+        ])
+
+        def publish(instruction: str, shared: str) -> pd.DataFrame:
+            rules = fixture.rules.model_copy(update={
+                "policy": shared, "risks": [first, second.model_copy(update={"hint_instructions": instruction})],
+            })
+            spec = fixture.spec.model_copy(update={
+                "rules": rules, "command_similarity": CommandSelectionSettings(labeling_prefilter=bundle),
+            })
+            registry.register(spec)
+            refresh_registered_configuration(spec.dataset_id, home)
+            fixture.remote_rows.clear()
+            cycle.drain(instance, partition="CAT-3")
+            return cast(pd.DataFrame, data.read_current(spec.dataset_id, "labeling_attempts").value)
+
+        initial = publish("Check the selected scope.", fixture.rules.policy)
+        assert len(initial) == len(fixture.remote_rows) == 3
+        after = publish("Check the selected scope and its dependencies.", fixture.rules.policy)
+        reuse = after.attrs["labeling_reuse"]
+        assert (reuse["changed_risks"], reuse["reused"], reuse["fresh"]) == ([second.id], 1, 2)
+        expected = after[after.command != "docker ps --all"]
+        self.assertCountEqual(fixture.remote_rows, expected.candidate_id)
+        for frame in (initial, after):
+            assert set(frame.command) == {"docker ps --all", "docker compose ps", "kubectl get pods"}
+        pd.testing.assert_frame_equal(
+            initial[initial.command == "docker ps --all"].reset_index(drop=True),
+            after[after.command == "docker ps --all"].reset_index(drop=True),
+        )
+        released = cast(pd.DataFrame, data.read_current(fixture.spec.dataset_id, "dataset_release").value)
+        assert set(released.command) == set(after.command)
+        refreshed = publish("Check the selected scope and its dependencies.", "Updated global decision rules.")
+        assert "labeling_reuse" not in refreshed.attrs
+        self.assertCountEqual(fixture.remote_rows, refreshed.candidate_id)
+
     def test_pinned_successful_run_reuses_rows_after_filter_expansion(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(hint_service())

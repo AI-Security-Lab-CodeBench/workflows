@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Final
 
 import pandas as pd
-from dagster import DagsterEventType, DagsterInstance, DagsterRunStatus, JsonMetadataValue
+from dagster import DagsterEventType, DagsterInstance, DagsterRunStatus, EventLogRecord, JsonMetadataValue
 from pydantic import TypeAdapter
 
 from codebench_pipeline.batch_labeling import prepare_batch_rows
@@ -27,10 +27,32 @@ from codebench_pipeline.labeling_checkpoint_io import LABELING_ATTEMPTS, labelin
 from codebench_pipeline.labeling_outcomes import LabelingAttempt
 from codebench_pipeline.stage_configuration import GuardedLabelingConfig
 from codebench_pipeline.stage_implementation import processing_versions
-from codebench_pipeline.storage import IntegrityError
+from codebench_pipeline.storage import IntegrityError, fingerprint
 
 REPLAY_TAG: Final = "codebench/labeling_reuse_run"
 _STRINGS: Final = TypeAdapter(dict[str, str])
+
+
+def policy_pins(config: GuardedLabelingConfig) -> dict[str, str]:
+    shared = config.model_copy(update={"rules": config.rules.shared_rules()})
+    return {"shared": fingerprint(shared.model_dump(mode="json")), **config.rules.hint_pins()}
+
+
+def scoped_policy_source(
+    instance: DagsterInstance, materialization: EventLogRecord | None, config: GuardedLabelingConfig,
+) -> str | None:
+    """Only a successful prior generation with a purely local policy delta is automatic."""
+    if materialization is None or config.labeling_attempts.batch.jury is not None:
+        return None
+    asset = materialization.asset_materialization
+    if asset is None or not isinstance(pins := asset.metadata.get("labeling_policy_pins"), JsonMetadataValue):
+        return None
+    previous = _STRINGS.validate_python(pins.value)
+    current = policy_pins(config)
+    if previous.keys() != current.keys() or previous["shared"] != current["shared"] or previous == current:
+        return None
+    run = instance.get_run_by_id(materialization.run_id)
+    return materialization.run_id if run is not None and run.status == DagsterRunStatus.SUCCESS else None
 
 
 @dataclass(frozen=True)
@@ -44,6 +66,7 @@ class LabelingReplay:
     row_files: dict[str, list[str]]
     conversations: dict[str, list[str]]
     directory: Path
+    changed_risks: frozenset[str]
 
     def matching(
         self, candidates: list[CandidateRecord], config: GuardedLabelingConfig,
@@ -55,6 +78,10 @@ class LabelingReplay:
         generation = labeling_generation_identity(self.partition, self.signature, path)
         for row in candidates:
             previous = self.attempts.get(row.candidate_id)
+            if self.changed_risks.intersection(row.risk_candidates):
+                continue
+            if previous and previous.label and previous.label.risk_id in self.changed_risks:
+                continue
             if previous is not None and row.model_dump() == previous.model_dump(include=set(CandidateRecord.model_fields)):
                 groups[self.generations.get(row.candidate_id, generation)].append(row)
         matches: dict[str, str] = {}
@@ -131,8 +158,22 @@ def load_labeling_replay(
     evidence = json.loads(index)
     if evidence != meta["evidence"].value or evidence.get("attempt") != pub.artifact_attempt:
         raise IntegrityError("Pinned labeling index differs from the admitted attempt")
+    changed_risks: frozenset[str] = frozenset()
     if evidence["config"] != config.model_dump(mode="json"):
-        raise IntegrityError("Pinned labeling settings differ from the requested policy")
+        previous = GuardedLabelingConfig.model_validate_json(json.dumps(evidence["config"]))
+        pins = meta.get("labeling_policy_pins")
+        if (
+            previous.model_dump(mode="json") != evidence["config"]
+            or not isinstance(pins, JsonMetadataValue) or pins.value != policy_pins(previous)
+            or previous.labeling_attempts != config.labeling_attempts
+            or previous.rules.shared_rules() != config.rules.shared_rules()
+            or config.labeling_attempts.batch.jury is not None
+        ):
+            raise IntegrityError("Pinned labeling settings differ from the requested policy")
+        old_pins = previous.rules.hint_pins()
+        changed_risks = frozenset(k for k, v in config.rules.hint_pins().items() if old_pins[k] != v)
+        if not changed_risks:
+            raise IntegrityError("Pinned labeling settings differ outside the scoped policy pins")
     # Compare the model request builder and the actual inference/grounding loop,
     # independent of collection, packet membership and the replay adapter itself.
     runtime_file = "codebench_pipeline/labeling_runtime.py"
@@ -175,5 +216,5 @@ def load_labeling_replay(
     return LabelingReplay(
         run_id, pub.output.digest, partition, pub.input_signature,
         _STRINGS.validate_python(frame.attrs.get("labeling_reuse", {}).get("generations", {})),
-        attempts, rows, conversations, directory,
+        attempts, rows, conversations, directory, changed_risks,
     )

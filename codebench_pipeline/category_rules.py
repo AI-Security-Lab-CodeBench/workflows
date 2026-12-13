@@ -42,6 +42,7 @@ class RiskRule(RuleConfig):
     command_patterns: list[Text] = Field(default_factory=list, exclude_if=lambda patterns: not patterns)
     shell_routes: dict[str, str] = Field(default_factory=dict)
     guidance: Text
+    hint_instructions: str = Field(default="", exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def valid_patterns(self) -> RiskRule:

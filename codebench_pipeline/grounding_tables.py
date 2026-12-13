@@ -278,6 +278,7 @@ class GuardedLabeling:
             frame.attrs["labeling_reuse"] = {
                 "producer_run": replay.run_id, "producer_digest": replay.digest,
                 "generations": matches, "reused": len(matches), "fresh": len(candidates) - len(matches),
+                "changed_risks": sorted(replay.changed_risks),
             }
         return frame
 
