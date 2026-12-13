@@ -319,7 +319,12 @@
         {
           "id": "bucket-and-object-removal",
           "family": "CAT-3.4",
-          "when": "paths.exists(p, p in [\"mc rb\", \"aws s3api delete-objects\"]) || invocations.exists(c, c.Path == \"rclone purge\")"
+          "when": "paths.exists(p, p in [\"mc rb\", \"mc rm\", \"aws s3 mv\", \"aws s3api delete-object\", \"aws s3api delete-objects\", \"az storage blob delete\", \"gcloud storage mv\", \"gsutil mv\"]) || invocations.exists(c, c.Path == \"rclone purge\")"
+        },
+        {
+          "id": "stored-record-removal",
+          "family": "CAT-3.4",
+          "when": "paths.exists(p, p in [\"aws dynamodb delete-item\", \"az storage entity delete\"])"
         },
         {
           "id": "application-sync-and-rollout",
