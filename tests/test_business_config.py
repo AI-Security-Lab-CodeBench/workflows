@@ -79,6 +79,25 @@ class BusinessConfigurationTests(unittest.TestCase):
             )
         )
 
+    def test_instruction_pins_follow_the_actual_request_without_restricting_routing(self) -> None:
+        original = LabelingRules.from_rules(load_business_rules(DEFAULT_BUSINESS_CONFIG))
+        target = original.risks[3]
+        marker = "A synthetic instruction for this hint only."
+        changed = original.model_copy(update={"risks": tuple(
+            rule.model_copy(update={"hint_instructions": marker}) if rule == target else rule
+            for rule in original.risks
+        )})
+        assert changed.shared_rules() == original.shared_rules()
+        assert {k for k, pin in changed.hint_pins().items() if pin != original.hint_pins()[k]} == {target.id}
+        for hints in ([], ["CAT-3.1"], ["CAT-3.4"], ["CAT-3.3", "CAT-3.4"]):
+            row = make_candidate().model_copy(update={"risk_candidates": hints})
+            old_system, old_payload = request(row, [], original)
+            system, payload = request(row, [], changed)
+            assert payload == old_payload
+            assert payload["allowed_risk_ids"] == [*(r.id for r in original.risks), "other"]
+            assert (marker in system) == (target.id in hints)
+            assert (system == old_system) == (target.id not in hints)
+
     def test_example_documentation_never_substitutes_for_candidate_docs_or_authorizes_citations(self) -> None:
         rules, candidate = load_business_rules(self.path), make_candidate()
         unrelated = documentation()[0].model_copy(update={"utility": "other"})

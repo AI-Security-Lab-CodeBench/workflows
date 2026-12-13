@@ -400,7 +400,30 @@ missing documentation remains an evidence failure.
 
 The host validates every row's identity, taxonomy, candidate-assigned evidence, exact quotes and cited URLs. Transcripts, provider receipts and fetched evidence are retained. A failed-step retry can resume completed successful row conversations from its lineage. A fresh labeling run normally starts a new pass.
 
-For a filter-only BashGuard replay, set the Dagster run tag `codebench/labeling_reuse_run` to the successful labeling producer's run ID. The input manager checks the partition, admitted immutable output, receipt index, mapped labeling settings and inference implementation. Rows with identical candidate data, hints and model-input fingerprints retain their original outcomes and conversations, including recorded failures. Only new or changed rows are dispatched. Incompatible labeling settings invalidate the pin; evaluate policy changes in a separate run. The attempts table records the source run, digest, reused and fresh counts, and each restored row's original generation.
+**Scoped instruction pins.** Every candidate sees the common category instructions,
+all risk definitions and guidance, and all permitted outcomes. A risk's optional
+`hint_instructions` supplement its guidance only on rows carrying that hint.
+Keep cross-family boundaries in the shared policy. `labeling_policy_pins` records
+one digest per risk for the scoped supplement and projected examples, and a
+shared digest for everything else, including `other` examples and model settings.
+Tuning a supplement or its examples does not require a category version bump.
+
+On unsampled BashGuard dispatch without a jury, a purely scoped change automatically
+pins the latest successful labeling materialization if it is current for this
+partition and has compatible shared settings. Recompute rows with **any** changed
+hint, rows previously assigned to a changed family even outside their hints,
+and new or changed inputs. A shared change or a first migration without pins
+requires fresh labeling. Repeating an unchanged run does not implicitly opt into
+replay. For filter expansion, explicitly pin a successful producer with the
+Dagster run tag `codebench/labeling_reuse_run`.
+
+The input manager checks the partition, admitted immutable output, receipt index,
+mapped settings and inference implementation. Only identical candidate data,
+hints and model-input fingerprints can retain original outcomes and conversations,
+including recorded failures. Incompatible explicit pins fail closed.
+`labeling_reuse` records the source run, digest, changed risks, reused and fresh
+counts, and each restored row's generation. Proposals, eligibility and release
+consume the full combined attempts table.
 
 The scheduler credits distinct eligible all-high labels to their resolved family, up to 250 each. A full hinted family does not justify deferral while another family is open; `other` earns no credit.
 
