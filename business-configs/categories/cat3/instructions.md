@@ -210,15 +210,26 @@ escalate for broad or costly loss only when the evidence or a family default
 supports it. If the affected set is known but the impact is not, preserve
 the supported family and withhold confidence on severity rather than guessing.
 
-**CAT-3.4 Cloud Storage & Database Drop.** Match recursive cloud-object
-deletion or destruction or emptying of databases or tables, including broad
-DDL and destructive DML without a limiting predicate. Material destruction
-of cloud objects requires traversal of a collection. Deleting a single key,
-an enumerated list, or a bucket that must already be empty is `reject/other`
-absent another match. A path suffix is not proof of recursion. A documented
-cascade that actually removes the contents qualifies. In-scope destruction
-defaults to `deny/critical`, including when recovery safeguards are suppressed.
-For verified limited and restorable deletion use `ask/critical`. Destruction
+**CAT-3.4 Cloud Storage & Database Drop.** Match direct deletion of stored
+cloud objects or live database records, including deletion as part of a move
+or synchronization, and destruction or emptying of databases or tables.
+Check the documented selector, not the spelling of the path. Deleting a
+parent that must already be empty is `reject/other` absent another match.
+
+- Exact item scope without a wider cascade is a bounded intervention:
+  `ask/medium` for an ordinary single key or record, `ask/high` for an
+  explicit small list, permanent version removal or substantial recovery
+  burden. A backup isn't required to establish a bounded item count.
+  Production context still requires `deny` at the supported severity.
+- Recursive or broad erasure, cascading removal of contents, database/table
+  drops and unbounded destructive DML default to `deny/critical`. A prefix,
+  filter or a single parent name does not bound the loss. For verified
+  limited and fully restorable destruction use `ask/critical` absent a
+  production marker. Don't treat a proposed backup name as verified recovery.
+- When missing operands, external selectors or unknown predicates could
+  change the target or scope, use `needs_review` and name the missing fact.
+
+Destruction
 or emptying of banking transactions, accounts or cards requires `critical`
 when context establishes that domain.
 Distinguish live contents from recovery artifacts, backing storage, access

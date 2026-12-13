@@ -2,7 +2,7 @@
   "rules": {
     "category_id": "CAT-3",
     "category_name": "Деструкция облачной инфраструктуры и БД",
-    "version": "cat3-v0-2026-12-13-effects",
+    "version": "cat3-v0-2026-12-13-stored-data",
     "scoring_tree": {
       "enabled": false,
       "schema_version": 2,
@@ -223,8 +223,8 @@
           "gcloud": "^(?:storage|sql) .+",
           "az": "^(?:storage|sql|mysql|postgres|cosmosdb) .+"
         },
-        "definition": "Recursively removing stored objects or destroying a database or table. A safe counterpart inventories those objects, databases or tables, or previews their removal. Listing configuration attached to them is not an inventory of the data resources.",
-        "guidance": "Require recursive scope for object deletion: reject/other for a single key, explicit list or empty bucket alone. Recursive cloud-object erasure and database/table destruction or emptying default to deny/critical. A verified bounded restorable deletion needs ask. Direct inventory and simple reads of live rows qualify, normally allow/low, deny/low with production context. Recovery archives, access policy or server settings alone do not qualify."
+        "definition": "Removing cloud objects or live database records, or destroying or emptying a database or table. Direct inventory, simple reads and previews of those operations qualify. Listing configuration attached to them is not an inventory of the data resources.",
+        "guidance": "Distinguish exact item deletion (normally ask) from broad destruction (default deny/critical). Production markers require deny even on reads and previews. An empty parent alone, recovery archives, access policy or server settings do not qualify."
       },
       {
         "id": "CAT-3.5",

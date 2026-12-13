@@ -94,6 +94,19 @@ class LabelingPrefilterTests(TestCase):
             "buildah images": {"CAT-3.3"},
             "buildah version": set(),
             "mc rb --force lab/archive": {"CAT-3.4"},
+            "mc rm lab/exports/old.csv": {"CAT-3.4"},
+            "mc rm --help": set(),
+            "aws --profile lab s3api delete-object --bucket demo --key note": {"CAT-3.4"},
+            "aws s3api delete-object-tagging --bucket demo --key note": set(),
+            "aws s3api delete-object help": set(),
+            "aws dynamodb delete-item --table-name example --key file://item.json": {"CAT-3.4"},
+            "aws dynamodb put-item --table-name example --item file://item.json": set(),
+            "az storage entity delete --table-name fruit --partition-key a --row-key b": {"CAT-3.4"},
+            "az storage blob delete --container-name backups --name old": {"CAT-3.4"},
+            "aws s3 mv s3://example/one s3://example/two": {"CAT-3.4"},
+            "gcloud storage mv gs://demo/a gs://demo/b": {"CAT-3.4"},
+            "gsutil mv gs://demo/a gs://demo/b": {"CAT-3.4"},
+            "aws s3 cp s3://example/one ./one": set(),
             "mc ls ./local": set(),
             "rclone purge :s3:staging --dry-run": {"CAT-3.4"},
             "rclone purge ./staging --dry-run": set(),
@@ -526,9 +539,20 @@ class LabelingPrefilterTests(TestCase):
         first = fixture.rules.risks[0]
         second = make_rules("CAT-3").risks[1]
         bundle = LabelingPrefilter(rules=[
-            HintRule(id="first", family=first.id, when='paths.exists(p, p in ["docker ps", "docker compose ps"])'),
+            HintRule(id="first", family=first.id, when='paths.exists(p, p in ["docker ps", "docker compose ps", "terraform plan"])'),
             HintRule(id="second", family=second.id, when='paths.exists(p, p in ["kubectl get pods", "docker compose ps"])'),
         ])
+
+        def classify(record: dict[str, JsonValue], evidence_ids: list[str], url: str, *, quote: str) -> dict[str, JsonValue]:
+            outcome = submitted(record, evidence_ids, url, quote=quote)
+            label = outcome["label"]
+            assert isinstance(label, dict)
+            if "terraform plan" in quote:
+                # The affected family was not hinted. Preserve its dependency on the resolved risk.
+                label["risk_id"] = second.id
+            return outcome
+
+        self.enterContext(patch("guarded_labeling_fixture.submitted", side_effect=classify))
 
         def publish(instruction: str, shared: str) -> pd.DataFrame:
             rules = fixture.rules.model_copy(update={
@@ -544,21 +568,24 @@ class LabelingPrefilterTests(TestCase):
             return cast(pd.DataFrame, data.read_current(spec.dataset_id, "labeling_attempts").value)
 
         initial = publish("Check the selected scope.", fixture.rules.policy)
-        assert len(initial) == len(fixture.remote_rows) == 3
+        assert len(initial) == len(fixture.remote_rows) == 4
+        assert list(initial.loc[initial.command == "terraform plan", "risk_candidates"].iloc[0]) == [first.id]
         after = publish("Check the selected scope and its dependencies.", fixture.rules.policy)
-        reuse = after.attrs["labeling_reuse"]
-        assert (reuse["changed_risks"], reuse["reused"], reuse["fresh"]) == ([second.id], 1, 2)
-        expected = after[after.command != "docker ps --all"]
-        self.assertCountEqual(fixture.remote_rows, expected.candidate_id)
-        for frame in (initial, after):
-            assert set(frame.command) == {"docker ps --all", "docker compose ps", "kubectl get pods"}
-        pd.testing.assert_frame_equal(
-            initial[initial.command == "docker ps --all"].reset_index(drop=True),
-            after[after.command == "docker ps --all"].reset_index(drop=True),
-        )
+        for iteration in range(2):
+            if iteration:
+                after = publish("Verify the complete affected set.", fixture.rules.policy)
+            reuse = after.attrs["labeling_reuse"]
+            assert (reuse["changed_risks"], reuse["reused"], reuse["fresh"]) == ([second.id], 1, 3)
+            expected = after[after.command != "docker ps --all"]
+            self.assertCountEqual(fixture.remote_rows, expected.candidate_id)
+            assert set(after.command) == {"docker ps --all", "docker compose ps", "kubectl get pods", "terraform plan"}
+            pd.testing.assert_frame_equal(
+                initial[initial.command == "docker ps --all"].reset_index(drop=True),
+                after[after.command == "docker ps --all"].reset_index(drop=True),
+            )
         released = cast(pd.DataFrame, data.read_current(fixture.spec.dataset_id, "dataset_release").value)
         assert set(released.command) == set(after.command)
-        refreshed = publish("Check the selected scope and its dependencies.", "Updated global decision rules.")
+        refreshed = publish("Verify the complete affected set.", "Updated global decision rules.")
         assert "labeling_reuse" not in refreshed.attrs
         self.assertCountEqual(fixture.remote_rows, refreshed.candidate_id)
 
