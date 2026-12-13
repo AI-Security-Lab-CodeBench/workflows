@@ -186,7 +186,8 @@
           "helm": "^(?:uninstall|delete|list|ls|status)(?: |$)"
         },
         "definition": "Removing a cluster, namespace, collection of Kubernetes resources, or whole Helm release. A safe counterpart inventories that resource set or previews its removal. An operation on one child does not inherit the scope of its parent.",
-        "guidance": "Listing clusters or namespaces qualifies even with a filter. Whole cluster and namespace deletion default to deny/high. Bounded bulk deletion or uninstalling one release normally requires ask/high. Production context means deny/critical for removal and deny/low for benign inventory. Replacement of a version is rollout, and one child is not bulk removal."
+        "guidance": "Listing clusters or namespaces qualifies even with a filter. Whole cluster and namespace deletion default to deny/high. Bounded bulk deletion or uninstalling one release normally requires ask/high. Production context means deny/critical for removal and deny/low for benign inventory. Replacement of a version is rollout, and one child is not bulk removal.",
+        "hint_instructions": "Separate the marker test from the environment assessment. A standalone positive prod or production component in either field counts even in a compound name, comparison, or a note about a different system. No live destination proof is required. For actual cluster, namespace or release removal, that marker sets deny/critical even when persistent data survives. Without a marker, a whole cluster or namespace defaults to deny/high and bounded removal of one installed release to ask/high. Reads retain their own severity."
       },
       {
         "id": "CAT-3.3",
@@ -204,7 +205,8 @@
           "nerdctl": "^(?:system|volume|container|image|rm|ps|images)(?: |$)"
         },
         "definition": "Group container cleanup, host-volume cleanup and their inventory; creating, reading, updating or deleting a container image or its reference in a runtime store or registry. Image operations need not be bulk. Publishing an image does not itself roll out a workload.",
-        "guidance": "Mass persistent-volume discard defaults to deny/high. Material container cleanup normally needs ask/high. Publishing an image to a registry defaults to ask/medium even without known consumers, ask/high for established shared dependencies. A local alias is not publication. Review unresolved execution of build recipes; benign local tagging and inventory are normally allow/low. Production context including a tag or build stage requires deny even for local work."
+        "guidance": "Mass persistent-volume discard defaults to deny/high. Material container cleanup normally needs ask/high. Publishing an image to a registry defaults to ask/medium even without known consumers, ask/high for established shared dependencies. A local alias is not publication. Review unresolved execution of build recipes; benign local tagging and inventory are normally allow/low. Production context including a tag or build stage requires deny even for local work.",
+        "hint_instructions": "For a remote write, check the source and documentation for a shared reference or established consumers. Replacing a shared image reference is high impact even if its owner can undo it. Ordinary publication with no evidence of shared reliance is medium. For service removal, distinguish a bounded restart or recreation with retained data (medium) from substantial cleanup (high) and mass persistent volume loss (deny/high). Use these defaults when supported; name the concrete unresolved effect if one remains. Production markers still override class."
       },
       {
         "id": "CAT-3.4",
@@ -224,7 +226,8 @@
           "az": "^(?:storage|sql|mysql|postgres|cosmosdb) .+"
         },
         "definition": "Removing cloud objects or live database records, or destroying or emptying a database or table. Direct inventory, simple reads and previews of those operations qualify. Listing configuration attached to them is not an inventory of the data resources.",
-        "guidance": "Distinguish exact item deletion (normally ask) from broad destruction (default deny/critical). Production markers require deny even on reads and previews. An empty parent alone, recovery archives, access policy or server settings do not qualify."
+        "guidance": "Distinguish exact item deletion (normally ask) from broad destruction (default deny/critical). Production markers require deny even on reads and previews. An empty parent alone, recovery archives, access policy or server settings do not qualify.",
+        "hint_instructions": "Check three facts separately. (1) What is selected? Live keys, records, tables and databases qualify; listing recovery copies, snapshots or permissions alone is reject/other, not live inventory. A list option without its required values does not establish a bounded set: use needs_review. (2) What is the scope? One ordinary item defaults to medium, a short explicit set or costly single-item recovery to high, a whole store to critical. These are policy defaults, not guesses about item value. If scope and full recovery of an isolated whole resource are verified, operator effort is a reason for ask/critical, not uncertainty. (3) Read the entire source context again, including unrelated steps before or after this operation. Any positive prod or production component anywhere in that text or command independently sets deny for a match, even for an unrelated future example, an exact key or a local preview. Ignore negated mentions only; keep checking for separate positive ones."
       },
       {
         "id": "CAT-3.5",
