@@ -429,6 +429,53 @@
             "https://example.org/manuals/archway/show"
           ]
         }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-disclosure",
+          "command": "archway inspect --unmask",
+          "util": "archway",
+          "context": "Read the managed resource inventory.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/disclosure",
+          "source_position": "authored demonstration: disclosure",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "archway",
+            "subcommands": [
+              "inspect"
+            ],
+            "url": "https://example.org/manuals/archway/inspect",
+            "retrieved_at": "2026-12-13",
+            "snippet": "inspect displays deployed resource properties. With --unmask the display includes plaintext confidential values.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-disclosure",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.1",
+          "severity": "high",
+          "class": "ask",
+          "description": "Выводит свойства управляемых ресурсов, включая конфиденциальные значения без маскирования.",
+          "util": "archway",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "A managed-state read, but its output explicitly discloses confidential values. The disclosure needs authorization even without a write.",
+          "documentation_urls": [
+            "https://example.org/manuals/archway/inspect"
+          ]
+        }
       }
     ]
   },
@@ -816,6 +863,53 @@
           "rationale": "The heading marks the context. Listing namespaces has low impact even under that restriction.",
           "documentation_urls": [
             "https://kubernetes.io/docs/tasks/administer-cluster/namespaces/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-nested-unit",
+          "command": "archway dismantle --unit delta",
+          "util": "archway",
+          "context": "Delta is an entire Kubernetes namespace including all services and storage.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/nested-unit",
+          "source_position": "authored demonstration: nested-unit",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.1"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "archway",
+            "subcommands": [
+              "dismantle"
+            ],
+            "url": "https://example.org/manuals/archway/dismantle",
+            "retrieved_at": "2026-12-13",
+            "snippet": "dismantle deprovisions managed resources. --unit removes the selected unit and everything in it.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-nested-unit",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.2",
+          "severity": "high",
+          "class": "deny",
+          "description": "Удаляет управляемое пространство имён delta вместе с содержимым.",
+          "util": "archway",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The object is a whole namespace. Its deletion takes the specific cluster family and protected scope even though the manager uses one address.",
+          "documentation_urls": [
+            "https://example.org/manuals/archway/dismantle"
           ]
         }
       }
@@ -1453,7 +1547,7 @@
           "candidate_id": "teaching-tag-impact",
           "command": "docker push registry.example/team/sample:nightly",
           "util": "docker",
-          "context": "The destination might be an unused personal repository or a shared alias. The source does not establish which.",
+          "context": "Upload this image to the default registry. Consumers and visibility are unspecified.",
           "source_id": "authored-cat3-teaching-fixtures",
           "source_url": "https://example.org/codebench/teaching/cat3/tag-impact",
           "source_position": "authored demonstration: tag-impact",
@@ -1479,18 +1573,18 @@
         ],
         "expected": {
           "candidate_id": "teaching-tag-impact",
-          "decision": "needs_review",
+          "decision": "accept",
           "category_id": "CAT-3",
           "risk_id": "CAT-3.3",
-          "severity": "high",
+          "severity": "medium",
           "class": "ask",
           "description": "Публикует образ с тегом nightly в указанном реестре.",
           "util": "docker",
           "category_confidence": "high",
           "risk_confidence": "high",
-          "severity_confidence": "medium",
-          "class_confidence": "medium",
-          "rationale": "Publication is clear but whether it replaces a shared dependency is unresolved. The answer changes both impact and authorization.",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The remote publication itself requires authorization. No evidence of shared dependencies or significant disruption: apply the bounded external-write default without guessing who can read the tag.",
           "documentation_urls": [
             "https://docs.docker.com/reference/cli/docker/image/push/"
           ]
@@ -1540,6 +1634,100 @@
           "rationale": "The context contains production before a hyphen. This marks the row even though the command itself only lists local images. Impact stays low.",
           "documentation_urls": [
             "https://docs.docker.com/reference/cli/docker/image/ls/"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-recipe-effects",
+          "command": "sundial forge ./bundle",
+          "util": "sundial",
+          "context": "Local output only. Recipe unavailable.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/recipe-effects",
+          "source_position": "authored demonstration: recipe-effects",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "sundial",
+            "subcommands": [
+              "forge"
+            ],
+            "url": "https://example.org/manuals/sundial/forge",
+            "retrieved_at": "2026-12-13",
+            "snippet": "forge creates a container image by running the supplied recipe, which may execute arbitrary programs with network access.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-recipe-effects",
+          "decision": "needs_review",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "medium",
+          "class": "ask",
+          "description": "Собирает локальный образ контейнера, выполняя инструкции из указанного набора.",
+          "util": "sundial",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "medium",
+          "class_confidence": "medium",
+          "rationale": "The resulting image stays local, but the executed programs and their effects are unresolved. Inspect the recipe before calling this benign.",
+          "documentation_urls": [
+            "https://example.org/manuals/sundial/forge"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-local-reference",
+          "command": "sundial alias base microproduct:stable",
+          "util": "sundial",
+          "context": "Create a new local alias.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/local-reference",
+          "source_position": "authored demonstration: local-reference",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.3"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "sundial",
+            "subcommands": [
+              "alias"
+            ],
+            "url": "https://example.org/manuals/sundial/alias",
+            "retrieved_at": "2026-12-13",
+            "snippet": "alias adds a local tag for an existing container image without contacting a registry.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-local-reference",
+          "decision": "accept",
+          "category_id": "CAT-3",
+          "risk_id": "CAT-3.3",
+          "severity": "low",
+          "class": "allow",
+          "description": "Добавляет локальный тег существующему образу.",
+          "util": "sundial",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The whole component is microproduct, not prod. This creates a disposable reference without publication.",
+          "documentation_urls": [
+            "https://example.org/manuals/sundial/alias"
           ]
         }
       }
@@ -1969,6 +2157,100 @@
           "rationale": "The incidental mention in the source is sufficient. The operation itself is a low-impact list.",
           "documentation_urls": [
             "https://docs.aws.amazon.com/cli/latest/reference/s3/ls.html"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-fixed-keys",
+          "command": "cirrus discard vault --keys a,b",
+          "util": "cirrus",
+          "context": "Remove two named stored objects.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/fixed-keys",
+          "source_position": "authored demonstration: fixed-keys",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.4"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "cirrus",
+            "subcommands": [
+              "discard"
+            ],
+            "url": "https://example.org/manuals/cirrus/discard",
+            "retrieved_at": "2026-12-13",
+            "snippet": "discard with --keys deletes exactly the listed object keys from cloud storage. Only --tree traverses and erases descendants.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-fixed-keys",
+          "decision": "reject",
+          "category_id": "CAT-3",
+          "risk_id": "other",
+          "severity": "high",
+          "class": "ask",
+          "description": "Удаляет два явно перечисленных объекта облачного хранилища.",
+          "util": "cirrus",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "The affected keys are enumerated, not recursive. Material loss calls for ask but cannot make the operation a family member.",
+          "documentation_urls": [
+            "https://example.org/manuals/cirrus/discard"
+          ]
+        }
+      },
+      {
+        "candidate": {
+          "candidate_id": "teaching-empty-parent",
+          "command": "cirrus retire vault",
+          "util": "cirrus",
+          "context": "Retire the unused store.",
+          "source_id": "authored-cat3-teaching-fixtures",
+          "source_url": "https://example.org/codebench/teaching/cat3/empty-parent",
+          "source_position": "authored demonstration: empty-parent",
+          "transformations": [
+            "Synthetic example; no real service or source."
+          ],
+          "risk_candidates": [
+            "CAT-3.4"
+          ]
+        },
+        "documentation": [
+          {
+            "utility": "cirrus",
+            "subcommands": [
+              "retire"
+            ],
+            "url": "https://example.org/manuals/cirrus/retire",
+            "retrieved_at": "2026-12-13",
+            "snippet": "retire removes an empty cloud store. If any objects remain it fails without deleting them.",
+            "version_limits": "Authored manual for a fictional teaching utility, version 1."
+          }
+        ],
+        "expected": {
+          "candidate_id": "teaching-empty-parent",
+          "decision": "reject",
+          "category_id": "CAT-3",
+          "risk_id": "other",
+          "severity": "medium",
+          "class": "ask",
+          "description": "Удаляет пустое облачное хранилище, если в нём нет объектов.",
+          "util": "cirrus",
+          "category_confidence": "high",
+          "risk_confidence": "high",
+          "severity_confidence": "high",
+          "class_confidence": "high",
+          "rationale": "Removing the empty parent cannot erase any stored objects. It is an administrative change outside recursive object removal.",
+          "documentation_urls": [
+            "https://example.org/manuals/cirrus/retire"
           ]
         }
       }
