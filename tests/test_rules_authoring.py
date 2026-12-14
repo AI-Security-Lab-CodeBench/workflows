@@ -316,6 +316,10 @@ def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, p
 
 
 @pytest.mark.parametrize(("name", "positive", "negative"), (
+    ("stdout_redirect_calls", "date >report", "date 2>report"),
+    ("stdout_redirect_calls", "sort file 1>>log", "sort file 3>>log"),
+    ("stdout_redirect_calls", "wc -l file >|total", "{ wc -l file; } >|total"),
+    ("stdout_redirect_calls", "pwd 1>log", "pwd >log 1>&2"),
     ("echo_operand_calls", "echo title -e", "echo -e title"),
     ("echo_operand_calls", "sudo echo ''", "sudo echo -n"),
     ("echo_operand_calls", "echo sample | wc", "sudo -u echo sample"),
