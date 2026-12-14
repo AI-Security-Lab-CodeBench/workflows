@@ -1,0 +1,4 @@
+snip_literal_sequence_calls.filter(c, has(c.Program) &&
+  ((c.Program == 'echo' && c.Args.size() > 0 && c.Args[0].LexicalClass != 'option') ||
+   (c.Program == 'sudo' && c.Args.size() > 1 && has(c.Args[0].PublicToken) &&
+    c.Args[0].PublicToken == 'echo' && c.Args[1].LexicalClass != 'option')))

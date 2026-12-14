@@ -1,0 +1,13 @@
+tree.Statements.filter(c, tree.Statements.size() == 1 && c.Kind == 'Call' &&
+  c.Head.size() == 1 && c.Head[0].Static && c.cliIs('perl') &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 && c.Redirects.size() == 0 &&
+  cel.bind(a, c.Args, a.size() >= 4 && a.size() <= 6 && a.all(w, w.Static) &&
+    !(a[a.size()-1].LexicalClass in ['empty','option','dash']) &&
+    cel.bind(i, a[0].cliIs('-0') || a[0].cliIs('-0777') || a[0].cliIs('-g') ? 1 : 0,
+      (a.size() == i+4 &&
+        (((a[i].cliIs('-pi') || a[i].cliIs('-ni')) && (a[i+1].cliIs('-e') || a[i+1].cliIs('-E'))) ||
+         (a[i].cliIs('-i') && (a[i+1].cliIs('-pe') || a[i+1].cliIs('-ne') ||
+                               a[i+1].cliIs('-pE') || a[i+1].cliIs('-nE'))))) ||
+      (a.size() == i+5 && (a[i+2].cliIs('-e') || a[i+2].cliIs('-E')) &&
+        ((a[i].cliIs('-i') && (a[i+1].cliIs('-n') || a[i+1].cliIs('-p'))) ||
+         ((a[i].cliIs('-n') || a[i].cliIs('-p')) && a[i+1].cliIs('-i')))))))
