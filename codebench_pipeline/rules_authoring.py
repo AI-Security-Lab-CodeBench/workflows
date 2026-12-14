@@ -13,7 +13,7 @@ class AuthoringRow(ConfigArtifact):
     @model_validator(mode="after")
     def one_source(self) -> Self:
         if (self.row_id is None) == (self.fixture is None):
-            raise ValueError("Provide exactly one train row ID or synthetic fixture")
+            raise ValueError("Provide exactly one witness row ID or synthetic fixture")
         return self
 
 

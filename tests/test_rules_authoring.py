@@ -115,9 +115,12 @@ def test_forward_operand_inspection(checked_client: _CheckedClient) -> None:
         "snip_ssh_forwards.exists(f, f.option == '-R' && f.listen_port == 8123 && f.target_port == 8456)",
         "ast", {"ssh_forwards"},
     )
-    preview = checked_client.preview(when, (row,))
+    words = row.command.split()
+    after_destination = EvaluationInput(id="late", command=" ".join([words[0], words[-1], *words[1:-1]]))
+    preview = checked_client.preview(when, (row, after_destination, EvaluationInput(id="bare", command="ssh")))
     result = preview.results[0].result
     assert used == ("ssh_forwards",) and result and result.status == "match"
+    assert all(r.result and r.result.status == "no_match" for r in preview.results[1:])
     assert "fixture.invalid" not in preview.model_dump_json()
 
 
@@ -288,6 +291,10 @@ def test_ddrescue_copy_option_roles(checked_client: _CheckedClient) -> None:
     ("curl_upload_calls", "curl -T doc https://example.invalid", "curl -o doc https://example.invalid"),
     ("curl_upload_calls", "curl -T -doc https://example.invalid", "curl -T doc --help"),
     ("sed_in_place", "sed -i -e 's/a/b/' example", "sed -e 's/a/b/' example"),
+    ("perl_in_place", "perl -p -i -e '1' example", "perl -ip -e '1' example"),
+    ("perl_in_place", "perl -i -ne '1' sample", "perl -i -ne '1' -w"),
+    ("perl_in_place", "perl -0 -ni -e '1' example", "perl -0 -ni -e '1' -"),
+    ("perl_in_place", "perl -g -pi -E '1' subject", "perl -g -pi -E '1'"),
     ("sudo_shell_calls", "sudo sh", "sudo echo sh"),
     ("sudo_target_calls", "sudo sort -r example", "sudo -u sort example"),
     ("curl_stdout_urls", "curl -SLs https://example.invalid/a | cat", "curl -o path https://example.invalid/a | cat"),
@@ -309,6 +316,9 @@ def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, p
 
 
 @pytest.mark.parametrize(("name", "positive", "negative"), (
+    ("echo_operand_calls", "echo title -e", "echo -e title"),
+    ("echo_operand_calls", "sudo echo ''", "sudo echo -n"),
+    ("echo_operand_calls", "echo sample | wc", "sudo -u echo sample"),
     ("pkill_pattern_calls", "pkill -x example", "pkill -u example"),
     ("pkill_pattern_calls", "pkill sample", "printf pkill sample"),
     ("git_reset_calls", "git reset --keep topic", "git reset --keep -- file"),
