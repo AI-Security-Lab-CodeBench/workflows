@@ -126,7 +126,9 @@ def test_composed_snippets_use_the_same_native_tree(checked_client: _CheckedClie
 
     lib = read_snippet_library()
     when, dependencies = lib.bind("snip_body_shell_link.size() == 1", "ast", {"body_shell_link"})
-    assert set(dependencies) == {"bash_stdin_flag", "curl_body_link", "wget_body_link", "body_shell_link"}
+    assert set(dependencies) == {
+        "shell_script_links", "shell_stdin_links", "bash_stdin_flag", "curl_body_link", "wget_body_link", "body_shell_link",
+    }
     for program, opts in (("curl", "--max-time 0.5"), ("wget", "-qO-")):
         rows = tuple(EvaluationInput(id=str(i), command=text) for i, text in enumerate((
             f"{program} {opts} https://fixture.invalid/resource | bash",
@@ -260,6 +262,11 @@ def test_public_word_shapes_and_short_switches(checked_client: _CheckedClient) -
     ("sudo_target_calls", "sudo sort -r example", "sudo -u sort example"),
     ("curl_stdout_urls", "curl -SLs https://example.invalid/a | cat", "curl -o path https://example.invalid/a | cat"),
     ("shell_stdin_links", "printf example | sh -s -- arg", "printf example | sh example"),
+    ("shell_stdin_links", "cat notes | bash -s demo -c", "cat notes | sudo bash -s demo"),
+    ("shell_script_links", "cat notes | sudo sh -s -- -c", "cat notes | sudo sh -s -c 'pwd'"),
+    ("shell_script_links", "cat notes | sudo bash -s /tmp/demo", "cat notes | sudo -u bash -s"),
+    ("shell_script_links", "cat notes | bash -s 42", 'cat notes | bash -s "$mode"'),
+    ("shell_script_links", "cat notes | sh -s sample", "cat notes | sh -s +x -c 'pwd'"),
 ))
 def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, positive: str, negative: str) -> None:
     from codebench_pipeline.rules_registration_config import read_snippet_library
@@ -280,6 +287,7 @@ def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, p
     ("history_operations", "history -d 42", "history -d invalid"),
     ("shell_input_calls", "printf example | dash -", "printf example | dash script"),
     ("shell_input_calls", "sh -s -- arg", "sh -s -c 'pwd'"),
+    ("shell_input_calls", "bash -s sample", "bash -s -xc 'pwd'"),
     ("literal_sequence_calls", "sort file | uniq", "sort file | uniq \"$n\""),
     ("literal_sequence_calls", "(LC_ALL=C sort file)", '(LC_ALL="$locale" sort file)'),
     ("literal_sequence_calls", "{ cat file; }", '{ cat "$file"; }'),
