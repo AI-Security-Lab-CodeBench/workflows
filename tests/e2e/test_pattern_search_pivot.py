@@ -96,6 +96,8 @@ def test_search_pivot_after_discovery_cutoff(
                 assert offered == {"grep_test", "finish"}
                 if repeat == "invalid_search":
                     return "grep_test", {"limit": 0}
+                if repeat == "query":
+                    return "grep_test", {"query": {"simple": True}, "action": "deny", "uncovered_only": True}
                 return "grep_test", {"text": "sort", "action": "deny", "uncovered_only": True}
             case 8:
                 assert offered == {"probe_seeds", "verify_test", "finish"}

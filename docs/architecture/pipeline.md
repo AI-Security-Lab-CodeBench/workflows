@@ -293,6 +293,9 @@ the shared stack.
 `grep_test` accepts `uncovered_only: true` to omit the known positive rows
 of already retained requirements from discovery. Verification still scans the
 complete pinned test corpus, including those omitted rows.
+Use `{"query":{"simple":true}}` or `{"query":{"literal_only":true}}` to
+browse by scope. Verification and submission require an additional condition
+that distinguishes the operation.
 
 1. On an existing deployment, run
    `rules-register --migrate --runtime-version "$RUNTIME_VERSION" --guide-sha256 "$GUIDE_SHA256"`.
