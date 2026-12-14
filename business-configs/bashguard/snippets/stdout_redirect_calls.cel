@@ -1,0 +1,3 @@
+snip_literal_sequence_calls.filter(c, c.Redirects.size() == 1 &&
+  c.Redirects.exists(r, r.Operator in ['>', '>>', '>|'] &&
+    (r.Fd == 'default' || (r.Fd == 'explicit' && r.Descriptor == 1))))
