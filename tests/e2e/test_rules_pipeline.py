@@ -1,8 +1,9 @@
 import json
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
 from threading import Barrier, Thread, get_native_id
 from typing import NamedTuple
@@ -53,6 +54,7 @@ from codebench_pipeline.rules_registration_config import (
     non_deny_controls_digest,
     read_snippet_library,
 )
+from codebench_pipeline.rules_regressions import main as replay_regressions
 from codebench_pipeline.rules_sample_assets import sample_key
 from codebench_pipeline.rules_sampling import RulesSample, sample_corpus
 from codebench_pipeline.runtime_instance import dataset_instance
@@ -822,11 +824,27 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             release_record = record(_RELEASE)
             released = config_io.materialized_scope(release_record, FinalizedRules)
             assert released == finalized
+            export = tmp_path / "export.json"
+            export.write_text(released.model_dump_json())
+            services.calls.clear()
+            with redirect_stdout(StringIO()) as summary:
+                replay_regressions([str(export), "--base-url", services.origin])
+            assert json.loads(summary.getvalue()) == {
+                "bundle_sha256": released.bundle_sha256, "rules": len(released.packages),
+                "cases": sum(len(package.tests) for package in released.packages), "failures": {},
+            }
+            assert len(services.calls) == len(released.packages)
+            for path, request in services.calls:
+                assert path == "/v1/evaluate" and len(request["bundle"]["rules"]) == 1
+                assert all(row["id"].startswith("fixture:") for row in request["rows"])
             services.failures.add("replay_drift")
             with pytest.raises(Failure, match="unchanged full-test metrics"):
                 run("release_rules")
             services.failures.clear()
             services.failures.add("fixture")
+            with redirect_stdout(StringIO()) as summary, pytest.raises(SystemExit) as failed:
+                replay_regressions([str(export), "--base-url", services.origin])
+            assert failed.value.code == 1 and set(json.loads(summary.getvalue())["failures"]) == set(released.reviews)
             with pytest.raises(Failure, match="Release regression"):
                 run("release_rules")
             services.failures.clear()

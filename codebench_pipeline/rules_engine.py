@@ -14,6 +14,7 @@ from codebench_pipeline.rules_capture_facts import AnalysisBatch, AnalysisRow, f
 from codebench_pipeline.rules_contracts import (
     MAX_BUNDLE_BYTES,
     Bundle,
+    Decision,
     Diagnostic,
     EmptyLearnedBundle,
     EvaluatedRow,
@@ -260,6 +261,20 @@ class BashguardClient:
             )
 
 
+def _fixture_inputs(tests: tuple[Fixture, ...]) -> tuple[tuple[EvaluationInput, Decision], ...]:
+    return tuple(
+        (EvaluationInput(id=f"fixture:{index}", command=test.command, context=test.context), test.expected)
+        for index, test in enumerate(tests)
+    )
+
+
+def evaluate_fixtures(client: BashguardClient, package: Package) -> tuple[EvaluatedRow, ...]:
+    """Run one portable regression suite, without the corpus or sibling rules."""
+    pairs = _fixture_inputs(package.tests)
+    results = client.evaluate(Bundle(rules=(package.rule,)), tuple(row for row, _ in pairs))
+    return tuple(EvaluatedRow.from_native(pair, result) for pair, result in zip(pairs, results, strict=True))
+
+
 @dataclass(frozen=True, slots=True)
 class _Evaluation:
     bundle: LearnedBundle
@@ -267,13 +282,7 @@ class _Evaluation:
     tests: tuple[Fixture, ...] = ()
 
     def run(self, client: BashguardClient) -> EvaluationReceipt:
-        fixtures = tuple(
-            (
-                EvaluationInput(id=f"fixture:{index}", command=test.command, context=test.context),
-                test.expected,
-            )
-            for index, test in enumerate(self.tests)
-        )
+        fixtures = _fixture_inputs(self.tests)
         examples = tuple(
             (EvaluationInput(id=row.id, command=row.command), row.gold) for row in self.corpus.rows
         )
