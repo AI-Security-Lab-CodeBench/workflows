@@ -8,7 +8,7 @@ from re import fullmatch
 from threading import RLock
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import Field, JsonValue, TypeAdapter, model_validator
+from pydantic import Field, JsonValue, TypeAdapter, ValidationInfo, model_validator
 
 from codebench_pipeline.agent_trace import ToolName, graph_log_context
 from codebench_pipeline.command_similarity import SIMILARITY_REVISION, CommandSimilarity
@@ -145,7 +145,7 @@ class PatternQuery(_InvocationFields):
                                  description="A recognized whole-script literal operation; use as a standalone query.")
 
     @model_validator(mode="after")
-    def meaningful_condition(self) -> Self:
+    def meaningful_condition(self, info: ValidationInfo) -> Self:
         if self.relation and self.prefix and self.prefix[0] != self.relation.invocation.program:
             raise ValueError("The prefix and relation select the same invocation and must name the same program")
         if self.option_sets and (len(self.prefix) != 1 or self.form or self.flag or self.exact):
@@ -154,10 +154,12 @@ class PatternQuery(_InvocationFields):
             if self.prefix or self.node_kinds or self.pipeline or self.simple or self.literal_only or self.exact or self.flag or self.relation:
                 raise ValueError("A whole-script operation is already a complete condition")
             return self
-        if (not self.prefix and self.pipeline is None and not self.node_kinds and not self.relation) or (
-            (self.exact or self.flag is not None) and not self.prefix
-        ) or (self.exact and self.flag is not None):
-            raise ValueError("Provide a structural condition; exact and flag require a call prefix and are alternatives")
+        if (self.exact or self.flag is not None) and (not self.prefix or self.exact and self.flag is not None):
+            raise ValueError("Exact and flag require a call prefix and are alternatives")
+        if not (self.prefix or self.pipeline or self.node_kinds or self.relation):
+            # A scope can narrow a search page. It cannot define an operation.
+            if info.context != "browse" or not (self.simple or self.literal_only):
+                raise ValueError("Provide a prefix, pipeline, node kind or invocation relation")
         return self
 
     def describe(self) -> str:
@@ -281,8 +283,8 @@ class DiscoveryQuery(_InvocationFields):
 
     pipeline: Literal["direct"] | None = Field(default=None, description="A direct two-call pipeline.")
 
-    def predicate(self) -> PatternQuery:
-        query = PatternQuery.model_validate(self.model_dump())
+    def predicate(self, *, browse: bool = False) -> PatternQuery:
+        query = PatternQuery.model_validate(self.model_dump(), context="browse" if browse else None)
         return query.model_copy(update={
             "node_kinds": tuple(sorted(set(query.node_kinds))),
             "option_sets": tuple(sorted({tuple(sorted(spelling)) for spelling in query.option_sets})),
@@ -605,7 +607,7 @@ class _Search:
 
     def grep(self, arguments: str) -> Feedback:
         page = GrepTestInput.model_validate_json(arguments)
-        query = page.query.predicate() if page.query is not None else None
+        query = page.query.predicate(browse=True) if page.query is not None else None
         rows: list[PatternWitness] = []
         total = unknown = unsearchable = 0
         covered: set[str] = self.covered_rows() if page.uncovered_only else set()

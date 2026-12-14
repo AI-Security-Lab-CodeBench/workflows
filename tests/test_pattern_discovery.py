@@ -49,6 +49,14 @@ def test_agent_queries_earn_verified_submission_references() -> None:
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
     search = _Search(test, "CAT-3", analyses)
+    for scope in ({"simple": True}, {"literal_only": True}):
+        page = search.grep(json.dumps({"query": scope, "limit": 2})).evidence
+        assert page and page["total"] == 8 and page["next_offset"] == 2
+        assert [row["id"] for row in page["rows"]] == [row.id for row in rows[:2]]
+        with pytest.raises(ValueError, match="Provide a prefix"):
+            search.evaluate(json.dumps({"query": scope, "decision": ask.model_dump()}))
+    with pytest.raises(ValueError, match="require a call prefix"):
+        search.grep('{"query":{"simple":true,"flag":"-q"}}')
     browse = {"relation": {"invocation": {"program": "reader"}}}
     page = search.grep(json.dumps({"query": browse})).evidence
     assert page and page["total"] == 4
