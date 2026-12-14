@@ -19,19 +19,29 @@ from codebench_pipeline.rules_sampling import sample_corpus
 from codebench_pipeline.storage import IntegrityError
 
 
-def _train() -> Corpus:
+def test_only_test_sampling_is_registered(tmp_path: Path) -> None:
+    graph = build_definitions(tmp_path).resolve_asset_graph()
+    assert sample_key("train") not in graph.materializable_asset_keys
+    assert graph.get(sample_key("test")).parent_keys == {
+        AssetKey(["test", "merged_rows"]), AssetKey(["datasets", "map_rules_test_sample_config"]),
+    }
+    with pytest.raises(IntegrityError, match="nonempty test merge"):
+        sample_corpus(_source().model_copy(update={"split": "train"}), SampleCount(count=2))
+
+
+def _source() -> Corpus:
     labels = (
         *(Labels(category="CAT-6", risk="CAT-6.1", severity="low", action="allow") for _ in range(6)),
         *(Labels(category="CAT-6", risk="CAT-6.2", severity="high", action="deny") for _ in range(2)),
         *(Labels(category="CAT-7", risk="CAT-7.1", severity="low", action="ask") for _ in range(2)),
     )
-    return Corpus(split="train", digest="a" * 64, rows=tuple(
-        CorpusRow(id=f"train:{index}", command="synthetic", gold=label) for index, label in enumerate(labels)
+    return Corpus(split="test", digest="a" * 64, rows=tuple(
+        CorpusRow(id=f"test:{index}", command="synthetic", gold=label) for index, label in enumerate(labels)
     ))
 
 
 def test_global_count_stratifies_and_selects_stable_row_ids() -> None:
-    source = _train()
+    source = _source()
     reversed_source = source.model_copy(update={"rows": source.rows[::-1]})
     sample = sample_corpus(source, SampleCount(count=5), required_categories=("CAT-6",))
     assert sample == sample_corpus(reversed_source, SampleCount(count=5), required_categories=("CAT-6",))
@@ -45,8 +55,8 @@ def test_global_count_stratifies_and_selects_stable_row_ids() -> None:
     assert sample_corpus(source, DEFAULT_SAMPLE).pin.row_count == 10
 
 
-def test_insufficient_train_budget_does_not_silently_omit_a_capture_category() -> None:
-    source = _train()
+def test_insufficient_test_budget_does_not_silently_omit_a_capture_category() -> None:
+    source = _source()
     with pytest.raises(IntegrityError, match="cannot cover all registered capture categories"):
         sample_corpus(source, SampleCount(count=1), required_categories=("CAT-6", "CAT-7"))
     sample = sample_corpus(source, SampleCount(count=1), required_categories=("CAT-7",))
@@ -59,23 +69,18 @@ def test_insufficient_train_budget_does_not_silently_omit_a_capture_category() -
         sample_corpus(source, SamplePercent(percent=100), required_categories=("CAT-9",))
 
 
-def test_default_caps_each_split_once_at_200() -> None:
-    train = _train()
-    sources = (
-        train,
-        train.model_copy(update={"split": "test", "digest": "b" * 64}),
+def test_default_caps_the_global_test_sample_at_200() -> None:
+    source = _source()
+    rows = tuple(
+        row.model_copy(update={"id": f"test:{batch}:{index}"})
+        for batch in range(24) for index, row in enumerate(source.rows)
     )
-    for source in sources:
-        rows = tuple(
-            row.model_copy(update={"id": f"{source.split}:{batch}:{index}"})
-            for batch in range(24) for index, row in enumerate(source.rows)
-        )
-        sample = sample_corpus(source.model_copy(update={"rows": rows}), DEFAULT_SAMPLE)
-        assert sample.pin.row_count == 200
-        assert Counter(row.gold.category for row in sample.corpus.rows) == {"CAT-6": 160, "CAT-7": 40}
+    sample = sample_corpus(source.model_copy(update={"rows": rows}), DEFAULT_SAMPLE)
+    assert sample.pin.row_count == 200
+    assert Counter(row.gold.category for row in sample.corpus.rows) == {"CAT-6": 160, "CAT-7": 40}
 
 
-def test_holdout_percent_keeps_unseen_categories_and_modify_gold() -> None:
+def test_percent_keeps_all_categories_and_modify_gold() -> None:
     categories = ("CAT-1", "CAT-2", "CAT-3", "CAT-4", "CAT-5", "CAT-6")
     rows = tuple(
         CorpusRow(
@@ -105,10 +110,10 @@ def test_imbalanced_split_uses_one_stratified_permutation_of_ordinal_ids() -> No
         (Labels(category="CAT-8", risk="CAT-8.1", severity="low", action="ask"), 1),
     )
     rows = tuple(
-        CorpusRow(id=f"train:{index:03d}", command="synthetic", gold=label)
+        CorpusRow(id=f"test:{index:03d}", command="synthetic", gold=label)
         for index, label in enumerate(label for label, size in strata for _ in range(size))
     )
-    source = Corpus(split="train", digest="a" * 64, rows=rows)
+    source = Corpus(split="test", digest="a" * 64, rows=rows)
     reversed_source = source.model_copy(update={"rows": rows[::-1]})
     selections = (SampleCount(count=10), SampleCount(count=25), SamplePercent(percent=100))
     results = tuple(sample_corpus(source, selection, required_categories=("CAT-6",)) for selection in selections)
@@ -136,24 +141,3 @@ def test_imbalanced_split_uses_one_stratified_permutation_of_ordinal_ids() -> No
 def test_rules_budget_requires_one_valid_mode(payload: bytes) -> None:
     with pytest.raises(ValidationError):
         TypeAdapter(SampleSelection).validate_json(payload, strict=True)
-
-
-def test_rules_graph_has_no_holdout_ancestor_of_learning(tmp_path: Path) -> None:
-    graph = build_definitions(tmp_path).resolve_asset_graph()
-    train, test = sample_key("train"), sample_key("test")
-    capture, dedup, finalize, evaluate = (
-        AssetKey(["codebench", f"rules_{stage}"]) for stage in ("capture", "dedup", "finalize", "eval")
-    )
-    for split, key in (("train", train), ("test", test)):
-        assert AssetKey([split, "merged_rows"]) in graph.get(key).parent_keys
-        assert AssetKey(["test" if split == "train" else "train", "merged_rows"]) not in (
-            graph.get_ancestor_asset_keys(key)
-        )
-    for key in (capture, dedup, finalize):
-        assert train in graph.get(key).parent_keys
-        assert AssetKey(["train", "merged_rows"]) not in graph.get(key).parent_keys
-        assert AssetKey(["train", "category_rows"]) not in graph.get(key).parent_keys
-        assert test not in graph.get_ancestor_asset_keys(key)
-        assert AssetKey(["test", "merged_rows"]) not in graph.get_ancestor_asset_keys(key)
-    assert {test, finalize} <= graph.get(evaluate).parent_keys
-    assert AssetKey(["test", "merged_rows"]) not in graph.get(evaluate).parent_keys

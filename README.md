@@ -2,7 +2,11 @@
 
 See [pipeline orchestration](docs/architecture/pipeline.md), [how commands become release rows](docs/architecture/algorithms.md), and [how to configure a labeler with or without a model jury](docs/architecture/labeling-jury.md).
 
-In Dagster, open the **rules** asset group to follow capture through evaluation.
+In Dagster, open the **rules** asset group to follow capture through release.
+Rules use `test/merged_rows` for both development and scoring. The results
+measure this snapshot, not performance on unseen data. The manual `rules-release`
+job requires at least 5% coverage and zero wrong matches. It preserves each
+rule's independent quality review and replayable regression tests.
 The `codebench/rules_eval` Data tab contains the raw metrics. On the
 `codebench/rules_eval_report` materialization, **Open interactive report** opens
 the standalone charts; its Data tab also records the browser path, storage URI,

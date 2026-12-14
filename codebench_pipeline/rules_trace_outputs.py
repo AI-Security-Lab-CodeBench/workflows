@@ -14,8 +14,8 @@ type ScalarFields = tuple[tuple[str, str], ...]
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 _CAPTURE_PARTITION: Final = re.compile(r"CAT-[1-9][0-9]*")
 _RULES: Final = ("rules", "rule_count")
-_TRAIN_ROWS: Final = ("Train rows", "train_rows")
-_TRAIN_DIGEST: Final = ("Train digest", "train_digest")
+_TEST_ROWS: Final = ("Test rows", "test_rows")
+_TEST_DIGEST: Final = ("Test digest", "test_digest")
 _CONFIG_DIGEST: Final = ("codebench/config_digest", "config_digest")
 _EVIDENCE_DIGEST: Final = ("codebench/private_evidence_digest", "evidence_digest")
 _CONTENT_DIGEST: Final = ("codebench/content_digest", "content_digest")
@@ -33,6 +33,8 @@ class _Asset:
 _ASSETS: Final = {
     f"codebench__{asset.name}": asset
     for asset in (
+        _Asset("patterns_capture", (_TEST_ROWS, ("verified requirements", "verified_count")), (_TEST_DIGEST, _CONFIG_DIGEST)),
+        _Asset("rules_construction", (("candidate rules", "candidate_count"),), (_TEST_DIGEST, _CONFIG_DIGEST)),
         _Asset(
             "rules_capture",
             (_RULES, ("batches", "batch_count")),
@@ -41,39 +43,42 @@ _ASSETS: Final = {
         _Asset(
             "rules_dedup",
             (
-                _RULES, ("judge batches", "judge_batch_count"), _TRAIN_ROWS,
+                _RULES, ("judge batches", "judge_batch_count"), _TEST_ROWS,
                 ("Candidate rules", "candidate_count"), ("Distinct packages", "distinct_package_count"),
                 ("Exact duplicates", "exact_duplicate_count"),
             ),
-            (_TRAIN_DIGEST, _CONFIG_DIGEST),
+            (_TEST_DIGEST, _CONFIG_DIGEST),
         ),
         _Asset(
             "rules_finalize",
-            (_RULES, _TRAIN_ROWS),
-            (("bundle digest", "bundle_digest"), _TRAIN_DIGEST, _CONFIG_DIGEST, _EVIDENCE_DIGEST),
+            (_RULES, _TEST_ROWS, ("Regression cases", "regression_cases"), ("Rejected candidates", "rejected_candidates")),
+            (("bundle digest", "bundle_digest"), _TEST_DIGEST, _CONFIG_DIGEST, _EVIDENCE_DIGEST),
         ),
         _Asset(
             "rules_eval",
             (
-                ("Held-out support", "heldout_support"),
-                ("Exact matches", "heldout_exact_matches"),
-                ("Wrong matches", "heldout_wrong_matches"),
-                ("Abstentions", "heldout_abstentions"),
-                ("Evaluator errors", "heldout_evaluator_errors"),
-                ("Test rows", "test_rows"),
-                _TRAIN_ROWS,
+                ("Exact matches", "test_exact_matches"),
+                ("Wrong matches", "test_wrong_matches"),
+                ("Abstentions", "test_abstentions"),
+                ("Evaluator errors", "test_evaluator_errors"),
+                _TEST_ROWS,
                 _TABLE_ROWS,
             ),
             (
                 ("Bundle digest", "bundle_digest"),
-                ("Test digest", "test_digest"),
-                _TRAIN_DIGEST,
+                _TEST_DIGEST,
                 _EVIDENCE_DIGEST,
                 _CONTENT_DIGEST,
                 _REGISTRATION_DIGEST,
             ),
         ),
         _Asset("rules_eval_report", (_TABLE_ROWS,), (_CONTENT_DIGEST, _REGISTRATION_DIGEST)),
+        _Asset(
+            "rules_release",
+            (_RULES, _TEST_ROWS, ("Regression cases", "regression_cases"), ("Exact matches", "test_exact_matches"),
+             ("Wrong matches", "test_wrong_matches")),
+            (("bundle digest", "bundle_digest"), _TEST_DIGEST, _CONFIG_DIGEST),
+        ),
     )
 }
 
@@ -96,7 +101,7 @@ class RulesTraceOutputs:
         partition = materialization.partition
         if partition is not None and (
             _CAPTURE_PARTITION.fullmatch(partition) and len(partition) <= 32
-            if asset.name == "rules_capture"
+            if asset.name in {"rules_capture", "patterns_capture", "rules_construction"}
             else partition == CODEBENCH_DATASET_ID
         ):
             safe["partition"] = partition

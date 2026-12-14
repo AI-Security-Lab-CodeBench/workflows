@@ -80,7 +80,7 @@ def build_corpus(frame: DataFrame, *, split: Split, digest: Digest) -> Corpus:
     grouped = _merged_sources(frame, {row.gold.category for row in rows}, split)
     sources = tuple(
         _corpus_source(entry) for category in sorted(grouped) for entry in grouped[category].sources
-    ) if split == "train" else ()
+    )
     return Corpus(
         split=split, digest=digest, rows=tuple(rows), sources=sources,
         category_sources_digests={key: value.digest for key, value in grouped.items()},

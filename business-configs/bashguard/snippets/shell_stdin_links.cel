@@ -1,0 +1,5 @@
+!has(tree.DirectPipeline) ? [] :
+tree.DirectPipeline.Links.filter(l, has(l.To.Program) && l.To.Program in ['bash','sh'] &&
+  cel.bind(args, l.To.Args, args.all(a, a.Static) &&
+    (args.size() == 0 || (args.size() == 1 && args[0].cliIs('--')) ||
+      (args[0].cliIs('-s') && (args.size() == 1 || args[1].cliIs('--'))))))

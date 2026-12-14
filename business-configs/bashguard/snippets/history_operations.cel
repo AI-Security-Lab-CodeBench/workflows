@@ -1,0 +1,4 @@
+snip_literal_sequence_calls.filter(c, c.cliIs('history') &&
+  ((c.Args.size() == 1 && (c.Args[0].cliIs('-c') || c.Args[0].cliIs('-a') ||
+    c.Args[0].cliIs('-r') || c.Args[0].cliIs('-w') || c.Args[0].cliIs('-n'))) ||
+   (c.Args.size() == 2 && c.Args[0].cliIs('-d') && c.Args[1].LexicalClass == 'decimal')))

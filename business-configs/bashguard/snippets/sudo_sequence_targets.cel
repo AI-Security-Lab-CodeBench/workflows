@@ -1,0 +1,2 @@
+snip_literal_sequence_calls.filter(c, has(c.Program) && c.Program == 'sudo' && c.Args.size() > 0 &&
+  (c.Args[0].LexicalClass == 'address' || c.Args[0].PathLayout == 'absolute_path'))

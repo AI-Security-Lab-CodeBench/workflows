@@ -79,16 +79,16 @@ def require_sample(
     return sample.pin
 
 
-def require_frozen_train_source(
+def require_frozen_test_source(
     instance: DagsterInstance, pin: SplitPin, sources: MergeSettings, categories: tuple[Category, ...],
 ) -> str:
-    """Check holdout lineage using only train materialization metadata, never train rows."""
-    record = current_configuration_record(instance, sample_key("train"), None)
+    """Bind the capture seed pin to the current sample and its complete test merge."""
+    record = current_configuration_record(instance, sample_key("test"), None)
     materialization = record.asset_materialization
     if materialization is None:
-        raise IntegrityError("Train sample has no materialization evidence")
+        raise IntegrityError("Test sample has no materialization evidence")
     metadata = materialization.metadata
-    source = current_merge_digest(instance, "train")
+    source = current_merge_digest(instance, "test")
     if (
         metadata.get(_SAMPLE_DIGEST) != TextMetadataValue(pin.digest)
         or metadata.get(_SAMPLE_ROWS) != IntMetadataValue(pin.row_count)
@@ -97,7 +97,7 @@ def require_frozen_train_source(
         or metadata.get(_SAMPLE_VERSION) != TextMetadataValue(SAMPLING_VERSION)
         or metadata.get(_SAMPLE_CATEGORIES) != TextMetadataValue(_categories_digest(categories))
     ):
-        raise IntegrityError("Frozen bundle does not match the current train sample; rerun learning")
+        raise IntegrityError("Frozen bundle does not match the current test sample; rerun learning")
     return source
 
 
@@ -136,5 +136,4 @@ def _sample_asset(split: Split) -> AssetsDefinition:
     return split_sample
 
 
-rules_train_sample = _sample_asset("train")
 rules_test_sample = _sample_asset("test")

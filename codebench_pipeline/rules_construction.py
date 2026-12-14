@@ -43,7 +43,7 @@ CONSTRUCTION_PROMPT: Final = (
     "For example, if a requirement covers the same option with and without an operand and one safe predicate "
     "does not cover both, test one rule per argument shape, using the other form as a near miss. "
     "Do not split an already covered form or vary a predicate only to increase the count. "
-    "Keep only ask or deny rules with nonzero support and 100% four-field exactness on all train matches. "
+    "Keep only ask or deny rules with nonzero support and 100% four-field exactness on all test matches. "
     "One contradiction or unresolved row fails the draft. Refine the condition or abstain. "
     "Finish once the distinct supported forms "
     "are covered, or explain what remains unsupported. Do not try to work around the runtime guards.\n"
@@ -51,11 +51,24 @@ CONSTRUCTION_PROMPT: Final = (
     "When search_snippets is available, search by literal utility and operation. Read relevant results. "
     "Use their snip_<id> variables directly in when; do not copy their CEL bodies. Combine the observed facts "
     "with the requirement's boundary. Helpers describe command syntax, never a decision. "
+    "An independent grader will vary operands, options, modes and ownership. Match the entire requested form, "
+    "not just a witness position. Enforce the subcommand and consumption of values; absent flags after -- do not count. "
+    "For an intentionally narrower sibling state exactly what it covers in rationale. Compare matched row count "
+    "to reviewed_support_count: all supported rows must be covered by the retained set. "
+    "For literal_only guard static words before testing their values. On argument nodes a.Static, "
+    "has(a.PublicToken) && a.PublicToken == 'list', and a.LexicalClass expose literal, public and lexical facts. "
+    "LexicalClass 'option' means any dash-prefixed word longer than one. a.shortBundle('abc') checks a complete "
+    "single-dash token made solely of these independent switches. It does not interpret valued switches. "
     "With a runtime supporting cliIs, call.cliIs('name') compares the executable; arg.cliIs('-x') compares "
     "the exact selector spelling on one argument, not its raw value. A spelling alone does not establish "
     "option ownership or mode. Use the helper's parsed roles for that, and distinguish a bundled spelling "
     "from its individual switches when the requirement names it literally. "
-    "Use tree.walk(12, true) to find represented nodes inside shell scopes, or false to stop at scope boundaries. "
+    "Prefer tree.Statements for whole commands. A global tree.walk(12, true) can become unknown on an unrelated "
+    "opaque subtree. If replay reports unresolved rows, bound the outer structure first and use its named edges. "
+    "Guard a dynamic executable by c.Head.size() == 1 && c.Head[0].Static before c.cliIs. "
+    "A public token is a literal selector; cliIs on an argument accepts only flags and punctuation. "
+    "Quote synthetic operands containing shell metacharacters including tilde. "
+    "For nested calls, tree.walk(12, true) crosses shell scopes; false stops at scope boundaries. "
     "On Pipeline nodes, Links[i].From and Links[i].To select adjacent stages, not arbitrary descendants. "
     "For one direct two-call pipeline as the entire script use has(tree.DirectPipeline). "
     "p.Direct is local to p; it does not exclude unrelated statements. "
@@ -64,8 +77,6 @@ CONSTRUCTION_PROMPT: Final = (
     "An unsupported public token remains unsupported even if another argument is public. "
     "Do not substitute raw source or argv regex. For a supported "
     "filename operand use a size and selector check and leave the filename itself out of CEL. "
-    "For a simple prefix condition with no flag, test argv.size() >= 1 && argv[0] == '<public program>' "
-    "with a synthetic invocation of that program and a different public program as the near miss. "
     "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
     "Use an observable near miss, and narrow the predicate if both forms match."
 )
@@ -92,7 +103,7 @@ class ConstructionFinish(ConfigArtifact):
 
 class Candidate(ConfigArtifact):
     package: Package
-    train_receipt_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    test_receipt_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     preview: PredicatePreview
     matched_witness_ids: tuple[str, ...] = ()
     snippet_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -136,7 +147,7 @@ class _Workbench:
     requirement: Requirement
     sources: frozenset[str]
     client: BashguardClient
-    train: Corpus
+    corpus: Corpus
     tested: list[Candidate] = field(default_factory=list)
     retained: dict[str, Candidate] = field(default_factory=dict)
     closed: ConstructionFinish | None = None
@@ -259,19 +270,19 @@ class _Workbench:
             rule=rule, tests=tuple(Fixture(command=text, expected=labels if i < matches else Other())
                                    for i, text in enumerate(commands + contrasts)),
         )
-        receipt = evaluate_package(self.client, package, self.train)
+        receipt = evaluate_package(self.client, package, self.corpus)
         support = set(self.requirement.receipt.positive_ids)
         hits = [row for row in receipt.rows if row.rule_ids]
         wrong = sum(not row.passed for row in hits)
         outside = sum(row.id not in support for row in hits)
-        unresolved = sum(row.unresolved for row in receipt.rows)
+        unresolved = len(receipt.replay_errors(self.requirement.receipt.rejected_inputs))
         stats: dict[str, JsonValue] = {
-            "train_digest": receipt.corpus_digest, "scanned": len(receipt.rows), "matches": len(hits),
+            "test_digest": receipt.corpus_digest, "scanned": len(receipt.rows), "matches": len(hits),
             "exact": len(hits) - wrong, "contradictions": wrong, "outside_requirement": outside, "unresolved": unresolved,
         }
         if not hits or wrong or outside or unresolved or not receipt.fixtures_passed:
             return Feedback(evidence=stats, diagnostic=Diagnostic(
-                code="train_regression", message="Draft failed full train or its fixtures; narrow it or abstain.",
+                code="test_regression", message="Draft failed full test or its fixtures; narrow it or abstain.",
             ))
         witnesses = tuple(
             EvaluationInput(id=witness.id, command=witness.masked_command)
@@ -282,7 +293,7 @@ class _Workbench:
             row.id for row in witness_preview.results if row.result is not None and row.result.status == "match"
         ) if witness_preview is not None else ()
         self.tested.append(Candidate(package=package, preview=preview, matched_witness_ids=matched, snippet_ids=snippet_ids,
-                                     train_receipt_sha256=sha256(receipt.model_dump_json().encode()).hexdigest()))
+                                     test_receipt_sha256=sha256(receipt.model_dump_json().encode()).hexdigest()))
         return Feedback(preview=preview, preview_draft=len(self.tested), evidence={
             **stats,
             "matched_masked_witness_ids": list(matched),
@@ -316,18 +327,18 @@ class _Workbench:
 
 def construct_rules(
     capture: PatternCapture, capture_digest: Digest, client: BashguardClient, agent: RuleAgent,
-    inference_digest: Digest, train: Corpus,
+    inference_digest: Digest, test: Corpus,
     library: SnippetLibrary | None = None,
 ) -> Construction:
-    if train.split != "train" or train.digest != capture.train_digest or len(train.rows) != capture.train_rows:
-        raise EvaluationError(Diagnostic(code="train_pin", message="Construction requires the full captured train snapshot"))
+    if test.split != "test" or test.digest != capture.test_digest or len(test.rows) != capture.test_rows:
+        raise EvaluationError(Diagnostic(code="test_pin", message="Construction requires the full captured test snapshot"))
     decisions: list[ConstructionDecision] = []
     for requirement in capture.requirements:
         if requirement.receipt.status != "verified" or requirement.decision.action == "allow":
             continue
         witnesses = tuple(w for w in requirement.witnesses if w.gold == requirement.decision)
         requirement = requirement.model_copy(update={"witnesses": witnesses})
-        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client, train, library=library)
+        bench = _Workbench(requirement, frozenset(source.url for source in capture.sources), client, test, library=library)
         # Full receipt stays private. The agent sees just the requirement and a few masked witnesses.
         statement = requirement.model_copy(update={
             "receipt": requirement.receipt.model_copy(update={

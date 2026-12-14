@@ -40,7 +40,9 @@ on the internal `backend` network. It has no published port or credentials.
   and ordered `{id,analysis}` or `{id,error}` outcomes. Analysis includes native
   literal eligibility, structural nodes (ID, parent, kind, operator and UTF-8
   byte ranges), parsed call words, and `pipeline` (`direct`, `left`, `right`).
-  The pipeline sides contain only the booleans `http_response_body_stdout` and
+  Static arguments include `lexical_class` and, for approved spellings,
+  `public_token`. Argument positions exclude the program. The pipeline sides
+  contain only the booleans `http_response_body_stdout` and
   `shell_source_stdin`. `direct` requires a single foreground two-call `|`
   without redirections or assignments. False side facts mean the documented
   invocation was not established. This endpoint is private: call words
@@ -142,6 +144,15 @@ display vocabulary. On an argument, `arg.cliIs('-x')` tests an exact option
 spelling or a short punctuation selector. A program name cannot be used to
 compare private operand text. Dynamic words are unknown. This is a spelling
 comparison; use `optionParts` when the distinction requires a consumed operand.
+
+`arg.shortBundle('abc')` matches a single dash followed by one or more
+letters or digits from the supplied alphabet, with a 64-byte token limit.
+It checks the entire token without assigning option roles. The guarded
+alphabet must be a nonempty literal of at most 62 ASCII letters and digits.
+`arg.LexicalClass` describes a static argument. A lone `-` is `dash`;
+any longer word starting with `-` (including `--`) is `option`, even when
+used as a value. Other words use the same classes as an unsplit option field.
+Use `arg.Static` to guard an observation on a potentially dynamic argument.
 
 `arg.taggedIs(tag, body, allowModifiers)` tests a static argument of the form
 `TAG:value`. Tags are case-sensitive uppercase identifiers. An empty `body`

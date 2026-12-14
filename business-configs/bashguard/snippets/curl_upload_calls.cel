@@ -1,0 +1,5 @@
+tree.Statements.filter(c, tree.Statements.size() == 1 && has(c.Program) && c.Program == 'curl' &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 && c.Redirects.size() == 0 &&
+  c.Args.size() == 3 && c.Args.all(a, a.Static && a.LexicalClass != 'empty') &&
+  (c.Args[0].cliIs('--upload-file') || c.Args[0].cliIs('-T')) &&
+  !(c.Args[2].LexicalClass in ['option','dash']))

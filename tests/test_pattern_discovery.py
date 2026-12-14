@@ -11,7 +11,7 @@ from codebench_pipeline.rules_capture_facts import (
 from codebench_pipeline.rules_contracts import Diagnostic, EvaluationError, Labels
 from codebench_pipeline.rules_corpus import Corpus, CorpusRow
 from codebench_pipeline.rules_patterns import (
-    GrepTrainInput,
+    GrepTestInput,
     RequirementSpec,
     SeedProposals,
     _displayable,
@@ -33,9 +33,9 @@ def test_agent_queries_earn_verified_submission_references() -> None:
         ("viewer -q six", ask), ("viewer -q seven", ask), ("viewer -n eight", allow),
         ("viewer -v nine", ask), ("viewer -v nine", ask),
     )
-    rows = tuple(CorpusRow(id=f"train:{digest}:{i}", command=text, gold=gold)
+    rows = tuple(CorpusRow(id=f"test:{digest}:{i}", command=text, gold=gold)
                  for i, (text, gold) in enumerate(examples))
-    train = Corpus(split="train", digest=digest, rows=rows)
+    test = Corpus(split="test", digest=digest, rows=rows)
     analyses = {}
     for row in rows:
         words = []
@@ -48,7 +48,7 @@ def test_agent_queries_earn_verified_submission_references() -> None:
         analyses[row.id] = AnalysisRow(
             id=row.id, analysis=NativeAnalysis(eligible=True, reasons=(), nodes=(), calls=(call,)),
         )
-    search = _Search(train, "CAT-3", analyses)
+    search = _Search(test, "CAT-3", analyses)
     browse = {"relation": {"invocation": {"program": "reader"}}}
     page = search.grep(json.dumps({"query": browse})).evidence
     assert page and page["total"] == 4
@@ -69,7 +69,7 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     assert not anchored.can_submit()
     unresolved = analyses.copy()
     unresolved[rows[-1].id] = AnalysisRow(id=rows[-1].id, error=Diagnostic(code="invalid_command", message="fixture"))
-    _, receipt, _ = _Search(train, "CAT-3", unresolved).evaluate(json.dumps({
+    _, receipt, _ = _Search(test, "CAT-3", unresolved).evaluate(json.dumps({
         "query": {"prefix": ["reader", "-qv"]}, "decision": ask.model_dump(),
     }))
     assert len(receipt.positive_ids) == 2 and not receipt.counterexample_ids
@@ -87,7 +87,7 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     assert rows[2].id not in json.dumps(conflict)
     examples = search.counterexamples(json.dumps(rejected)).evidence
     assert examples and examples["rows"][0]["id"] == rows[2].id
-    with pytest.raises(EvaluationError, match="unknown_train_row"):
+    with pytest.raises(EvaluationError, match="unknown_test_row"):
         search.lookup(json.dumps({"row_ids": [rows[2].id]}))
     with pytest.raises(EvaluationError, match="repeat_query"):
         session.verify(json.dumps(rejected, sort_keys=True))
@@ -121,7 +121,7 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     persisted = list(search.requirements.values())
     data = {"temperature": 0.25, "capture": {
         "runs": [{"status": "finished", "model": "fixture", "request_sha256": ["request"]} for _ in persisted],
-        "train_digest": train.digest, "train_rows": len(rows),
+        "test_digest": test.digest, "test_rows": len(rows),
         "requirements": [r.model_dump(mode="json") for r in persisted],
     }}
     trace = {"state": "OK", "batches": {
@@ -140,12 +140,12 @@ def test_agent_queries_earn_verified_submission_references() -> None:
 
 
 def test_new_agent_tools_cannot_name_a_legacy_form() -> None:
-    for spec in (RequirementSpec, SeedProposals, GrepTrainInput):
+    for spec in (RequirementSpec, SeedProposals, GrepTestInput):
         schema = json.dumps(spec.model_json_schema())
         assert '"allow"' not in schema and '"form"' not in schema and "http_body_to_shell" not in schema
     for query in ({"form": "local_rsync_dry_run"}, {"pipeline": "http_body_to_shell"}):
         with pytest.raises(ValueError):
-            GrepTrainInput.model_validate_json(json.dumps({"query": query}))
+            GrepTestInput.model_validate_json(json.dumps({"query": query}))
 
 
 def test_model_cannot_submit_allow() -> None:

@@ -45,9 +45,8 @@ def assert_report_document(home: Path, instance: DagsterInstance, manager: DataF
     metrics = manager.read_version(manager.reference_at(["codebench", "rules_eval"], None))
     assert isinstance(manifest, pd.DataFrame) and isinstance(metrics, pd.DataFrame)
     support = metrics[(metrics.axis == "category") & (metrics.metric == "support")]
-    assert dict(zip(support[support.cohort == "unseen"].label, support[support.cohort == "unseen"].value)) == {
-        "CAT-5": 1,
-    }
+    assert set(metrics.cohort) == {"overall"}
+    assert dict(zip(support.label, support.value)) == {"CAT-3": 1, "CAT-4": 2, "CAT-6": 4, "CAT-7": 2}
     row, = manifest.to_dict(orient="records")
     assert row["metric_rows"] == len(metrics) > 0
     url = row["report_url"].removeprefix("/codebench/api")

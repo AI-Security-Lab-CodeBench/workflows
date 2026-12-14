@@ -85,7 +85,15 @@ func Analyze(source string) (Document, error) {
 						fields = separatedFieldClasses(value)
 					}
 				}
+				var token, class string
+				if static && len(record.Words) > 0 {
+					if PublicToken(value) {
+						token = value
+					}
+					class = lexicalClass(value)
+				}
 				record.Words = append(record.Words, Word{
+					PublicToken: token, LexicalClass: class,
 					Start: from, End: to, Raw: raw, Value: value, Static: static, SeparatedFields: fields, Tagged: tagged, PathLayout: layout, PublicPathTail: tail,
 				})
 			}

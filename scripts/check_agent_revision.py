@@ -130,9 +130,9 @@ def join_batches(data: dict[str, Any], trace: dict[str, Any]) -> list[dict[str, 
         for req in retained:
             receipt = req["receipt"]
             if (not req.get("requirement_text") or req.get("spec_version") not in (1, 2, 3)
-                    or not receipt["positive_ids"] or receipt["counterexample_ids"]
-                    or receipt["train_digest"] != capture["train_digest"]
-                    or receipt["rows_scanned"] != capture["train_rows"]
+                    or not receipt["positive_ids"] or receipt["counterexample_ids"] or receipt["unknown_ids"]
+                    or receipt["test_digest"] != capture["test_digest"]
+                    or receipt["rows_scanned"] != capture["test_rows"]
                     or not req["witnesses"]
                     or any(w["id"] not in receipt["positive_ids"] for w in req["witnesses"])):
                 raise ValueError(f"Unverified requirement {req['id']}")
@@ -283,7 +283,7 @@ with dataset_instance(DEFAULT_HOME) as instance:
         "model_calls": sum(c["name"].startswith("LLM: ") for c in b["calls"]),
         "tool_calls": sum(c["name"].startswith("Tool: ") for c in b["calls"]),
     } for b in batches]
-    write(directory / "metrics.json", {**manifest, "train_digest": data["capture"]["train_digest"], "batches": metrics})
+    write(directory / "metrics.json", {**manifest, "test_digest": data["capture"]["test_digest"], "batches": metrics})
     searches = judging_replies(directory, "search", [
         {"batch": b["batch"], "rows": b["rows"], "search_schema": data["search_schema"]} for b in batches
     ], Search)
@@ -304,8 +304,8 @@ with dataset_instance(DEFAULT_HOME) as instance:
         packets.append({
             "batch": number, "rows": [{**unique[rid], "id": ref} for ref, rid in refs.items()],
             "spec_schema": data["schema"],
-            "constraints": "Use the supplied verifier schema and a bounded whole-command scope for allow. "
-                           "A prefix contains a program and literal option selectors, never example operands. "
+            "constraints": "Use the supplied verifier schema for ask or deny only. "
+                           "A prefix contains a program and public selectors, never example operands. "
                            "A program name alone is not a bounded operation. For every witness, variant row "
                            "and contrast, copy only a supplied row ID (e.g. r1), never prose or a command.",
         })
@@ -351,7 +351,7 @@ with dataset_instance(DEFAULT_HOME) as instance:
     batch_digest = hashlib.sha256(json.dumps([[r["id"] for r in b["rows"]] for b in batches]).encode()).hexdigest()
     report = {
         **manifest, "revision_verified_by_run": bool(data["revision_tag"]), "trace_id": trace["trace_id"],
-        "train_digest": capture["train_digest"], "seeds": capture["seeds"], "guide": capture["guide_sha256"],
+        "test_digest": capture["test_digest"], "seeds": capture["seeds"], "guide": capture["guide_sha256"],
         "model": sorted({r["model"] for r in capture["runs"]}),
         "backend_revision": sorted({r["backend_revision"] for r in capture["runs"]}),
         "temperature": data["temperature"], "inference_digest": capture["inference_digest"],
@@ -360,7 +360,7 @@ with dataset_instance(DEFAULT_HOME) as instance:
     }
     if args.incumbent:
         incumbent = json.loads(Path(args.incumbent).read_bytes())
-        pins = ("checker_digest", "category", "model", "train_digest", "batch_digest", "seeds")
+        pins = ("checker_digest", "category", "model", "test_digest", "batch_digest", "seeds")
         if any(incumbent.get(key) != report[key] for key in pins):
             raise TrialError("Comparison requires identical rubric, Qwen model and pinned batches")
         report["score_delta"] = report["score"] - incumbent["score"]

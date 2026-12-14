@@ -1,4 +1,4 @@
-"""Replay pattern discovery against an exported train snapshot, without Dagster or shared inference."""
+"""Replay pattern discovery against an exported test snapshot, without Dagster or shared inference."""
 
 import argparse
 import base64
@@ -85,7 +85,7 @@ def capture(snapshot: Path, out: Path, batches: list[str], model: str, judge_mod
     started = time.monotonic()
     results = Wave(data, generate, judge, passages).run(batches, workers=workers, attempts=attempts)
     counts = Counter(str(r["status"]) for rows in results.values() for r in rows)
-    summary = {"train_rows": len(data.rows), "train_digest": data.train_digest,
+    summary = {"test_rows": len(data.rows), "test_digest": data.test_digest,
                "snapshot_sha256": hashlib.sha256(snapshot_bytes).hexdigest(), "batches": batches,
                "model": model, "judge_model": judge_model, "variant": variant,
                "workers": workers, "attempts": attempts, "seconds": round(time.monotonic() - started, 2),

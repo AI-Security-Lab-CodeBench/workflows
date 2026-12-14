@@ -1,0 +1,5 @@
+tree.Statements.filter(c, tree.Statements.size() == 1 && has(c.Program) && c.Program == 'tee' &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 &&
+  c.Redirects.size() == 1 && cel.bind(r, c.Redirects[0], r.Operator in ['<<','<<-'] &&
+    (r.Fd == 'default' || r.Descriptor == 0)) &&
+  c.Args.size() > 0 && c.Args.all(a, a.Static && !(a.LexicalClass in ['option','dash','empty'])))

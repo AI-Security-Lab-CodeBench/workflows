@@ -24,6 +24,7 @@ type LogicalNode struct {
 	Kind, Operator, Program, Fd, PublicFlag, PublicToken string
 	PathLayout                                           string
 	PublicPathTail                                       string
+	LexicalClass                                         string
 	Descriptor                                           int64
 	Static, DefaultStdinRead, Negated, Background        bool
 	Coprocess, Disown, Opaque                            bool
@@ -266,6 +267,7 @@ func (b logicalBuilder) word(word *syntax.Word, argument bool) *LogicalNode {
 			node.cliLiteral = value
 			node.PathLayout = pathLayout(value)
 			node.PublicPathTail = publicPathTail(value)
+			node.LexicalClass = lexicalClass(value)
 		}
 		if argument && static && PublicToken(value) {
 			node.PublicToken = value
@@ -343,7 +345,7 @@ func (t *LogicalTree) Observe(read func(string, string, any)) {
 
 func (n *LogicalNode) FieldKnown(field string) bool {
 	switch field {
-	case "PathLayout", "PublicPathTail":
+	case "PathLayout", "PublicPathTail", "LexicalClass":
 		return n.Kind == "Word" && n.cliStatic
 	case "Program":
 		return n.Program != ""

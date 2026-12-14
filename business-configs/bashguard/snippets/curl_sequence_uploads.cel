@@ -1,0 +1,3 @@
+snip_literal_sequence_calls.filter(c, has(c.Program) && c.Program == 'curl' && c.Args.size() == 3 &&
+  (c.Args[0].cliIs('--upload-file') || c.Args[0].cliIs('-T')) &&
+  c.Args[1].LexicalClass != 'empty' && !(c.Args[2].LexicalClass in ['empty','option','dash']))

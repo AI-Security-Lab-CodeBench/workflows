@@ -8,7 +8,12 @@ from jsonschema.protocols import Validator
 from pydantic import BaseModel, JsonValue
 from starlette.testclient import TestClient
 
-from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactJSON, ArtifactPartitions, ArtifactTable
+from codebench_pipeline.artifact_views import (
+    ArtifactDataService,
+    ArtifactJSON,
+    ArtifactPartitions,
+    ArtifactTable,
+)
 from codebench_pipeline.config_assets import ConfigRunIOManager, mapping_key, mapping_type
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
@@ -20,8 +25,8 @@ from codebench_pipeline.object_store import StorageConfig, sha256
 from codebench_pipeline.rules_artifacts import FinalizedRules, RulesCaptureArtifact, RulesDedupArtifact
 from codebench_pipeline.rules_construction import Construction, ConstructionDecision, ConstructionFinish
 from codebench_pipeline.rules_contracts import Bundle, EvaluationReceipt, Fixture, Labels, NativeRule, Package
+from codebench_pipeline.rules_grader import Grade, Review
 from codebench_pipeline.rules_learning import CaptureResult
-from codebench_pipeline.rules_metrics import TrainFingerprint
 from codebench_pipeline.rules_patterns import PatternCapture, PatternQuery, Requirement, SearchReceipt
 from codebench_pipeline.rules_registration_config import (
     GuidePin,
@@ -94,7 +99,7 @@ def _private_asset(item: _Example) -> AssetsDefinition:
 def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
     assert settings.train is not None and settings.test is not None
     pins = LearningPins(
-        train=settings.train, categories=settings.categories, runtime_version=settings.runtime.version,
+        test=settings.test, categories=settings.categories, runtime_version=settings.runtime.version,
         guide_sha256=settings.prompt_guide.sha256,
     )
     policy = LearningPolicy.project(settings)
@@ -124,8 +129,8 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
     })
     package = Package(rule=rule, tests=(Fixture(command=_PRIVATE + "_COMMAND", expected=labels),))
     receipt = EvaluationReceipt(
-        runtime_version=runtime.version, bundle_sha256=_BUNDLE_SHA, split="train",
-        corpus_digest=pins.train.digest, rows=(), hit_sets=(),
+        runtime_version=runtime.version, bundle_sha256=_BUNDLE_SHA, split="test",
+        corpus_digest=pins.test.digest, rows=(), hit_sets=(),
     )
     run = AgentRun(
         model=agent.model.model, backend_revision=agent.backend_revision, guide_sha256=pins.guide_sha256,
@@ -138,7 +143,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
             category=category, sources_digest=sources[category], guide_sha256=pins.guide_sha256,
             inference_digest=agent.inference_digest,
             result=CaptureResult(
-                corpus_digest=pins.train.digest, runtime_version=runtime.version,
+                corpus_digest=pins.test.digest, runtime_version=runtime.version,
                 batches=(CaptureDecision(
                     batch_id=f"{category.lower()}.capture-0001", row_ids=(_PRIVATE + "_ROW",),
                     justification=_PRIVATE + "_JUSTIFICATION", rules=(captured, variable) if category == "CAT-3" else (),
@@ -149,17 +154,20 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         for category in settings.categories
     ]
     patterns = PatternCapture(
-        category="CAT-3", train_digest=pins.train.digest, train_rows=pins.train.row_count,
-        seeds=pins.train, selection=policy.sample, parser_version=runtime.version, guide_sha256=pins.guide_sha256,
+        category="CAT-3", test_digest=pins.test.digest, test_rows=pins.test.row_count,
+        seeds=pins.test, selection=policy.sample, parser_version=runtime.version, guide_sha256=pins.guide_sha256,
         inference_digest=agent.inference_digest, sources=(), runs=(run,),
         requirements=(Requirement(
             id="cat-3.req-" + "a" * 20, condition="WHEN a", query=PatternQuery(prefix=("pwd",)),
             decision=labels, witnesses=(), receipt=SearchReceipt(
-                train_digest=pins.train.digest, rows_scanned=17, positive_ids=(f"train:{pins.train.digest}:0",),
+                test_digest=pins.test.digest, rows_scanned=5, positive_ids=(f"test:{pins.test.digest}:0",),
                 counterexample_ids=(), unknown_ids=(),
             ),
         ),),
     )
+    grade = Grade(verdict="accept", rationale=_PRIVATE + "_GRADE", variants=(_PRIVATE + "_VARIANT",),
+                  counterexamples=(_PRIVATE + "_COUNTER", _PRIVATE + "_OTHER"))
+    bundle = Bundle(rules=(rule, commented, named))
     return (
         *captures,
         _Example(("codebench", "patterns_capture"), "CAT-3", patterns),
@@ -173,7 +181,7 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         )),
         _Example(("datasets", "map_patterns_capture_config"), "CAT-3", RulesPatternSettings(
             category="CAT-3", runtime=runtime, agent=agent,
-            train_sample=RulesSampleSettings(selection=policy.sample, sources=manifests),
+            test_sample=RulesSampleSettings(selection=policy.sample, sources=manifests),
         )),
         _Example(("datasets", "map_rules_construction_config"), "CAT-3", RulesConstructionSettings(
             category="CAT-3", runtime=runtime, agent=agent, guide_sha256=pins.guide_sha256,
@@ -181,8 +189,8 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         *(
             _Example(tuple(key.path), None, RulesSampleSettings(selection=policy.sample, sources=manifests))
             for key in (
-                sample_key("train"), sample_key("test"),
-                mapping_key(sample_scope("train")), mapping_key(sample_scope("test")),
+                sample_key("test"),
+                mapping_key(sample_scope("test")),
             )
         ),
         _Example(("datasets", "map_rules_capture_config"), "CAT-3", RulesCaptureSettings(
@@ -195,23 +203,26 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
             pins=pins, category="CAT-4", runtime=runtime, agent=agent,
         )),
         _Example(("datasets", "map_rules_dedup_config"), "codebench", RulesDedupSettings(
-            policy=policy, runtime=runtime, agent=agent, train_sources=manifests,
+            policy=policy, runtime=runtime, agent=agent, test_sources=manifests,
         )),
         _Example(("datasets", "map_rules_finalize_config"), None, RulesFinalizeSettings(
-            policy=policy, runtime=runtime, train_sources=manifests,
+            policy=policy, runtime=runtime, test_sources=manifests,
         )),
         _Example(("datasets", "map_rules_eval_config"), None, RulesEvalSettings(
-            policy=policy, runtime=runtime, train_sources=manifests, test_sources=manifests,
+            policy=policy, runtime=runtime, test_sources=manifests, grader_inference_digest=agent.inference_digest,
         )),
         _Example(("codebench", "rules_dedup"), None, RulesDedupArtifact(
             pins=pins, result=DedupResult(
-                corpus_digest=pins.train.digest, runtime_version=runtime.version, nominations=(),
+                corpus_digest=pins.test.digest, runtime_version=runtime.version, nominations=(),
                 decisions=(), remaining_nominations=(), packages=(package,),
             ),
         )),
         _Example(("codebench", "rules_finalize"), None, FinalizedRules(
-            pins=pins, bundle=Bundle(rules=(rule, commented, named)), bundle_sha256=_BUNDLE_SHA,
-            training=TrainFingerprint(digest=pins.train.digest, categories=("CAT-3",), command_hashes=()),
+            pins=pins, bundle=bundle, bundle_sha256=sha256(bundle.model_dump_json().encode()), replay_digest=_BUNDLE_SHA,
+            packages=tuple(Package(rule=r, tests=grade.fixtures(r.labels)) for r in bundle.rules),
+            reviews={r.id: Review(grade=grade, run=run) for r in bundle.rules}, rejected_inputs=(),
+            test_sources_digest=_BUNDLE_SHA, pattern_guide_sha256=_BUNDLE_SHA, construction_prompt_sha256=_BUNDLE_SHA,
+            grader_policy_sha256=_BUNDLE_SHA, grader_inference_digest=agent.inference_digest, finalization_policy_version=5,
         )),
     )
 
@@ -236,13 +247,13 @@ def _materialize_parquet(home: Path, instance: DagsterInstance) -> str:
 
     rows = pd.DataFrame({"command": ["pwd", "pwd"], "source": ["z-source", "a-source"]})
 
-    @asset(key=["train", "merged_rows"], io_manager_key="train_table_io")
+    @asset(key=["test", "merged_rows"], io_manager_key="train_table_io")
     def merged() -> pd.DataFrame:
         return rows
 
     resources = {"train_table_io": dataset_storage_io(home, review=False, dataset_id="codebench")}
 
-    @asset(key=["train", "merged_rows"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
+    @asset(key=["test", "merged_rows"], partitions_def=RULES_PARTITIONS, io_manager_key="train_table_io")
     def historical_merge() -> pd.DataFrame:
         return rows
 
@@ -302,7 +313,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
     dagster_home = tmp_path / "dagster"
     dagster_home.mkdir()
     with DagsterInstance.local_temp(str(dagster_home)) as instance:
-        instance.add_dynamic_partitions("codebench_train_categories", ["CAT-3", "CAT-4", "CAT-5"])
+        instance.add_dynamic_partitions("codebench_test_categories", ["CAT-3", "CAT-4", "CAT-5"])
         resources = {"config_run_io_manager": ConfigRunIOManager(home=str(tmp_path))}
         assert materialize(
             [_private_asset(registration)], instance=instance, resources=resources, partition_key="codebench",
@@ -330,8 +341,8 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             )
             internal = {
                 tuple(key.path) for key in (
-                    sample_key("train"), sample_key("test"),
-                    mapping_key(sample_scope("train")), mapping_key(sample_scope("test")),
+                    sample_key("test"),
+                    mapping_key(sample_scope("test")),
                 )
             }
             for key in internal:
@@ -355,14 +366,14 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             assert pattern["condition"] == "WHEN a"
             assert pattern["query"] == PatternQuery(prefix=("pwd",)).model_dump(mode="json")
             assert pattern["id"] == "cat-3.req-" + "a" * 20
-            assert pattern["receipt"]["positive_ids"] == [f"train:{'b' * 64}:0"]
-            assert '"format":"codebench-train-row"' in patterns.data_schema.model_dump_json()
-            train = ("train", "merged_rows")
-            current = _query(client, (train, None))
+            assert pattern["receipt"]["positive_ids"] == [f"test:{'c' * 64}:0"]
+            assert '"format":"codebench-test-row"' in patterns.data_schema.model_dump_json()
+            test = ("test", "merged_rows")
+            current = _query(client, (test, None))
             assert isinstance(current, ArtifactTable) and current.snapshot_id != archived
             for offset, expected_source in enumerate(("z-source", "a-source")):
                 response = client.post("/artifacts/data", headers=_HEADERS, json={
-                    "asset_key": train, "snapshot_id": archived,
+                    "asset_key": test, "snapshot_id": archived,
                     "query": {"offset": offset, "limit": 1},
                 })
                 assert response.status_code == 200
@@ -377,7 +388,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             finalized = _object(client, ("codebench", "rules_finalize"), None)["bundle"]["rules"]
             assert len(finalized) == 3 and all("when" not in rule for rule in finalized)
             assert _object(client, capture, "CAT-4")["result"]["batches"][0]["rules"] == []
-            instance.delete_dynamic_partition("codebench_train_categories", "CAT-4")
+            instance.delete_dynamic_partition("codebench_test_categories", "CAT-4")
             assert _partitions(client, capture) == ("CAT-3",)
             assert client.post("/artifacts/data", headers=_HEADERS, json={
                 "asset_key": capture, "partition_key": "CAT-4",
@@ -387,7 +398,7 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             legacy_eval = _LegacyEvalSettings(
                 pins=LearningPins(
                     categories=settings.categories, runtime_version=settings.runtime.version,
-                    guide_sha256=settings.prompt_guide.sha256, train=settings.train,
+                    guide_sha256=settings.prompt_guide.sha256, test=settings.test,
                 ),
                 runtime=settings.runtime, test=settings.test,
             )

@@ -47,7 +47,7 @@ def report_evidence(receipt: EvaluationReceipt, bundle: LearnedBundle) -> Report
     examples: dict[str, RowExample] = {}
     matched = correct = false_denies = errors = 0
     for row in receipt.rows:
-        if row.error is not None:
+        if row.unresolved:
             errors += 1
             continue
         if not isinstance(row.actual, Labels) or isinstance(row.expected, Other):

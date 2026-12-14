@@ -28,7 +28,7 @@ var captureTokens = func() map[string]struct{} {
 		"?(", "*(", "+(", "@(", "!(",
 		"-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef", "-e", "-s", "-z", "-r", "-t", "-x",
 		"-p", "-S", "-k", "-g", "-G", "-O", "-N", "-o", "-R",
-		"wildcard", "loopback", "address", "decimal", "fraction", "empty", "dash", "http_url",
+		"wildcard", "loopback", "address", "decimal", "fraction", "empty", "dash", "http_url", "other", "option",
 		"absolute_path", "authority_path",
 	} {
 		tokens[token] = struct{}{}
@@ -83,6 +83,14 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 						grammarLiterals[arg.ID()] = true
 					}
 				}
+			}
+			if call.FunctionName() == "shortBundle" {
+				arg := call.Args()[0]
+				if arg.Kind() != ast.LiteralKind || !switchAlphabet.MatchString(string(arg.AsLiteral().(types.String))) {
+					issue = captureError(rule, "shortBundle requires a literal alphabet of short switches")
+					return
+				}
+				grammarLiterals[arg.ID()] = true
 			}
 			if call.FunctionName() == "cliIs" {
 				arg := call.Args()[0]
@@ -151,6 +159,7 @@ func validateCaptureExpression(rule Rule, checked *cel.Ast) error {
 }
 
 var cliFlag = regexp.MustCompile(`^(?:-[a-zA-Z0-9]|--[a-zA-Z0-9][a-zA-Z0-9-]{0,40})$`)
+var switchAlphabet = regexp.MustCompile(`^[a-zA-Z0-9]{1,62}$`)
 var recordKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 func validGrammarArg(index int, value string) bool {

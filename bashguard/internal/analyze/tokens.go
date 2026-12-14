@@ -23,6 +23,11 @@ var publicTokens = func() map[string]bool {
 		-l -a -d -h -la -al --all -L -P --logical --physical --dereference --file-system
 		-c -m -w --bytes --lines --decode -i --ignore-garbage
 		zrok version curl wget bash ssh declare local typeset nameref let
+		add apply archive branch build checkout clean clone commit config create delete describe
+		diff disable enable export fetch format get help import init install list log merge move
+		open pull push read rebase reflog remove rename replace reset restore revert run save
+		server set show start status stop switch tag update update-ref upload write
+		git sudo zsh fish dash python python3 ruby php
 		-- -s -qO- --connect-timeout --max-time
 	`) {
 		tokens[token] = true

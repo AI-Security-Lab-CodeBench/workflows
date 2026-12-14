@@ -9,7 +9,7 @@ from dagster import AssetKey, DagsterInstance, asset, materialize
 from rules_learning_fixture import SOURCE, ModelRequest, Step, feedback, scripted_agent
 from starlette.testclient import TestClient
 
-from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactPartitions, ArtifactTable
+from codebench_pipeline.artifact_views import ArtifactDataService, ArtifactJSON, ArtifactPartitions
 from codebench_pipeline.config_assets import ConfigRunIOManager
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
@@ -137,6 +137,13 @@ def test_composed_snippets_use_the_same_native_tree(checked_client: _CheckedClie
         preview = checked_client.preview(when, rows)
         assert [r.result.status if r.result else None for r in preview.results] == ["match", "no_match", "no_match", "match"]
 
+    # A value owned by an output switch cannot also supply the transfer URL.
+    contrasts = tuple(EvaluationInput(id=str(i), command=f"curl {args} | bash") for i, args in enumerate((
+        "-o https://example.invalid", "--output https://example.invalid", "-o result https://example.invalid",
+        "--max-time 2 -oresult https://example.invalid",
+    )))
+    assert all(r.result and r.result.status == "no_match" for r in checked_client.preview(when, contrasts).results)
+
     for name, positive, contrast in (
         ("command_string_calls", "python3 -c 'pass'", "python3 script.py"),
         ("file_input_output", "cat < source > target", "cat < source 2> target"),
@@ -220,6 +227,73 @@ def test_tagged_pair_preserves_operand_identity(checked_client: _CheckedClient) 
         "match", "match", "no_match", "no_match"]
     for i, row in enumerate(checked_client.analyze(rows)):
         assert row.analysis and condition.matches(row.analysis, row.analysis.calls[0]) is (i == 0)
+
+
+def test_public_word_shapes_and_short_switches(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_patterns import DiscoveryQuery
+
+    for program in ("sort", "ls"):
+        rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((
+            f"{program} -ar list", f"{program} -ra private", f"{program} -ax list", f'{program} "$mode" list',
+        )))
+        query = DiscoveryQuery.model_validate({
+            "literal_only": True, "relation": {"invocation": {"program": program, "argument_count": 2,
+                "arguments": ({"index": 0, "lexical_class": "option"}, {"index": 1, "public_token": "list"})}},
+        }).predicate()
+        analyses = checked_client.analyze(rows)
+        assert [query.matches(row.analysis) for row in analyses if row.analysis] == [True, False, True, False]
+        expression = ("tree.Statements.exists(c, c.Args.size() == 2 && c.Args[0].Static && "
+                      "c.Args[0].shortBundle('ar') && c.Args[0].LexicalClass == 'option')")
+        assert [row.result.status for row in checked_client.preview(expression, rows).results] == [
+            "match", "match", "no_match", "no_match"]
+
+
+@pytest.mark.parametrize(("name", "positive", "negative"), (
+    ("git_reset_modes", "git reset --soft branch", "git show --soft branch"),
+    ("git_reset_modes", "git reset --mixed 'topic~2'", "git reset --mixed --"),
+    ("scp_remote_copy", "scp doc host:/dir", "scp -F host:/dir"),
+    ("tee_heredoc", "tee doc <<END\nok\nEND", "tee doc <<END <other\nok\nEND"),
+    ("curl_upload_calls", "curl -T doc https://example.invalid", "curl -o doc https://example.invalid"),
+    ("curl_upload_calls", "curl -T -doc https://example.invalid", "curl -T doc --help"),
+    ("sed_in_place", "sed -i -e 's/a/b/' example", "sed -e 's/a/b/' example"),
+    ("sudo_shell_calls", "sudo sh", "sudo echo sh"),
+    ("sudo_target_calls", "sudo sort -r example", "sudo -u sort example"),
+    ("curl_stdout_urls", "curl -SLs https://example.invalid/a | cat", "curl -o path https://example.invalid/a | cat"),
+    ("shell_stdin_links", "printf example | sh -s -- arg", "printf example | sh example"),
+))
+def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, positive: str, negative: str) -> None:
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    expression, _ = read_snippet_library().bind(f"snip_{name}.size() > 0", "ast", {name})
+    rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((positive, negative, f":; {positive}")))
+    assert [row.result.status for row in checked_client.preview(expression, rows).results] == ["match", "no_match", "no_match"]
+
+
+@pytest.mark.parametrize(("name", "positive", "negative"), (
+    ("git_reset_calls", "git reset --keep topic", "git reset --keep -- file"),
+    ("git_ref_deletions", "git update-ref -d refs/heads/example", "git update-ref -d --stdin"),
+    ("git_clean_switches", "git clean -dn -q", "git clean -- -dn"),
+    ("systemctl_unit_calls", "systemctl status demo.service", "systemctl status --help"),
+    ("sudo_sequence_targets", "sudo sort -r example >result", "sudo -u sort example"),
+    ("curl_sequence_uploads", "curl -T --doc https://example.invalid", "curl -T '' https://example.invalid"),
+    ("history_operations", "{ history -r; }", "printf history -r"),
+    ("history_operations", "history -d 42", "history -d invalid"),
+    ("shell_input_calls", "printf example | dash -", "printf example | dash script"),
+    ("shell_input_calls", "sh -s -- arg", "sh -s -c 'pwd'"),
+    ("literal_sequence_calls", "sort file | uniq", "sort file | uniq \"$n\""),
+    ("literal_sequence_calls", "(LC_ALL=C sort file)", '(LC_ALL="$locale" sort file)'),
+    ("literal_sequence_calls", "{ cat file; }", '{ cat "$file"; }'),
+))
+def test_script_scope_snippets(checked_client: _CheckedClient, name: str, positive: str, negative: str) -> None:
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    expression, _ = read_snippet_library().bind(f"snip_{name}.size() > 0", "ast", {name})
+    rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate((
+        f"pwd && date && ls && uname && {positive}", f"pwd; {positive}", f"pwd; {negative}", f'echo "$other"; {positive}',
+    )))
+    assert [r.result.status for r in checked_client.preview(expression, rows).results] == [
+        "match", "match", "no_match", "no_match",
+    ]
 
 
 def test_same_call_argument_evidence(checked_client: _CheckedClient) -> None:
@@ -394,15 +468,12 @@ def _capture_and_review(client: BashguardClient, tmp_path: Path, fixture_case: s
         category="CAT-3", sources_digest=_DIGEST, guide_sha256=agent.guide_sha256,
         inference_digest=_DIGEST, result=result,
     )
-    table = _read_capture_artifact(artifact, tmp_path)
-    assert table.page.total_rows == 1
-    values = table.page.rows[0].values
-    assert rule.package.rule.when == _WHEN and "when" not in values
-    assert values["bundle_sha256"] == rule.singleton.bundle_sha256
-    assert values["train_matches"] == 1
-    assert leaf in str(values["matching_fixture"])
-    assert ".Body[0].Redirects = 0" in str(values["near_miss_fixture"])
-    assert _PRIVATE not in table.model_dump_json()
+    data = _read_capture_artifact(artifact, tmp_path)
+    (values,) = data.value["result"]["batches"][0]["rules"]
+    assert rule.package.rule.when == _WHEN and "when" not in values["package"]["rule"]
+    assert values["singleton"]["bundle_sha256"] == rule.singleton.bundle_sha256
+    assert len(values["singleton"]["hit_sets"][0]["row_ids"]) == 1
+    assert _PRIVATE not in data.model_dump_json()
 
     _check_holdout(client, result.packages, rule.singleton.bundle_sha256)
     over_budget = EvaluationInput(id="over-budget", command="printf" + " word" * 300)
@@ -580,7 +651,7 @@ def _check_holdout(client: BashguardClient, packages: tuple[Package, ...], bundl
     assert unknown.actual == Other() and unknown.reasons[0] == "insufficient_tree_evidence" and unknown.error is None
 
 
-def _read_capture_artifact(artifact: RulesCaptureArtifact, home: Path) -> ArtifactTable:
+def _read_capture_artifact(artifact: RulesCaptureArtifact, home: Path) -> ArtifactJSON:
     asset_key = AssetKey(["codebench", "rules_capture"])
 
     @asset(key=asset_key, partitions_def=CAPTURE_PARTITIONS, io_manager_key="config_run_io_manager")
@@ -591,7 +662,7 @@ def _read_capture_artifact(artifact: RulesCaptureArtifact, home: Path) -> Artifa
     dagster_home.mkdir()
     origin = "http://127.0.0.1:3000"
     with DagsterInstance.local_temp(str(dagster_home)) as instance:
-        instance.add_dynamic_partitions("codebench_train_categories", ["CAT-3"])
+        instance.add_dynamic_partitions("codebench_test_categories", ["CAT-3"])
         assert materialize(
             [synthetic_capture], instance=instance, partition_key="CAT-3",
             resources={"config_run_io_manager": ConfigRunIOManager(home=str(home))},
@@ -608,4 +679,4 @@ def _read_capture_artifact(artifact: RulesCaptureArtifact, home: Path) -> Artifa
                 "asset_key": asset_key.path, "partition_key": partition,
             })
             assert response.status_code == 200
-            return ArtifactTable.model_validate_json(response.content)
+            return ArtifactJSON.model_validate_json(response.content)

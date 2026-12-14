@@ -162,13 +162,13 @@ def json_string_bytes(text: str) -> int:
 
 
 def capture_batches(
-    train: Corpus, facts: tuple[CaptureFacts, ...], category: Category | None = None,
+    corpus: Corpus, facts: tuple[CaptureFacts, ...], category: Category | None = None,
     *, evidence_bytes: int | None = None, rows_per_batch: int = _BATCH_SIZE,
     similarity: CommandSimilarity = DEFAULT_COMMAND_SIMILARITY,
 ) -> tuple[CaptureBatch, ...]:
     """Sort masked CLI roles per category and take bounded, disjoint neighborhoods."""
-    if train.split != "train" or not train.rows or len({row.id for row in train.rows}) != len(train.rows):
-        raise EvaluationError(Diagnostic(code="train_only", message="Expected nonempty train with distinct row IDs"))
+    if not corpus.rows or len({row.id for row in corpus.rows}) != len(corpus.rows):
+        raise EvaluationError(Diagnostic(code="invalid_corpus", message="Expected nonempty corpus with distinct row IDs"))
     batches: list[CaptureBatch] = []
     categories = {fact.row.gold.category for fact in facts if category is None or fact.row.gold.category == category}
 
@@ -192,9 +192,9 @@ def capture_batches(
             )
             keep.update(identity for group in groups for identity in group.selected_ids)
         ordered = sorted((fact for fact in facts if fact.row.id in keep), key=neighborhood)
-        sources = tuple(source for source in train.sources if source.category == selected)
+        sources = tuple(source for source in corpus.sources if source.category == selected)
         if not sources:
-            raise EvaluationError(Diagnostic(code="train_sources", message=f"No pinned manifest sources for {selected}"))
+            raise EvaluationError(Diagnostic(code="missing_sources", message=f"No pinned manifest sources for {selected}"))
         remaining = evidence_bytes
         if remaining is not None:
             remaining -= json_string_bytes(json.dumps([source.model_dump(mode="json") for source in sources]))

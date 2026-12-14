@@ -82,6 +82,8 @@ class RulesPolicy(ConfigArtifact):
     prompt_guide: GuidePin
     snippet_library_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     categories: tuple[Category, ...] = Field(min_length=1)
+    grader_model: str | None = Field(default=None, pattern=r"\S", exclude_if=lambda v: v is None,
+        description="Optional independent model on the registered endpoint. Defaults to the construction model.")
     sample: SampleSelection = DEFAULT_SAMPLE
     non_deny_controls: NonDenyControls = Field(default=(), exclude_if=lambda value: not value,
         description="Synthetic commands on which a deny rule must not fire. Used only during finalization.")

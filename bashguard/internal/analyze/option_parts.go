@@ -47,6 +47,29 @@ func (n *LogicalNode) CLIIs(token string) (bool, bool) {
 	return match, true
 }
 
+// ShortBundle recognizes a whole token, never a prefix of a valued option.
+// The caller specifies which letters are independent switches.
+func (n *LogicalNode) ShortBundle(alphabet string) (bool, bool) {
+	if n.Kind != "Word" {
+		return false, true
+	}
+	if !n.cliStatic {
+		n.Observe("shortBundle", nil)
+		return false, false
+	}
+	s := n.cliLiteral
+	match := len(s) > 1 && len(s) <= 64 && s[0] == '-' && strings.TrimLeft(s[1:], alphabet) == ""
+	n.Observe("shortBundle", match)
+	return match, true
+}
+
+func lexicalClass(value string) string {
+	if len(value) > 1 && value[0] == '-' {
+		return "option"
+	}
+	return classifyField(value).Class
+}
+
 func classifyField(value string) *CLIField {
 	field := &CLIField{Class: "other", Number: -1}
 	ip, _ := netip.ParseAddr(value)

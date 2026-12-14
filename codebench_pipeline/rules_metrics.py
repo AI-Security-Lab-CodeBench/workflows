@@ -72,6 +72,24 @@ class PackageMetrics(ConfigArtifact):
     confusion: tuple[ConfusionCell, ...]
 
 
+class DevelopmentMetrics(ConfigArtifact):
+    bundle_sha256: Digest
+    test_digest: Digest
+    overall: OutcomeMetrics
+    classes: tuple[ClassMetrics, ...]
+    confusion: tuple[ConfusionCell, ...]
+
+
+def score_test(receipt: EvaluationReceipt) -> DevelopmentMetrics:
+    if receipt.split != "test" or not receipt.rows:
+        raise EvaluationError(Diagnostic(code="test_only", message="Expected a nonempty test replay"))
+    decisions = _decisions(receipt.rows)
+    return DevelopmentMetrics(
+        bundle_sha256=receipt.bundle_sha256, test_digest=receipt.corpus_digest, overall=_summary(receipt.rows),
+        classes=_classes(decisions), confusion=_confusion(decisions),
+    )
+
+
 class HeldOutMetrics(ConfigArtifact):
     runtime_version: str
     bundle_sha256: Digest
@@ -116,7 +134,7 @@ def _ratio(numerator: int, denominator: int) -> float | None:
 
 
 def _outcome(row: EvaluatedRow) -> Outcome:
-    if row.error is not None:
+    if row.unresolved:
         return "error"
     match row.actual:
         case Labels():

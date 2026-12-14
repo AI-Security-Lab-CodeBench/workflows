@@ -35,31 +35,36 @@ from codebench_pipeline.storage import IntegrityError
 
 
 class DatasetGraphTests(unittest.TestCase):
-    def test_rules_policy_and_train_holdout_dependencies_are_separate(self) -> None:
+    def test_rules_only_consume_test_and_release_requires_evaluation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             graph = build_definitions(Path(temporary)).resolve_asset_graph()
         self.assertNotIn(RULES_REGISTRATION, graph.materializable_asset_keys)
-        sample = AssetKey(["codebench", "rules_train_sample"])
+        sample = AssetKey(["codebench", "rules_test_sample"])
+        self.assertNotIn(AssetKey(["codebench", "rules_train_sample"]), graph.materializable_asset_keys)
+        self.assertFalse(any("rules_checkpoint" in key.to_user_string() for key in graph.materializable_asset_keys))
         train, test = (AssetKey([split, "merged_rows"]) for split in ("train", "test"))
         patterns = AssetKey(["codebench", "patterns_capture"])
         construction = AssetKey(["codebench", "rules_construction"])
         dedup = AssetKey(["codebench", "rules_dedup"])
         stages = {
-            "patterns_capture": {sample, train},
-            "rules_construction": {patterns},
+            "patterns_capture": {sample, test},
+            "rules_construction": {patterns, test},
             "rules_dedup": {construction},
-            "rules_finalize": {construction, dedup, patterns, train},
-            "rules_eval": {AssetKey(["codebench", "rules_finalize"]), AssetKey(["codebench", "rules_test_sample"]), train},
+            "rules_finalize": {construction, dedup, patterns, test},
+            "rules_eval": {AssetKey(["codebench", "rules_finalize"]), test},
+            "rules_release": {AssetKey(["codebench", "rules_finalize"]), AssetKey(["codebench", "rules_eval"]), test},
         }
         for name, parents in stages.items():
             with self.subTest(stage=name):
-                settings = mapping_key("rules_finalize" if name == "rules_dedup" else name)
+                settings = mapping_key({"rules_dedup": "rules_finalize", "rules_release": "rules_eval"}.get(name, name))
                 key = AssetKey(["codebench", name])
                 self.assertEqual(graph.get(settings).parent_keys, {GLOBAL_CONFIG})
                 self.assertEqual(graph.get(key).parent_keys, parents | {settings})
                 self.assertEqual(graph.get(key).group_name, graph.get(settings).group_name)
-                if name != "rules_eval":
-                    self.assertNotIn(test, AssetSelection.assets(key).upstream().resolve(graph))
+                upstream = AssetSelection.assets(key).upstream().resolve(graph)
+                self.assertIn(test, upstream)
+                self.assertNotIn(train, upstream)
+                self.assertFalse(any(k.path[0] == "train" for k in upstream))
         self.assertNotIn(AssetKey(["codebench", "rules_capture"]), graph.materializable_asset_keys)
         self.assertNotIn(mapping_key("rules_capture"), graph.materializable_asset_keys)
         self.assertNotIn(mapping_key("rules_dedup"), graph.materializable_asset_keys)

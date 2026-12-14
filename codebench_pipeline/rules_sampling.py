@@ -29,10 +29,10 @@ class RulesSample(ConfigArtifact):
 
     def for_capture(self, category: Category) -> Corpus:
         rows = tuple(row for row in self.corpus.rows if row.gold.category == category)
-        if self.corpus.split != "train" or not rows:
-            raise IntegrityError(f"The train sample has no rows for capture category {category}")
+        if self.corpus.split != "test" or not rows:
+            raise IntegrityError(f"The test sample has no rows for capture category {category}")
         return Corpus(
-            split="train", digest=self.corpus.digest, rows=rows,
+            split="test", digest=self.corpus.digest, rows=rows,
             sources=tuple(source for source in self.corpus.sources if source.category == category),
         )
 
@@ -67,7 +67,7 @@ def _stratified_order(rows: tuple[CorpusRow, ...], required: tuple[Category, ...
     for row in rows:
         categories[row.gold.category].append(row)
     if not set(required) <= categories.keys():
-        raise IntegrityError("Train sample cannot cover all registered capture categories; check rows or raise the budget")
+        raise IntegrityError("Test sample cannot cover all registered capture categories; check rows or raise the budget")
     yield from _interleave(
         {key: (len(items), _stratum_order(items)) for key, items in categories.items()}, frozenset(required),
     )
@@ -85,12 +85,12 @@ def _target(selection: SampleSelection, population: int) -> int:
 def sample_corpus(
     source: Corpus, selection: SampleSelection, *, required_categories: tuple[Category, ...] = (),
 ) -> RulesSample:
-    if not source.rows or (source.split != "train" and required_categories):
-        raise IntegrityError("Sampling requires a nonempty split; capture categories apply only to train")
+    if not source.rows or source.split != "test":
+        raise IntegrityError("Sampling requires a nonempty test merge")
     required_categories = tuple(sorted(set(required_categories)))
     target = _target(selection, len(source.rows))
     if target < len(required_categories):
-        raise IntegrityError("Train sample cannot cover all registered capture categories; raise the budget")
+        raise IntegrityError("Test sample cannot cover all registered capture categories; raise the budget")
     rows = tuple(islice(_stratified_order(source.rows, required_categories), target))
     digest = fingerprint([
         SAMPLING_VERSION, source.split, source.digest, selection.model_dump_json(),

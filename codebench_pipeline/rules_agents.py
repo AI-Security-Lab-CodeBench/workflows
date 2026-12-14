@@ -227,6 +227,29 @@ class AgentTool:
         return tool_schema(self.name, self.description, _JSON.validate_python(self.input.model_json_schema()))
 
 
+def _compact_pattern_tools(tools: list[dict[str, JsonValue]]) -> None:
+    """Keep the conversation when several tools inline the same query schema."""
+    descriptions: set[str] = set()
+
+    def compact(node: JsonValue) -> None:
+        if isinstance(node, list):
+            for item in node:
+                compact(item)
+        if isinstance(node, dict):
+            if isinstance(node.get("title"), str):
+                del node["title"]
+            description = node.get("description")
+            if isinstance(description, str):
+                if description in descriptions:
+                    del node["description"]
+                descriptions.add(description)
+            for child in node.values():
+                compact(child)
+
+    for tool in tools:
+        compact(tool)
+
+
 class _State(TypedDict):
     turn: int
     call: ToolCall | None
@@ -249,7 +272,8 @@ class Conversation:
     acknowledgement: Callable[[tuple[str, ...]], ConfigArtifact] | None = None
     recovery: Callable[[tuple[str, ...]], TerminalRecovery] | None = None
     opening_tool: ToolName | None = None
-    required_tool: Callable[[], ToolName | None] | None = None
+    # An explicit scope replaces ordinary turn cutoffs, but not availability or closing.
+    tool_scope: Callable[[int], tuple[ToolName, ...] | None] | None = None
 
     def run(
         self, agent: RuleAgent, *, graph_name: GraphName, recover_only: bool = False, batch_number: int | None = None,
@@ -288,13 +312,13 @@ class Conversation:
             codes = tuple(dict.fromkeys(failure.diagnostic.code for failure in failures))
             recovery = self.recovery(codes) if turn == recovery_turn and self.recovery is not None else None
             terminal = self.terminal if recovery is None else recovery.tool.name
-            required = self.required_tool() if self.required_tool is not None else None
+            scope = self.tool_scope(turn) if not closing and self.tool_scope is not None else None
             offered = (
                 tuple(
                     tool for tool in self.tools
-                    if (tool.through_turn is None or turn <= tool.through_turn)
+                    if (scope is None or tool.name in scope)
+                    and (scope is not None or tool.through_turn is None or turn <= tool.through_turn)
                     and (turn != 1 or self.opening_tool is None or tool.name == self.opening_tool)
-                    and (required is None or tool.name == required)
                     and (tool.available is None or tool.available())
                 )
                 if not closing else (tools[self.terminal],)
@@ -305,9 +329,10 @@ class Conversation:
                 "auto" if recovery is not None else
                 {"type": "function", "function": {"name": terminal}} if turn == last_turn else "required"
             )
+            schemas = [tool.schema() for tool in offered]
             body = {
                 "model": agent.model.model,
-                "tools": [tool.schema() for tool in offered],
+                "tools": schemas,
                 "tool_choice": tool_choice, "parallel_tool_calls": False, "stream": False,
                 "max_completion_tokens": min(agent.model.max_output_tokens, _ACK_TOKENS)
                 if ack is not None or recovery is not None else agent.model.max_output_tokens,
@@ -318,11 +343,12 @@ class Conversation:
                 f"Call exactly one native {self.terminal} tool now. Do not return prose. {self.closing_task}"
                 if closing else "", repair,
             )))
+            compacted = False
             while True:
                 request_messages: list[JsonValue]
                 if recovery is not None:
                     request_messages = [
-                        {"role": "system", "content": "Use only the supplied train evidence. "
+                        {"role": "system", "content": "Use only the supplied evidence. "
                          "Call the offered native tool only if its outcome is justified. Do not invent evidence."},
                         {"role": "user", "content": recovery.evidence.model_dump_json()},
                     ]
@@ -336,6 +362,10 @@ class Conversation:
                 raw = json.dumps({**body, "messages": request_messages},
                                  ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
                 if len(raw) > agent.max_request_bytes:
+                    if agent.pattern_capture and not compacted:
+                        _compact_pattern_tools(schemas)
+                        compacted = True
+                        continue
                     if recovery is None and ack is None and len(messages) > 4:
                         del messages[2:4]
                         continue

@@ -1,0 +1,3 @@
+snip_literal_sequence_calls.filter(c, c.cliIs('systemctl') && c.Args.size() == 2 &&
+  has(c.Args[0].PublicToken) && c.Args[0].PublicToken in ['start','stop','enable','disable','status'] &&
+  !(c.Args[1].LexicalClass in ['option','empty','dash']))

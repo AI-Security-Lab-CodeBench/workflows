@@ -59,23 +59,23 @@ class RulesTraceOutputTests(unittest.TestCase):
                     "batches": 4,
                     "category digest": _DIGEST,
                     "codebench/config_digest": _DIGEST,
-                    "Train digest": _DIGEST,
+                    "Test digest": _DIGEST,
                     "wrong field with a valid digest": _DIGEST,
                     "resumed from run": _PRIVATE,
                 },
                 {"rule_count": 0, "batch_count": 4, "category_digest": _DIGEST, "config_digest": _DIGEST},
             ),
             "rules_dedup": (
-                {"rules": 3, "judge batches": 2, "Train rows": -1, "Train digest": _PRIVATE},
+                {"rules": 3, "judge batches": 2, "Test rows": -1, "Test digest": _PRIVATE},
                 {"rule_count": 3, "judge_batch_count": 2},
             ),
             "rules_finalize": (
-                {"rules": "3", "bundle digest": _DIGEST, "Train rows": 7},
-                {"bundle_digest": _DIGEST, "train_rows": 7},
+                {"rules": "3", "bundle digest": _DIGEST, "Test rows": 7},
+                {"bundle_digest": _DIGEST, "test_rows": 7},
             ),
             "rules_eval": (
                 {
-                    "Held-out support": 7,
+                    "Test rows": 7,
                     "Exact matches": 2,
                     "Wrong matches": 1,
                     "Abstentions": 3,
@@ -86,13 +86,17 @@ class RulesTraceOutputTests(unittest.TestCase):
                     "Outcome distribution": MetadataValue.md(_PRIVATE),
                 },
                 {
-                    "heldout_support": 7,
-                    "heldout_exact_matches": 2,
-                    "heldout_wrong_matches": 1,
-                    "heldout_abstentions": 3,
-                    "heldout_evaluator_errors": 1,
+                    "test_rows": 7,
+                    "test_exact_matches": 2,
+                    "test_wrong_matches": 1,
+                    "test_abstentions": 3,
+                    "test_evaluator_errors": 1,
                     "table_rows": 100,
                 },
+            ),
+            "rules_release": (
+                {"rules": 2, "Regression cases": 12, "Test rows": 15, "Test digest": _DIGEST, "fixtures": _PRIVATE},
+                {"rule_count": 2, "regression_cases": 12, "test_rows": 15, "test_digest": _DIGEST},
             ),
             "rules_eval_report": (
                 {

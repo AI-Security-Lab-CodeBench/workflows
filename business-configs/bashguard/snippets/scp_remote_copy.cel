@@ -1,0 +1,5 @@
+tree.Statements.filter(c, tree.Statements.size() == 1 && c.Kind == 'Call' &&
+  c.Head.size() == 1 && c.Head[0].Static && c.cliIs('scp') &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 && c.Redirects.size() == 0 &&
+  c.Args.size() == 2 && c.Args.all(a, a.Static && !(a.LexicalClass in ['option','dash','empty'])) &&
+  c.Args[1].PathLayout == 'authority_path')

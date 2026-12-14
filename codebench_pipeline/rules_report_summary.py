@@ -16,34 +16,29 @@ def _table(headers: tuple[str, ...], rows: Iterable[tuple[str, ...]]) -> str:
     )
 
 
-def summary_html(test: ReportEvidence, train: ReportEvidence | None) -> str:
-    splits = (test,) if train is None else (train, test)
+def summary_html(test: ReportEvidence) -> str:
     axes = ("category", "risk", "severity", "action")
-    titles = ("Metric", "Test") if train is None else ("Metric", "Train (fit)", "Test")
+    titles = ("Metric", "Full test (development)")
     records = [
-        ("Joint exactness", *(_rate(s.correct, s.matched) for s in splits)),
-        *((a.title() + " exactness", *(_rate(s.field_correct[a], s.matched) for s in splits)) for a in axes),
-        ("Coverage", *(_rate(s.matched, s.rows) for s in splits)),
-        ("Wrong matches", *(str(s.matched - s.correct) for s in splits)),
-        ("False denies", *(str(s.false_denies) for s in splits)),
-        ("Abstentions", *(str(s.abstained) for s in splits)),
-        ("Evaluator errors", *(str(s.errors) for s in splits)),
+        ("Joint exactness", _rate(test.correct, test.matched)),
+        *((a.title() + " exactness", _rate(test.field_correct[a], test.matched)) for a in axes),
+        ("Coverage", _rate(test.matched, test.rows)),
+        ("Wrong matches", str(test.matched - test.correct)),
+        ("False denies", str(test.false_denies)),
+        ("Abstentions", str(test.abstained)),
+        ("Evaluator errors", str(test.errors)),
     ]
-    needed = (3 * test.rows + 99) // 100
-    detail = f"3% coverage requires {needed:,} predictions; shortfall: {max(0, needed - test.matched):,}."
-    if train is not None and train.matched and test.matched:
-        delta = 100 * (test.correct / test.matched - train.correct / train.matched)
-        detail += f" Joint exactness changed by {delta:+.2f} percentage points from fit to test."
+    needed = (test.rows + 19) // 20
+    detail = (f"5% coverage requires {needed:,} correct predictions and zero wrong matches; "
+              f"shortfall: {max(0, needed - test.correct):,}. Rules were developed on this same test snapshot.")
     if test.matched > test.correct:
         detail += (
-            " Transfer audit required: review the implicated rule and agent evidence, then compare the train "
-            "and test labels and command families. "
             f" Of {test.matched - test.correct:,} wrong predictions, "
             f"{test.matched - test.field_correct['action']:,} missed the action; "
             f"{test.field_correct['action'] - test.correct:,} got the action right but missed another label."
         )
     elif not test.matched:
-        detail += " No transfer evidence: there were no test predictions."
+        detail += " There were no test predictions."
     if test.errors:
         detail += f" Audit the {test.errors:,} test evaluator errors separately."
     samples = (
@@ -59,9 +54,9 @@ def summary_html(test: ReportEvidence, train: ReportEvidence | None) -> str:
     )
     rules = (
         _table(
-            ("Rule ID", "Scope", "Action", "Train matches", "Test matches", "Wrong", "False denies"),
+            ("Rule ID", "Scope", "Action", "Test matches", "Wrong", "False denies"),
             (
-                (r.rule, r.scope, r.decision, str(train.rule_support.get(r.rule, "—")) if train else "—",
+                (r.rule, r.scope, r.decision,
                  str(r.matched), str(r.wrong), str(r.false_denies))
                 for r in test.rules
             ),
