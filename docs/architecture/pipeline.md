@@ -333,6 +333,18 @@ that distinguishes the operation.
    The release artifact contains the frozen bundle, per-rule packages and
    independent reviews. It does not activate enforcement. These are manual jobs.
 
+To replay just the regression suites, use the private JSON output of
+`rules_finalize` or `rules_release` and the matching evaluator:
+
+```sh
+python -m codebench_pipeline.rules_regressions "$artifact" --base-url "$BASHGUARD_ORIGIN"
+```
+
+This sends each rule and its synthetic fixtures separately, needs no dataset
+or model access, and exits nonzero on any failure. The summary identifies failed
+cases by rule ID and zero-based fixture index. Full-test replay is still
+required for release.
+
 The rules assets and their configuration mappers are grouped under `rules`.
 In their inspector, **Native evaluation scope** describes how Bashguard applies
 a rule (`simple` or `ast`), not which rows finalization replays. A legacy empty
