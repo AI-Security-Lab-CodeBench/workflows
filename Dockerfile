@@ -55,4 +55,8 @@ COPY transforms ./transforms
 COPY tests ./tests
 COPY deploy/workspace.yaml deploy/dagster.yaml ./config/
 COPY --chown=1000:100 deploy/dagster.yaml /var/lib/codebench/datasets/dagster/dagster.yaml
+# A private checkout can have a 077 umask. Keep the application root-owned
+# while allowing the worker to traverse directories and read the packaged files.
+RUN chmod -R a+rX bashguard business-configs codebench_pipeline config dagster_ui/build \
+    scripts tests transforms pyproject.toml uv.lock
 USER 1000:100
