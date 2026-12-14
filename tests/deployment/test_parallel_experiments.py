@@ -62,7 +62,7 @@ networks:
         label = experiment_worker(compose, "labeling-1", labeling_image,
                                   ["python", "-u", "-c", Path(__file__).with_name("labeling_worker.py").read_text()],
                                   prefix=prefix)
-        sample = materialize_selection("datasets/map_rules_train_sample_config,codebench/rules_train_sample")
+        sample = materialize_selection("datasets/map_rules_test_sample_config,codebench/rules_test_sample")
         capture = materialize_selection("datasets/map_patterns_capture_config,codebench/patterns_capture", "CAT-3")
         serve = ["python", "-c", Path(__file__).with_name("rules_worker.py").read_text()]
         output("docker", "network", "create", "--internal", prefix)

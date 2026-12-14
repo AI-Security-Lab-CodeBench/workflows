@@ -36,7 +36,7 @@ def main(home: Path) -> None:
         annotation = fixture.spec.annotation
         assert annotation.batch is not None
         spec = fixture.spec.model_copy(update={
-            "train": _split(blobs, 0, {"zrok version": ("CAT-3", "ask"), "pwd": ("CAT-3", "allow")}),
+            "test": _split(blobs, 0, {"zrok version": ("CAT-3", "ask"), "pwd": ("CAT-3", "allow")}),
             "annotation": annotation.model_copy(update={
                 "model": annotation.model.model_copy(update={"temperature": 0.0, "base_url": f"{origin}/v1"}),
                 "batch": annotation.batch.model_copy(update={
@@ -62,9 +62,9 @@ def main(home: Path) -> None:
             repository = httpx2.Client(transport=httpx2.MockTransport(
                 lambda req: httpx2.Response(200, stream=httpx2.ByteStream(blobs[req.url.path]))))
             with repository, patch("codebench_pipeline.repository_tree._repository_client", return_value=repository):
-                cycle.definitions.resolve_job_def("load_train_category").execute_in_process(
+                cycle.definitions.resolve_job_def("load_test_category").execute_in_process(
                     instance=instance, partition_key="CAT-3")
-            cycle.definitions.resolve_job_def("merge_train_data").execute_in_process(instance=instance)
+            cycle.definitions.resolve_job_def("merge_test_data").execute_in_process(instance=instance)
 
             lock = Lock()
             resumed = False
@@ -102,7 +102,7 @@ def main(home: Path) -> None:
             assert labeling_stats.start_time < stats.start_time <= stats.end_time < labeling_stats.end_time
             bases = instance.fetch_materializations(AssetRecordsFilter(GLOBAL_CONFIG), limit=2).records
             assert [record.run_id for record in bases] == [base_run]
-            for scope in ("rules_train_sample", "labeling_attempts"):
+            for scope in ("rules_test_sample", "labeling_attempts"):
                 mapping = instance.get_latest_materialization_event(AssetKey(["datasets", f"map_{scope}_config"]))
                 assert mapping and mapping.asset_materialization and mapping.asset_materialization.tags
                 assert mapping.asset_materialization.tags["dagster/input_event_pointer/datasets/global_config"] == str(

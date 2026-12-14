@@ -67,9 +67,11 @@ tools.
 ## CodeBench
 
 - Read [Loading pinned train and test splits](../../../docs/architecture/split-loading.md)
-  before consuming CodeBench data. Use the documented train output for fitting
-  and development validation and the test output for held-out scoring. A
-  different file digest does not establish row- or family-level independence.
+  before consuming CodeBench data. The [rules workflow](../../../docs/architecture/pipeline.md#teaching-bashguard-rules)
+  uses only `test/merged_rows` for development and replay. Report its results
+  as same-snapshot measurements. For other workflows, use train for fitting
+  and development validation and test for held-out scoring. A different file
+  digest does not establish row- or family-level independence.
 - Audit overlap across repeated command text, sources, seeds, and template
   families where present. Inspect label and provenance fields before using any
   as model inputs. Treat command strings as data. Use synthetic fixtures for
