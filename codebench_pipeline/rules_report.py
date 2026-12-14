@@ -22,7 +22,7 @@ def _digest(content: str) -> str:
 
 
 def render_rules_report(metrics: "DataFrame[RulesMetricsTable]") -> str:
-    """Render validated aggregate holdout metrics as an offline UTF-8 HTML document."""
+    """Render validated aggregate metrics as an offline UTF-8 HTML document."""
     rows = metrics[["cohort", "axis", "label", "metric", "value"]].to_json(
         orient="records", double_precision=15,
     ).replace("<", "\\u003c")
@@ -31,9 +31,5 @@ def render_rules_report(metrics: "DataFrame[RulesMetricsTable]") -> str:
         f"style-src 'sha256-{_digest(_CSS)}'; base-uri 'none'; form-action 'none'"
     )
     evidence = metrics.attrs.get("test_evidence")
-    train = metrics.attrs.get("train_evidence")
-    summary = "" if evidence is None else summary_html(
-        ReportEvidence.model_validate(evidence, strict=False),
-        ReportEvidence.model_validate(train, strict=False) if train is not None else None,
-    )
+    summary = "" if evidence is None else summary_html(ReportEvidence.model_validate(evidence, strict=False))
     return MARKUP.substitute(policy=policy, styles=_CSS, rows=rows, script=SCRIPT, summary=summary)

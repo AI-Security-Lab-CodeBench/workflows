@@ -1,4 +1,4 @@
-from typing import Final, Literal
+from typing import Final, Self
 
 import pandas as pd
 import pandera.pandas as pa
@@ -11,7 +11,7 @@ from dagster import (
 )
 from dagster_pandera import pandera_schema_to_dagster_type
 from pandera.typing import DataFrame, Series
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from codebench_pipeline.config_assets import ConfigRunIOManager
 from codebench_pipeline.dataframe_io import DataFrameIOManager, materialized_reference
@@ -24,19 +24,20 @@ from codebench_pipeline.input_provenance import (
 from codebench_pipeline.models import Digest
 from codebench_pipeline.object_store import sha256
 from codebench_pipeline.rules_construction import Construction
-from codebench_pipeline.rules_contracts import LearnedBundle
+from codebench_pipeline.rules_contracts import LearnedBundle, Package
 from codebench_pipeline.rules_corpus import Corpus, build_corpus
+from codebench_pipeline.rules_engine import freeze_learned_bundle
+from codebench_pipeline.rules_grader import Review
 from codebench_pipeline.rules_learning import CaptureResult, DedupResult
-from codebench_pipeline.rules_metrics import HeldOutMetrics, TrainFingerprint
+from codebench_pipeline.rules_metrics import DevelopmentMetrics, HeldOutMetrics
 from codebench_pipeline.rules_patterns import PatternCapture
-from codebench_pipeline.rules_report_examples import ReportEvidence
 from codebench_pipeline.rules_settings import (
     RULES_CONFIG_IO,
     LearningPins,
 )
 from codebench_pipeline.split_schema import SplitRowsTable
 from codebench_pipeline.storage import IntegrityError
-from codebench_pipeline.train_assets import TRAIN_TABLE_IO, Split
+from codebench_pipeline.train_assets import TRAIN_TABLE_IO
 from codebench_pipeline.typed_config import ConfigArtifact
 
 RULES_EVAL_KEY: Final = AssetKey(["codebench", "rules_eval"])
@@ -60,17 +61,39 @@ class FinalizedRules(ConfigArtifact):
     pins: LearningPins
     bundle: LearnedBundle
     bundle_sha256: Digest
-    training: TrainFingerprint
-    train_evidence: ReportEvidence | None = None
-    train_scope: Literal["sample", "full"] = "sample"
-    train_sources_digest: Digest | None = None
-    pattern_guide_sha256: Digest | None = None
-    construction_prompt_sha256: Digest | None = None
-    finalization_policy_version: int | None = None
+    replay_digest: Digest
+    packages: tuple[Package, ...]
+    reviews: dict[str, Review]
+    rejected_inputs: tuple[str, ...]
+    test_sources_digest: Digest
+    pattern_guide_sha256: Digest
+    construction_prompt_sha256: Digest
+    grader_policy_sha256: Digest
+    grader_inference_digest: Digest
+    finalization_policy_version: int
+
+    @model_validator(mode="after")
+    def require_graded_packages(self) -> Self:
+        if (
+            self.bundle != freeze_learned_bundle(self.packages)
+            or self.bundle_sha256 != sha256(self.bundle.model_dump_json().encode())
+            or set(self.reviews) != {rule.id for rule in self.bundle.rules}
+        ):
+            raise IntegrityError("Finalized bundle differs from its reviewed packages")
+        for package in self.packages:
+            review = self.reviews[package.rule.id]
+            if review.run.status != "finished" or review.grade is None or review.grade.verdict != "accept":
+                raise IntegrityError("Rule lacks a passing independent review")
+            cases = review.grade.fixtures(package.rule.labels)
+            if package.tests[-len(cases):] != cases:
+                raise IntegrityError("Rule lacks the graded regression cases")
+        return self
 
 
 @input_manager(required_resource_keys={TRAIN_TABLE_IO})
 def rules_corpus_input(context: InputContext) -> Corpus:
+    if context.asset_key.path != ["test", "merged_rows"]:
+        raise IntegrityError("Rules require test/merged_rows")
     tables = context.resources.train_table_io
     if not isinstance(tables, DataFrameIOManager) or tables.registered_revision is None:
         raise IntegrityError("Rules inputs require registered split storage")
@@ -82,19 +105,11 @@ def rules_corpus_input(context: InputContext) -> Corpus:
         retry_number="native", manager_keys=frozenset({TRAIN_TABLE_IO}),
     ):
         raise IntegrityError("Rules inputs require a successfully materialized split table")
-    split: Split
-    match context.asset_key.path:
-        case ["train", "merged_rows"]:
-            split = "train"
-        case ["test", "merged_rows"]:
-            split = "test"
-        case _:
-            raise IntegrityError("Rules inputs must be a declared split table")
     reference = materialized_reference(context.instance, record)
     frame = tables.read_version(reference)
     if not isinstance(frame, pd.DataFrame) or frame.empty:
-        raise IntegrityError(f"Rules require a nonempty {split} table")
-    return build_corpus(SplitRowsTable.validate(frame), split=split, digest=reference.digest)
+        raise IntegrityError("Rules require a nonempty test table")
+    return build_corpus(SplitRowsTable.validate(frame), split="test", digest=reference.digest)
 
 
 @input_manager(required_resource_keys={RULES_CONFIG_IO})
@@ -127,7 +142,7 @@ def _materialized_category_inputs[Artifact: ConfigArtifact](
 
 
 class RulesMetricsTable(pa.DataFrameModel):
-    """Aggregate holdout measurements; undefined ratios have a null value."""
+    """Aggregate measurements; undefined ratios have a null value."""
 
     cohort: Series[str]
     axis: Series[str]
@@ -143,17 +158,18 @@ class RulesMetricsTable(pa.DataFrameModel):
 RULES_METRICS_TYPE: Final = pandera_schema_to_dagster_type(RulesMetricsTable)
 
 
-def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
-    measurements: list[tuple[str, str, str, str, int | float | None]] = [
-        ("overall", "overlap", "", "rows", metrics.contaminated_rows),
-        ("overall", "overlap", "", "unique_commands", metrics.contaminated_commands),
-    ]
-    for cohort, summary in (
-        ("overall", metrics.overall),
-        ("uncontaminated", metrics.uncontaminated),
-        ("trained", metrics.trained),
-        ("unseen", metrics.unseen),
-    ):
+def aggregate_metrics(metrics: DevelopmentMetrics | HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
+    measurements: list[tuple[str, str, str, str, int | float | None]] = []
+    summaries = {"overall": metrics.overall}
+    classes_by_cohort = {"overall": metrics.classes}
+    if isinstance(metrics, HeldOutMetrics):
+        measurements.extend((
+            ("overall", "overlap", "", "rows", metrics.contaminated_rows),
+            ("overall", "overlap", "", "unique_commands", metrics.contaminated_commands),
+        ))
+        summaries.update(uncontaminated=metrics.uncontaminated, trained=metrics.trained, unseen=metrics.unseen)
+        classes_by_cohort.update(metrics.cohort_classes.items())
+    for cohort, summary in summaries.items():
         measurements.extend((
             (cohort, "outcome", "", "support", summary.support),
             (cohort, "outcome", "", "correct", summary.correct),
@@ -166,7 +182,7 @@ def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
             (cohort, "outcome", "", "coverage", summary.coverage),
             (cohort, "outcome", "", "recall", summary.recall),
         ))
-    for cohort, classes in (("overall", metrics.classes), *metrics.cohort_classes.items()):
+    for cohort, classes in classes_by_cohort.items():
         for axis in ("category", "risk", "severity", "action"):
             field_classes = [item for item in classes if item.axis == axis]
             matched = sum(item.predicted for item in field_classes)
@@ -188,6 +204,10 @@ def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
     frame = pd.DataFrame(measurements, columns=["cohort", "axis", "label", "metric", "value"])
     frame["value"] = frame["value"].astype("float64")
     return RulesMetricsTable.validate(frame)
+
+
+def aggregate_holdout(metrics: HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
+    return aggregate_metrics(metrics)
 
 
 def holdout_chart(metrics: HeldOutMetrics) -> str:

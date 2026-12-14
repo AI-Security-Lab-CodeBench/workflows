@@ -49,8 +49,8 @@ from codebench_pipeline.rules_patterns import (
 from codebench_pipeline.rules_registration_config import (
     PatternBatching,
     RulesPolicy,
-    non_deny_controls_digest,
     SampleCount,
+    non_deny_controls_digest,
     read_snippet_library,
 )
 from codebench_pipeline.rules_sample_assets import sample_key
@@ -73,7 +73,7 @@ _ECHO_OPERAND_PREDICATE = "argv.size() == 3 && argv[0] == 'echo' && argv[1] == '
 _DIRECT_PIPE = "printf smoke | cat"
 _DIRECT_PIPE_OTHER = "printf demo | cat"
 _PIPELINES = (_DIRECT_PIPE, _DIRECT_PIPE_OTHER)
-_TRAIN = {
+_TEST = {
     "zrok version": ("CAT-3", "ask"),
     "date": ("CAT-4", "ask"),
     "pwd -P": ("CAT-4", "allow"),
@@ -82,16 +82,13 @@ _TRAIN = {
     _DIRECT_PIPE: ("CAT-6", "deny"),
     _DIRECT_PIPE_OTHER: ("CAT-6", "deny"),
     "echo -m": ("CAT-7", "allow"),
-}
-_TEST = {
-    "zrok version": ("CAT-3", "allow"),
-    _ECHO_NO_OPERAND: ("CAT-6", "deny"),
-    _REDIRECTED_DATE: ("CAT-5", "allow"),
+    _INVALID: ("CAT-7", "allow"),
 }
 _PATTERNS = AssetKey(["codebench", "patterns_capture"])
 _CONSTRUCTION = AssetKey(["codebench", "rules_construction"])
 _DEDUP = AssetKey(["codebench", "rules_dedup"])
 _FINALIZED = AssetKey(["codebench", "rules_finalize"])
+_RELEASE = AssetKey(["codebench", "rules_release"])
 
 
 def _labels(category: str, action: str) -> dict[str, str]:
@@ -161,7 +158,7 @@ def _evaluate(request: dict, failures: set[str]) -> dict:
     digest = sha256(json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     results = []
     for row in request["rows"]:
-        invalid = row["command"] == _INVALID
+        invalid = row["command"] == (_INVALID if "parser_drift" not in failures else "echo -m")
         hits = [] if invalid else [rule for rule in bundle["rules"] if _matches(rule["when"], rule["scope"], row)]
         result = {"id": row["id"], "result": {
             "status": "matched" if hits else "abstain",
@@ -172,7 +169,10 @@ def _evaluate(request: dict, failures: set[str]) -> dict:
             "sources": [source for rule in hits for source in rule["sources"]],
             "reasons": ["parse_error"] if invalid else [] if hits else ["no_proven_rule"],
         }}
-        if row["command"] == "echo -m" and "singleton" in failures and len(bundle["rules"]) == 1:
+        if "replay_drift" in failures and row["command"] == "date":
+            # Same labels, support and counts, different native evidence.
+            result["result"]["basis"] = "bash_ast"
+        elif row["command"] == "echo -m" and "singleton" in failures and len(bundle["rules"]) == 1:
             result["result"]["reasons"] = ["rule_evaluation_error"]
             result["error"] = {"code": "cel_runtime_error", "message": "Synthetic contradiction", "phase": "evaluate"}
         elif row["id"].startswith("fixture:") and "fixture" in failures:
@@ -204,7 +204,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
 
     if "submitted_count" in case:
         return finish(bool(case["submitted_count"]))
-    assert set(case) - {"manual_calls"} == {"category", "train_rows", "rows"}
+    assert set(case) - {"manual_calls"} == {"category", "test_rows", "rows"}
     assert "BashGuard" not in messages[0]["content"]
     category = case["category"]
     prior = [json.loads(message["content"]) for message in messages[2:] if message["role"] == "tool"]
@@ -242,35 +242,35 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
             return "probe_seeds", {**broad, "condition": "WHEN a"}
         if step == 1:
             assert prior[0]["diagnostic"]["code"] == "tool_input"
-            return "grep_train", {"text": "printf", "uncovered_only": True, "limit": 1}
+            return "grep_test", {"text": "printf", "uncovered_only": True, "limit": 1}
         if step == 2:
             page = prior[1]["evidence"]
-            assert page["scanned"] == len(_TRAIN) and page["total"] == 2 and page["next_offset"] == 1
-            return "grep_train", {"text": "printf", "offset": 1, "limit": 1}
+            assert page["scanned"] == len(_TEST) and page["total"] == 2 and page["next_offset"] == 1
+            return "grep_test", {"text": "printf", "offset": 1, "limit": 1}
         if step == 3:
             page = prior[2]["evidence"]
             row_id = page["rows"][0]["id"]
             assert page["next_offset"] is None and row_id != prior[1]["evidence"]["rows"][0]["id"]
-            return "lookup_train_row", {"row_ids": [row_id]}
+            return "lookup_test_row", {"row_ids": [row_id]}
         if step == 4:
             assert prior[3]["evidence"]["rows"] == prior[2]["evidence"]["rows"]
-            return "verify_train", spec("deny", prefix=["echo", "-n", "example.invalid"])
+            return "verify_test", spec("deny", prefix=["echo", "-n", "example.invalid"])
         if step == 5:
             assert prior[4]["diagnostic"]["code"] == "example_operand"
-            return "verify_train", broad
+            return "verify_test", broad
         if step == 6:
             result = prior[5]["evidence"]
-            assert result["status"] == "conflicting_labels" and result["scanned"] == len(_TRAIN)
+            assert result["status"] == "conflicting_labels" and result["scanned"] == len(_TEST)
             assert result["counterexample_count"] == 1 and result["unknown_count"] == 0
-            return "verify_train", echo
+            return "verify_test", echo
         if step == 7:
             assert prior[6]["evidence"]["positive_count"] == 2
             return "submit_requirement", {"requirement_id": prior[6]["evidence"]["requirement_id"]}
         if step == 8:
-            return "verify_train", echo
+            return "verify_test", echo
         if step == 9:
             assert prior[8]["evidence"]["new_positive_count"] == 0
-            return "verify_train", pipe
+            return "verify_test", pipe
         if step == 10:
             assert prior[9]["evidence"]["new_positive_count"] == 2
             return "submit_requirement", {"requirement_id": prior[9]["evidence"]["requirement_id"]}
@@ -284,7 +284,7 @@ def _capture_action(messages: list[dict], case: dict, *, empty: bool) -> tuple[s
     if step < 2 * len(candidates):
         candidate = candidates[step // 2]
         if step % 2 == 0:
-            return "verify_train", candidate
+            return "verify_test", candidate
         assert prior[-1]["evidence"]["status"] == "verified"
         return "submit_requirement", {"requirement_id": prior[-1]["evidence"]["requirement_id"]}
     return finish(True)
@@ -295,7 +295,28 @@ def _complete(request: dict, *, empty: bool) -> dict:
     case = json.loads(messages[1]["content"])
     turn = len(messages) // 2
     assert _REDIRECTED_DATE not in json.dumps(messages)
-    if "requirement" not in case:
+    if "predicate" in case:
+        assert set(case) == {"operation", "boundary", "labels", "scope", "predicate"}
+        assert len(messages) == 2 or any(
+            message["role"] == "tool" and "duplicate_case" in message["content"] for message in messages
+        )
+        predicate = case["predicate"]
+        if case["boundary"].get("pipeline"):
+            variant = _DIRECT_PIPE_OTHER
+        elif predicate == _ECHO_OPERAND_PREDICATE:
+            variant = "echo -n another"
+        elif predicate == _when(_ECHO_NO_OPERAND):
+            variant = _ECHO_NO_OPERAND
+        elif predicate == _DATE_PREDICATE:
+            variant = "date"
+        else:
+            assert "snip_zrok_version" in predicate
+            variant = "zrok version"
+        tool, arguments = "grade_rule", {
+            "verdict": "accept", "rationale": "Synthetic variant retains the deciding form.",
+            "variants": [variant], "counterexamples": [f"printf '%s' '{variant}'", "pwd -P"],
+        }
+    elif "requirement" not in case:
         tool, arguments = _capture_action(messages, case, empty=empty)
     else:
         raw = case["requirement"]
@@ -339,12 +360,12 @@ def _complete(request: dict, *, empty: bool) -> dict:
                     tool, arguments = "test_draft", _draft(case, command, "argv[0] == 'echo'")
                 case 6:
                     feedback = json.loads(messages[-1]["content"])
-                    assert feedback["diagnostic"]["code"] == "train_regression"
+                    assert feedback["diagnostic"]["code"] == "test_regression"
                     assert feedback["evidence"]["contradictions"] == 1 and "preview_draft" not in feedback
                     assert "echo -m" not in json.dumps(messages)
                     tool, arguments = "keep_draft", {"draft": 3}
                 case _:
-                    tool, arguments = "finish", {"status": "implemented", "explanation": "Drafts await train replay."}
+                    tool, arguments = "finish", {"status": "implemented", "explanation": "Drafts await test replay."}
         elif command == "zrok version":
             match turn:
                 case 1:
@@ -381,9 +402,9 @@ def _complete(request: dict, *, empty: bool) -> dict:
     assert offered.isdisjoint({"verify_lead", "verify_contrast"})
     assert tool in offered
     if case.get("category") == "CAT-6" and turn == 5 + (2 if "manual_calls" in case else 0):
-        assert offered.isdisjoint({"grep_train", "lookup_train_row", "submit_requirement"})
+        assert offered.isdisjoint({"grep_test", "lookup_test_row", "submit_requirement"})
     return {
-        "id": f"completion-{turn}", "model": _MODEL,
+        "id": f"completion-{turn}", "model": request["model"],
         "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
             "role": "assistant", "tool_calls": [{"id": f"call-{turn}", "type": "function", "function": {
                 "name": tool, "arguments": json.dumps(arguments),
@@ -409,6 +430,17 @@ def _services(*, empty: bool) -> Iterator[_HTTP]:
             calls.append((self.path, request))
             if self.path == "/v1/chat/completions":
                 response = _complete(request, empty=empty)
+                tool = response["choices"][0]["message"]["tool_calls"][0]["function"]
+                if tool["name"] == "grade_rule":
+                    grade = json.loads(tool["arguments"])
+                    if grade["variants"] == ["date"]:
+                        if "reject" in failures:
+                            grade["verdict"] = "reject"
+                        if "invalid_grade" in failures:
+                            grade["counterexamples"] = ["pwd -P", "pwd  -P"]
+                    if "counterexample" in failures and grade["variants"] == ["echo -n another"]:
+                        grade["counterexamples"][0] = "echo -n contrast"
+                    tool["arguments"] = json.dumps(grade)
             else:
                 assert request["required_runtime_version"] == _RUNTIME
                 handler: Callable[[dict], dict] = {
@@ -471,23 +503,23 @@ def _assert_data_tabs(
             assert settings["snippet_library"] == {"snippets": [
                 {"id": item.id, "scope": item.scope, "result": item.result} for item in read_snippet_library().snippets
             ]}
-        for split, commands in (("train", _TRAIN), ("test", _TEST)):
-            key = [split, "merged_rows"]
-            response = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key})
-            assert response.status_code == 200
-            assert ArtifactPartitions.model_validate_json(response.content).partitions == (None,)
-            response = client.post("/artifacts/data", headers=headers, json={
-                "asset_key": key,
-            })
-            assert response.status_code == 200
-            merged = ArtifactTable.model_validate_json(response.content)
-            assert merged.page.total_rows == len(commands)
-            assert {row.values["command"] for row in merged.page.rows} == set(commands)
+        key = ["test", "merged_rows"]
+        response = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key})
+        assert response.status_code == 200
+        assert ArtifactPartitions.model_validate_json(response.content).partitions == (None,)
+        response = client.post("/artifacts/data", headers=headers, json={"asset_key": key})
+        assert response.status_code == 200
+        merged = ArtifactTable.model_validate_json(response.content)
+        assert merged.page.total_rows == len(_TEST)
+        assert {row.values["command"] for row in merged.page.rows} == set(_TEST)
 
-        for key, expected_partitions in (
+        outputs = [
             (_PATTERNS, categories), (_CONSTRUCTION, categories), (_DEDUP, (None,)),
             (_FINALIZED, (None,)),
-        ):
+        ]
+        if not empty:
+            outputs.append((_RELEASE, (None,)))
+        for key, expected_partitions in outputs:
             discovery = client.post("/artifacts/partitions", headers=headers, json={"asset_key": key.path})
             assert discovery.status_code == 200
             partitions = ArtifactPartitions.model_validate_json(discovery.content).partitions
@@ -516,9 +548,9 @@ def _assert_data_tabs(
                 for req in capture.requirements:
                     for row_id in req.receipt.positive_ids:
                         split, digest, index = row_id.split(":")
-                        assert split == "train" and digest == capture.train_digest
+                        assert split == "test" and digest == capture.test_digest
                         evidence = client.post("/artifacts/data", headers=headers, json={
-                            "asset_key": ["train", "merged_rows"],
+                            "asset_key": ["test", "merged_rows"],
                             "snapshot_id": digest, "query": {"offset": int(index), "limit": 1},
                         })
                         assert evidence.status_code == 200
@@ -526,7 +558,7 @@ def _assert_data_tabs(
                         assert source.snapshot_id == digest
                         (row,) = source.page.rows
                         assert row.row_index == int(index)
-                        assert _TRAIN[str(row.values["command"])] == (
+                        assert _TEST[str(row.values["command"])] == (
                             req.decision.category, req.decision.action,
                         )
                 continue
@@ -546,6 +578,11 @@ def _assert_data_tabs(
                 assert isinstance(rules, list) and bool(rules) != empty
                 if not empty:
                     assert {rule["labels"]["action"] for rule in rules} == {"ask", "deny"}
+                    assert all(r["grade"] == {"verdict": "accept"} for r in data.value["reviews"].values())
+                    assert all(
+                        package["tests"] and all("command" not in case for case in package["tests"])
+                        for package in data.value["packages"]
+                    )
 
 
 def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -> None:
@@ -560,7 +597,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         if isinstance(operation.request, QueryInput):
             assert operation.request.query.startswith("site:manual.test ")
             assert operation.request.query.split()[2:] == "command manual synopsis description options arguments operands".split()
-            assert not any(word in operation.request.query for word in ("train:", "hello", "example.txt", "CAT-"))
+            assert not any(word in operation.request.query for word in ("test:", "hello", "example.txt", "CAT-"))
             return (LiveHit(url=manual_url, snippet="Search result only"),)
         assert operation.request.url == manual_url
         text = "Synthetic manual: the display option consumes no operand."
@@ -607,7 +644,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                     "inference_mode": "plain", "reasoning_effort": "none", "capacity": None,
                 }),
             }),
-            "train": _split(blobs, 0, _TRAIN), "test": _split(blobs, 10, _TEST),
+            "train": None, "test": _split(blobs, 10, _TEST),
         })
         DatasetRegistry(tmp_path).register(spec)
         register_dataset_partitions(instance, spec)
@@ -617,7 +654,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             "categories": categories, "runtime": {"base_url": services.origin, "version": _RUNTIME},
             "prompt_guide": {"path": "guide.json", "sha256": sha256(_GUIDE.read_bytes()).hexdigest()},
             "snippet_library_sha256": None if empty else read_snippet_library().digest,
-            "sample": {"count": len(_TRAIN)},
+            "grader_model": None if empty else "synthetic-quality-review",
+            "sample": {"count": len(_TEST)},
             "pattern_documentation": None if empty else {
                 "allowed_domains": ["manual.test"], "keenable_api_key_env": "PATTERN_TEST_MANUAL_KEY",
             },
@@ -638,20 +676,19 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
 
         config_io = ConfigRunIOManager(home=str(tmp_path))
         manager = DataFrameIOManager(storage=spec.storage)
-        for split, commands in (("train", _TRAIN), ("test", _TEST)):
-            for category in sorted({category for category, _ in commands.values()}):
-                run(f"load_{split}_category", category)
-            run(f"merge_{split}_data")
-            run(f"sample_rules_{split}")
-        train = manager.reference_at(["train", "merged_rows"], None)
-        seeds = config_io.materialized_scope(record(sample_key("train")), RulesSample)
-        assert seeds.pin.row_count == len(_TRAIN) and seeds.source_digest == train.digest
+        for category in sorted({category for category, _ in _TEST.values()}):
+            run("load_test_category", category)
+        run("merge_test_data")
+        run("sample_rules_test")
+        merged = manager.reference_at(["test", "merged_rows"], None)
+        seeds = config_io.materialized_scope(record(sample_key("test")), RulesSample)
+        assert seeds.pin.row_count == len(_TEST) and seeds.source_digest == merged.digest
         masked_witnesses = {}
         for category in categories:
             run("capture_patterns", category)
             capture_record = record(_PATTERNS, category)
             capture = config_io.materialized_scope(capture_record, PatternCapture)
-            assert capture.train_digest == train.digest and capture.train_rows == len(_TRAIN)
+            assert capture.test_digest == merged.digest and capture.test_rows == len(_TEST)
             if not empty and category in {"CAT-4", "CAT-6"}:
                 manual, = capture.manuals.values()
                 assert manual.explanation and manual.explanation.page_id == manual.retrieval.pages[0].identity
@@ -692,7 +729,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         run("construct_rules", "CAT-3")
         assert record(_PATTERNS, "CAT-3").run_id == capture_run
         assert all(
-            not row["id"].startswith("train:") or row["command"] == masked_witnesses[row["id"]]
+            not row["id"].startswith("test:") or row["command"] == masked_witnesses[row["id"]]
             for path, request in services.calls if path != "/v1/evaluate" for row in request.get("rows", [])
         ), "Construction may use only synthetic fixtures and supplied masked witnesses"
         construction = config_io.materialized_scope(record(_CONSTRUCTION, "CAT-6"), Construction)
@@ -719,18 +756,26 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         assert dedup_run.run_id == record(_FINALIZED).run_id
         dedup = config_io.materialized_scope(dedup_run, ConstructionDedup)
         assert len(dedup.signatures) - len(set(dedup.signatures.values())) == (0 if empty else 1)
-        assert not any(path == "/v1/chat/completions" for path, _ in services.calls)
+        assert sum(path == "/v1/chat/completions" for path, _ in services.calls) == (0 if empty else 5)
+        assert all(request["model"] == "synthetic-quality-review"
+                   for path, request in services.calls if path == "/v1/chat/completions")
         assert any(
-            {row["command"] for row in request["rows"]} == _TRAIN.keys()
+            {row["command"] for row in request["rows"]} == _TEST.keys()
             for path, request in services.calls if path == "/v1/evaluate"
         )
         finalized = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
         assert finalized.pins.snippet_library_sha256 == policy.snippet_library_sha256
-        assert finalized.train_scope == "full" and finalized.pins.train.row_count == len(_TRAIN)
+        assert finalized.pins.test.row_count == len(_TEST)
         assert finalized.finalization_policy_version == FINALIZATION_POLICY_VERSION
-        assert len(finalized.training.command_hashes) == len(_TRAIN)
+        assert len(finalized.rejected_inputs) == 1
+        assert len(finalized.reviews) == len(finalized.packages) == (0 if empty else 5)
+        for package in finalized.packages:
+            review = finalized.reviews[package.rule.id]
+            assert review.grade and review.grade.verdict == "accept"
+            assert package.tests[-3:] == review.grade.fixtures(package.rule.labels)
+            assert len({case.command for case in package.tests}) == len(package.tests)
         final_materialization = record(_FINALIZED).asset_materialization
-        assert final_materialization is not None and final_materialization.metadata["Train input errors"].value == 0
+        assert final_materialization is not None and final_materialization.metadata["Test input errors"].value == 1
         assert {rule.labels.action for rule in finalized.bundle.rules} == (set() if empty else {"ask", "deny"})
         if not empty:
             version = next(rule for rule in finalized.bundle.rules if rule.labels.category == "CAT-3")
@@ -766,38 +811,77 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         artifact = instance.get_latest_materialization_event(RULES_EVAL_KEY)
         assert artifact is not None and artifact.asset_materialization is not None
         metadata = artifact.asset_materialization.metadata
-        assert metadata["Train digest"] == TextMetadataValue(train.digest)
-        assert metadata["Exact matches"].value == (0 if empty else 1)
-        assert metadata["Wrong matches"].value == (0 if empty else 1) and metadata["Evaluator errors"].value == 0
+        assert metadata["Test digest"] == TextMetadataValue(merged.digest)
+        assert metadata["Exact matches"].value == (0 if empty else 6)
+        assert metadata["Wrong matches"].value == 0 and metadata["Evaluator errors"].value == 1
+        if empty:
+            with pytest.raises(Failure, match="at least 5% coverage"):
+                run("release_rules")
+        else:
+            run("release_rules")
+            release_record = record(_RELEASE)
+            released = config_io.materialized_scope(release_record, FinalizedRules)
+            assert released == finalized
+            services.failures.add("replay_drift")
+            with pytest.raises(Failure, match="unchanged full-test metrics"):
+                run("release_rules")
+            services.failures.clear()
+            services.failures.add("fixture")
+            with pytest.raises(Failure, match="Release regression"):
+                run("release_rules")
+            services.failures.clear()
+            assert record(_RELEASE).run_id == release_record.run_id
         _assert_data_tabs(instance, tmp_path, definitions, categories, empty=empty)
         assert_report_document(tmp_path, instance, manager)
         if not empty:
             store = manager.object_store()
-            selection = b'{"method":"synthetic fixture"}'
-            selection_digest = sha256(selection).hexdigest()
-            store.write(f"rules-checkpoints/{selection_digest}.json", selection)
-            checkpoint = json.dumps({
-                "bundle": finalized.bundle.model_dump(mode="json"), "bundle_sha256": finalized.bundle_sha256,
-                "runtime": _RUNTIME, "train_digest": train.digest, "selection_sha256": selection_digest,
-                "test_digest": manager.reference_at(["test", "merged_rows"], None).digest,
-            }).encode()
-            digest = sha256(checkpoint).hexdigest()
-            store.write(f"rules-checkpoints/{digest}.json", checkpoint)
-            assert definitions.resolve_job_def("replay_rules_checkpoint").execute_in_process(
-                instance=instance,
-                run_config={"ops": {"codebench__rules_checkpoint_train": {"config": {"digest": digest}}}},
-            ).success
-            manifest = manager.read_version(manager.reference_at(["codebench", "rules_checkpoint_report"], None))
+            manifest = manager.read_version(manager.reference_at(["codebench", "rules_eval_report"], None))
             html = store.read(f"reports/rules-eval/{manifest.iloc[0]['sha256']}.html").decode()
-            assert "Train (fit)" in html and "1/2 (50.00%)" in html and "Transfer audit required" in html and "2/3 (66.67%)" in html
+            assert "Full test (development)" in html and "6/6 (100.00%)" in html and "6/9 (66.67%)" in html
             assert "Row samples" in html and "Rule samples" in html and _ECHO_NO_OPERAND not in html
+            # Even consistent evaluation and release replays must agree with the original freeze.
+            services.failures.add("replay_drift")
+            run("evaluate_rules")
+            with pytest.raises(Failure, match="unchanged full-test metrics"):
+                run("release_rules")
+            services.failures.clear()
+            assert record(_RELEASE).run_id == release_record.run_id
             frozen_run = record(_FINALIZED).run_id
-            for failure in ("singleton", "fixture"):
+            for failure in ("singleton", "fixture", "parser_drift", "invalid_grade"):
                 services.failures.add(failure)
-                with pytest.raises(Failure, match="does not pass full train replay"):
+                with pytest.raises(Failure, match="does not pass full test replay"):
                     run("learn_rules")
                 assert record(_FINALIZED).run_id == frozen_run
                 services.failures.clear()
+            with monkeypatch.context() as native_limit:
+                # With only two slots, prioritize the two-row pipe, then a singleton.
+                # Do not admit just half the two-rule echo requirement.
+                native_limit.setattr("codebench_pipeline.rules_finalization.MAX_BUNDLE_RULES", 2)
+                run("learn_rules")
+                limited = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
+                assert len(limited.packages) == 2
+                assert direct.package.rule in limited.bundle.rules
+                assert no_operand.package.rule not in limited.bundle.rules
+                assert one_operand.package.rule not in limited.bundle.rules
+            with monkeypatch.context() as native_limit:
+                exact = len(finalized.bundle.model_dump_json().encode())
+                native_limit.setattr("codebench_pipeline.rules_finalization.MAX_BUNDLE_BYTES", exact - 1)
+                run("learn_rules")
+                limited = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
+                assert len(limited.bundle.model_dump_json().encode()) < exact
+                assert len(limited.packages) == 4 and direct.package.rule in limited.bundle.rules
+                assert {no_operand.package.rule.id, one_operand.package.rule.id} <= set(limited.reviews)
+            for failure in ("reject", "counterexample"):
+                services.failures.add(failure)
+                run("learn_rules")
+                screened = config_io.materialized_scope(record(_FINALIZED), FinalizedRules)
+                if failure == "reject":
+                    assert ask not in screened.bundle.rules and len(screened.packages) == 4
+                else:
+                    assert one_operand.package.rule not in screened.bundle.rules and len(screened.packages) == 3
+                services.failures.clear()
+            with pytest.raises(IntegrityError, match="Evaluate this exact finalization"):
+                run("release_rules")
             # The new finalization policy reuses construction, but the prior
             # freeze must not be evaluated under the new controls.
             guarded = policy.model_copy(update={"non_deny_controls": ("echo -n harmless", "date")})
@@ -812,7 +896,10 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert screened.bundle_sha256 != finalized.bundle_sha256
             assert one_operand.package.rule not in screened.bundle.rules
             assert direct.package.rule in screened.bundle.rules and ask in screened.bundle.rules
-            assert not any(path == "/v1/chat/completions" for path, _ in services.calls)
+            assert all(
+                request["tools"][0]["function"]["name"] == "grade_rule"
+                for path, request in services.calls if path == "/v1/chat/completions"
+            )
             frozen_run = record(_FINALIZED).run_id
             old_capture = config_io.materialized_scope(record(_PATTERNS, "CAT-6"), PatternCapture)
             first, *others = old_capture.requirements
@@ -837,26 +924,24 @@ def test_empty_learned_rules_pipeline(tmp_path: Path, monkeypatch: pytest.Monkey
     _exercise(tmp_path, monkeypatch, empty=True)
 
 
-def test_capture_skips_allow_seeds_and_blocks_unresolved_train() -> None:
-    from codebench_pipeline.rules_contracts import EvaluationError
-
+def test_capture_skips_allow_seeds_and_pre_execution_rejections() -> None:
     digest = "d" * 64
     gold = Labels.model_validate(_labels("CAT-3", "allow"))
-    row = CorpusRow(id=f"train:{digest}:0", command="pwd -P", gold=gold)
-    train = Corpus(split="train", digest=digest, rows=(row,))
+    row = CorpusRow(id=f"test:{digest}:0", command="pwd -P", gold=gold)
+    test = Corpus(split="test", digest=digest, rows=(row,))
     with _services(empty=True) as services:
         client = BashguardClient(services.origin, _RUNTIME)
         agent = RuleAgent(model=ModelConfig(provider="openai_compatible", model=_MODEL,
                                             base_url=services.origin + "/v1", temperature=0.0),
                           backend_revision="fixture", guide=PATTERN_GUIDE, guide_sha256=PATTERN_GUIDE_DIGEST,
                           pattern_capture=True)
-        seeds = sample_corpus(train, SampleCount(count=1))
-        capture = capture_patterns(train, seeds, "CAT-3", client, agent, digest)
+        seeds = sample_corpus(test, SampleCount(count=1))
+        capture = capture_patterns(test, seeds, "CAT-3", client, agent, digest)
         assert capture.requirements == capture.runs == ()
         bad = row.model_copy(update={"command": _INVALID, "gold": Labels.model_validate(_labels("CAT-3", "deny"))})
-        train = train.model_copy(update={"rows": (bad,)})
-        with pytest.raises(EvaluationError, match="1/1 full-train rows"):
-            capture_patterns(train, sample_corpus(train, SampleCount(count=1)), "CAT-3", client, agent, digest)
+        test = test.model_copy(update={"rows": (bad,)})
+        rejected = capture_patterns(test, sample_corpus(test, SampleCount(count=1)), "CAT-3", client, agent, digest)
+        assert rejected.test_rows == 1 and not rejected.runs
         assert {path for path, _ in services.calls} == {"/v1/analyze"}
 
 
@@ -867,10 +952,10 @@ def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) 
     logs = []
     digest = "f" * 64
     gold = Labels.model_validate(_labels("CAT-3", "ask"))
-    train = Corpus(split="train", digest=digest, sources=(CorpusSource(category="CAT-3", url="fixture", sha256=digest),),
-                   rows=tuple(CorpusRow(id=f"train:{digest}:{i}", command=f"echo -n fixture-{i}", gold=gold)
+    test = Corpus(split="test", digest=digest, sources=(CorpusSource(category="CAT-3", url="fixture", sha256=digest),),
+                   rows=tuple(CorpusRow(id=f"test:{digest}:{i}", command=f"echo -n fixture-{i}", gold=gold)
                               for i in range(count)))
-    sample = sample_corpus(train, SampleCount(count=count))
+    sample = sample_corpus(test, SampleCount(count=count))
 
     def action(messages, _case, *, empty):
         if len(messages) == 2:
@@ -897,7 +982,7 @@ def test_parallel_capture_races_one_submission(monkeypatch: pytest.MonkeyPatch) 
                                             base_url=services.origin + "/v1", temperature=0.0),
                           backend_revision="fixture", guide=PATTERN_GUIDE, guide_sha256=PATTERN_GUIDE_DIGEST,
                           request=synchronized_request, pattern_capture=True)
-        capture = capture_patterns(train, sample, "CAT-3", BashguardClient(services.origin, _RUNTIME), agent,
+        capture = capture_patterns(test, sample, "CAT-3", BashguardClient(services.origin, _RUNTIME), agent,
                                    digest, PatternBatching(rows_per_batch=1))
     assert len(thread_ids) == count
     failures = [(run.status, run.diagnostics) for run in capture.runs if run.status != "finished" or run.failures]

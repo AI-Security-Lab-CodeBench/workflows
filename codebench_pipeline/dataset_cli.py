@@ -130,9 +130,9 @@ def configure_rules(
         else:
             assert expected_sha256 is not None
             approved = RegisteredRules.approve(payload, expected_sha256, read_rules_guide())
-        categories = spec.train.sources_by_category() if spec.train is not None else {}
+        categories = spec.test.sources_by_category() if spec.test is not None else {}
         if missing := set(approved.registration.categories) - categories.keys():
-            raise IntegrityError(f"No pinned train sources configured for: {', '.join(sorted(missing))}")
+            raise IntegrityError(f"No pinned test sources configured for: {', '.join(sorted(missing))}")
         with TemporaryDirectory(dir=path.parent) as temporary:
             staged = Path(temporary) / path.name
             ConfigRunIOManager.write_private(staged, approved.model_dump_json().encode(), exclusive=True)
@@ -172,22 +172,19 @@ def main() -> None:
     registration.add_argument("--runtime-version", help="Replacement evaluator version during --migrate.")
     registration.add_argument("--guide-sha256", help="Approve the packaged guide checksum during --migrate.")
     rules_jobs = {
-        "rules-sample-train": "sample_rules_train",
         "rules-sample-test": "sample_rules_test",
         "patterns-capture": "capture_patterns",
         "rules-construct": "construct_rules",
         "rules-finalize": "learn_rules",
         "rules-learn": "learn_rules",
         "rules-eval": "evaluate_rules",
-        "rules-replay-checkpoint": "replay_rules_checkpoint",
+        "rules-release": "release_rules",
     }
     for name in rules_jobs:
         command = subcommands.add_parser(name, help="Run a manual Bashguard rules job.")
         command.add_argument("--home", type=Path, default=DEFAULT_HOME)
         if name in {"patterns-capture", "rules-construct"}:
-            command.add_argument("--category", required=True, help="Selected train category partition.")
-        if name == "rules-replay-checkpoint":
-            command.add_argument("--digest", required=True, help="Immutable benchmark checkpoint manifest SHA-256.")
+            command.add_argument("--category", required=True, help="Selected test category partition.")
     split_commands = {
         "configure-splits": splits,
         **{name: subcommands.add_parser(name) for name in split_jobs},
@@ -269,10 +266,7 @@ def main() -> None:
         partition = getattr(args, "category", None)
         job = build_definitions(args.home).resolve_job_def(job_name)
         with dataset_instance(args.home) as instance:
-            run_config = {"ops": {"codebench__rules_checkpoint_train": {"config": {"digest": args.digest}}}} if (
-                args.action == "rules-replay-checkpoint"
-            ) else None
-            result = job.execute_in_process(instance=instance, partition_key=partition, run_config=run_config)
+            result = job.execute_in_process(instance=instance, partition_key=partition)
         print(json.dumps({"job": job_name, "partition": partition, "run_id": result.run_id}))
         return
     if args.action == "configure-splits":

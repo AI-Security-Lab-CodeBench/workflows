@@ -90,6 +90,11 @@ class TaggedOperand(ConfigArtifact):
 
 class ArgumentObservation(ConfigArtifact):
     index: int = Field(ge=0, le=15, description="Argument position after the program, starting at zero.")
+    lexical_class: Literal["empty", "dash", "http_url", "decimal", "fraction", "wildcard", "loopback", "address", "other", "option"] | None = Field(
+        default=None, exclude_if=lambda v: v is None, description="Lexical class of the complete literal word; address includes bare names.",
+    )
+    public_token: str | None = Field(default=None, max_length=64, exclude_if=lambda v: v is None,
+        description="Exact observed public token. Only tokens in the native public projection can match.")
     same_as: int | None = Field(default=None, ge=0, le=15, description="Another position with equal decoded literal text in this invocation.")
     layout: Literal["absolute_path", "authority_path"] | None = Field(default=None,
         description="Literal starts with /, or has [user@]host:/path shape respectively; lexical evidence only.")
@@ -99,8 +104,10 @@ class ArgumentObservation(ConfigArtifact):
 
     @model_validator(mode="after")
     def meaningful(self) -> Self:
-        if self.same_as == self.index or self.same_as is None and self.layout is None and self.public_path_tail is None:
-            raise ValueError("Provide a distinct argument to compare, a layout or a public path tail")
+        if self.same_as == self.index or all(v is None for v in (
+            self.same_as, self.layout, self.public_path_tail, self.public_token, self.lexical_class,
+        )):
+            raise ValueError("Provide a distinct argument to compare or an observed word property")
         return self
 
     def matches(self, call: NativeCall) -> bool | None:
@@ -110,6 +117,13 @@ class ArgumentObservation(ConfigArtifact):
         word = args[self.index]
         if not word.static:
             return None
+        if self.lexical_class is not None or self.public_token is not None:
+            if word.lexical_class is None:
+                return None
+            if self.lexical_class is not None and word.lexical_class != self.lexical_class:
+                return False
+            if self.public_token is not None and word.public_token != self.public_token:
+                return False
         if self.layout is not None and word.path_layout != self.layout:
             return False
         if self.public_path_tail is not None and word.public_path_tail != self.public_path_tail:
@@ -122,6 +136,8 @@ class ArgumentObservation(ConfigArtifact):
 
 class CallCondition(ConfigArtifact):
     program: Program
+    argument_count: int | None = Field(default=None, ge=0, le=64, exclude_if=lambda v: v is None,
+        description="Exact number of literal arguments after the program, including options. Zero requires a bare invocation.")
     has: tuple[Option, ...] = Field(default=(), max_length=6, description="All literal option tokens required before --.")
     lacks: tuple[Option, ...] = Field(default=(), max_length=6, description="Literal option tokens that must be absent before --.")
     adjacent: AdjacentWords | None = None
@@ -149,7 +165,8 @@ class CallCondition(ConfigArtifact):
         return self
 
     def bounded(self) -> bool:
-        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside or self.tagged_operands or self.arguments)
+        return bool(self.has or self.adjacent or self.field_shape or self.redirect or self.inside or self.tagged_operands
+                    or self.arguments or self.argument_count is not None)
 
     def _attachment(self, doc: NativeAnalysis, call: NativeCall) -> bool | None:
         path = ancestors(doc, call)
@@ -167,6 +184,11 @@ class CallCondition(ConfigArtifact):
             return None
         if call.words[0].value != self.program:
             return False
+        if self.argument_count is not None:
+            if not all(word.static for word in call.words):
+                return None
+            if len(call.words) != self.argument_count + 1:
+                return False
         tokens: list[str] = []
         if self.has or self.lacks or self.adjacent:
             for word in call.words[1:]:

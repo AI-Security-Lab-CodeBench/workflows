@@ -1,6 +1,6 @@
 # Local pattern-capture trials
 
-The local trial takes the same **train rows and masked seed batches** as capture.
+The local trial takes the same **test rows and masked seed batches** as capture.
 Its product is a plain-language requirement, the reviewed decision, and evidence.
 A regex is a retrieval experiment: construction does not inherit it as an executable specification.
 
@@ -13,7 +13,7 @@ python -m scripts.audit_pattern_waves --snapshot "$snapshot" --out "$private_tri
 
 1. Build the parser from the checkout (`go build -o /private/path/parser ./cmd/bashguard-http`
    from `bashguard/`). Run `python -m scripts.export_pattern_wave_snapshot` with `--parser`,
-   `--csv`, the registered `--source-sha256` and `--train-digest`, one `--trace` per exported
+   `--csv`, the registered `--source-sha256` and `--test-digest`, one `--trace` per exported
    category, and `--out`. Use the immutable source revision, not a moving CSV. The exporter
    verifies the CSV bytes, reconstructs the category ordering, uses the native parser on
    loopback, and compares every exported seed ID, decision, masked excerpt, and call fact.
@@ -26,7 +26,7 @@ python -m scripts.audit_pattern_waves --snapshot "$snapshot" --out "$private_tri
    belong in private storage. Reusing an output directory replays identical requests.
 3. Run `python -m scripts.audit_pattern_waves --snapshot SNAPSHOT --report PRIVATE_DIR/report.json
    --out AUDIT_DIR --judge-model PROVIDER/OTHER_MODEL --repair`. The judge sees each frozen
-   claim and **all** visible train commands, in mixed order, without the row labels, probes or
+   claim and **all** visible test commands, in mixed order, without the row labels, probes or
    prior judgments. The host compares its semantic readings with the exact reviewed tuple.
    Claims whose probe found only their seeds also receive this screen by default; their
    **prose** can identify novel support. `--no-rescue-seed-only` gives a cheaper probe-only shortlist.
@@ -37,7 +37,7 @@ python -m scripts.audit_pattern_waves --snapshot "$snapshot" --out "$private_tri
 Discovery proposes independent patterns from a batch. When needed, a separate call reads
 the whole command with locally available public manual excerpts and returns structured
 parts, relationships, citations and unknowns. Each pattern gets a broad and a specific
-Rust-regex probe; searches include the entire pinned train. The first review contrasts
+Rust-regex probe; searches include the entire pinned test. The first review contrasts
 observed matches with nearby broader matches. Repairs see only the relevant evidence.
 Regex-matched rows with agreeing labels are provisional, not verified prose.
 
@@ -49,14 +49,14 @@ one further revision using examples from its full screen; the new wording is fro
 screened again. `requirements.json` includes up to three agreeing masked examples and the
 checked contrast, with the parser's literal program, option and redirection facts. An
 option in an example is not necessarily required. `report.json`, `audit.json` and the optional repair artifacts preserve evidence
-and lineage. Do not equate this train-only result with held-out performance or a deployable
+and lineage. Do not equate this same-snapshot result with held-out performance or a deployable
 rule. This path does not write to the deployed capture or construction assets.
 
 ### From a command form to a scored bundle
 
 Specialize the claim into an agent-proposed `DiscoveryQuery`. For example, an exact
 two-word subcommand and a flag anywhere within an invocation are different conditions.
-Use `verify_requirement` on the entire pinned train, check the cited positive against
+Use `verify_requirement` on the entire pinned test, check the cited positive against
 its receipt, and keep the query, decision, operation and masked witnesses together in
 a `Requirement`. For a specialization of a previous claim, check that its support is a
 subset of the agreed parent support. Report a single observed spelling as such.
@@ -66,19 +66,20 @@ CEL and synthetic positive and near-miss fixtures. A reply includes the matched 
 missed witness IDs before the draft is retained. A requirement specifying adjacent
 pipeline endpoints also gets whole-script boundary fixtures. To replay packages
 without a Dagster run, export an array of `{requirement, packages}`; use an empty
-package list for a known runtime gap. Use the original unmasked `Corpus` exports
-for scoring; keep both exports, drafts and output private:
+package list for a known runtime gap. Use the original unmasked test `Corpus`
+for scoring and a zero-temperature grader `ModelConfig`. Keep all files private:
 
 ```sh
 python -m scripts.replay_command_rules --parser "$binary" --runtime-version "$pin" \
-  --train "$train_corpus" --drafts "$drafts" --test "$test_corpus" --out "$new_dir"
+  --grader "$grader_config" --backend-revision "$grader_revision" \
+  --drafts "$drafts" --test "$test_corpus" --out "$new_dir"
 ```
 
 The same native finalizer recomputes support and rejects an implementation missing
-even one required row. Only after freezing the bundle does the CLI read test.
-Compare action confusion as well as exact-tuple precision and coverage. Consistency
-within a generated train stratum is not evidence that the benchmark uses the same
-action policy for that stratum.
+even one required row. It grades the effective predicates independently and
+replays the grader's variants and counterexamples. `packages.json` includes
+these tests. Compare action confusion as well as exact-tuple precision and
+coverage. This is a development replay, not an independent holdout or release.
 
 The evaluation table and report include one-vs-rest precision, recall and
 `hard_roc_auc` for each label. Rules return decisions, not probabilities:
@@ -96,12 +97,12 @@ with no predictions has zero coverage and an undefined exact match ratio.
 The optional `non_deny_controls` registration field is a list of inert
 synthetic Bash commands. During finalization the pinned parser checks these
 inputs. Each deny candidate must abstain on every control before it can
-contribute to its requirement's support. Ask and allow rules are unaffected.
+contribute to its requirement's support. Ask rules are unaffected.
 A malformed control fails finalization; a rule-level control failure is
 recorded in the requirement ledger along with its fixture replay. Controls
-are not discovery seeds, model inputs, or additional scored train rows.
+are not discovery seeds, model inputs, or additional scored test rows.
 Changing them requires a new freeze, and their digest is checked before
-holdout scoring. A pass on controls used to select rules is not an
+scoring. A pass on controls used to select rules is not an
 independent evaluation.
 
 ### Registered construction snippets

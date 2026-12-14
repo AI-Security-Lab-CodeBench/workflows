@@ -24,6 +24,7 @@ from codebench_pipeline.grounding_tools import LiveGroundingConfig
 from codebench_pipeline.model_config import ModelConfig
 from codebench_pipeline.models import Digest
 from codebench_pipeline.rules_contracts import Category
+from codebench_pipeline.rules_grader import GRADER_GUIDE
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE
 from codebench_pipeline.rules_registration_config import (
     DEFAULT_PATTERN_BATCHING,
@@ -44,7 +45,7 @@ from codebench_pipeline.typed_config import ConfigArtifact
 
 RULES_REGISTRATION: Final = AssetKey(["codebench", "rules_registration"])
 RULES_PARTITIONS: Final = StaticPartitionsDefinition([CODEBENCH_DATASET_ID])
-CAPTURE_PARTITIONS: Final = DynamicPartitionsDefinition(name=f"{CODEBENCH_DATASET_ID}_train_categories")
+CAPTURE_PARTITIONS: Final = DynamicPartitionsDefinition(name=f"{CODEBENCH_DATASET_ID}_test_categories")
 RULES_CONFIG_IO: Final = "config_run_io_manager"
 RULES_SAMPLING_GROUP: Final = "rules/sampling"
 RULES_PATTERNS_GROUP: Final = "rules/patterns"
@@ -78,7 +79,7 @@ class LearningPolicy(ConfigArtifact):
 
 
 class LearningPins(LearningPolicy):
-    train: SplitPin
+    test: SplitPin
 
     def matches(self, policy: LearningPolicy) -> bool:
         return (
@@ -119,7 +120,7 @@ class RulesCaptureSettings(ConfigArtifact):
 
 class RulesPatternSettings(ConfigArtifact):
     category: Category
-    train_sample: RulesSampleSettings
+    test_sample: RulesSampleSettings
     runtime: RulesRuntime
     agent: AgentSettings
     batching: PatternBatching = DEFAULT_PATTERN_BATCHING
@@ -137,7 +138,7 @@ class RulesConstructionSettings(ConfigArtifact):
 
 class RulesFinalizeSettings(ConfigArtifact):
     policy: LearningPolicy
-    train_sources: MergeSettings
+    test_sources: MergeSettings
     runtime: RulesRuntime
 
 
@@ -146,6 +147,7 @@ class RulesDedupSettings(RulesFinalizeSettings):
 
 
 class RulesFullFinalizeSettings(RulesFinalizeSettings):
+    grader: AgentSettings
     non_deny_controls: NonDenyControls = Field(default=(), exclude_if=lambda value: not value)
     inference_digest: Digest
     pattern_inference_digest: Digest | None = None
@@ -159,9 +161,9 @@ class RulesFullFinalizeSettings(RulesFinalizeSettings):
 
 class RulesEvalSettings(ConfigArtifact):
     policy: LearningPolicy
-    train_sources: MergeSettings
     test_sources: MergeSettings
     runtime: RulesRuntime
+    grader_inference_digest: Digest
 
 
 def _approved(config: RegisteredConfig) -> RegisteredRules:
@@ -197,6 +199,12 @@ def _pattern_agent(config: RegisteredConfig, approved: RegisteredRules) -> Agent
     return agent.model_copy(update={"model": model, "guide": PATTERN_GUIDE})
 
 
+def _grader(config: RegisteredConfig, approved: RegisteredRules) -> AgentSettings:
+    agent = _agent(config, approved)
+    name = approved.registration.grader_model or agent.model.model
+    return agent.model_copy(update={"model": agent.model.model_copy(update={"model": name}), "guide": GRADER_GUIDE})
+
+
 def _split_sources(config: TrainConfig | None, split: str) -> MergeSettings:
     if config is None or not config.sources:
         raise IntegrityError(f"No configured {split} sources")
@@ -205,21 +213,6 @@ def _split_sources(config: TrainConfig | None, split: str) -> MergeSettings:
 
 def rules_mappings() -> list[AssetsDefinition]:
     inputs = {"global_config": benchmark_registered_input()}
-
-    @asset(
-        key=mapping_key("rules_train_sample"),
-        group_name=RULES_SAMPLING_GROUP,
-        tags={"stage": "rules_train_sample"},
-        io_manager_key=RULES_CONFIG_IO,
-        dagster_type=mapping_type(RulesSampleSettings),
-        ins=inputs,
-    )
-    def train_sample_settings(global_config: RegisteredConfig) -> Output[RulesSampleSettings]:
-        rules = _approved(global_config).registration
-        return _output(RulesSampleSettings(
-            selection=rules.sample, sources=_split_sources(global_config.train, "train"),
-            required_categories=tuple(sorted(rules.categories)),
-        ))
 
     @asset(
         key=mapping_key("rules_test_sample"),
@@ -233,6 +226,7 @@ def rules_mappings() -> list[AssetsDefinition]:
         rules = _approved(global_config).registration
         return _output(RulesSampleSettings(
             selection=rules.sample, sources=_split_sources(global_config.test, "test"),
+            required_categories=tuple(sorted(rules.categories)),
         ))
 
     @asset(
@@ -248,12 +242,12 @@ def rules_mappings() -> list[AssetsDefinition]:
         approved = _approved(global_config)
         rules = approved.registration
         category = context.partition_key
-        sources = _split_sources(global_config.train, "train")
+        sources = _split_sources(global_config.test, "test")
         if category not in rules.categories or category not in sources.category_digests:
-            raise IntegrityError("Pattern partition must have approved train sources")
+            raise IntegrityError("Pattern partition must have approved test sources")
         return _output(RulesPatternSettings(
             category=category,
-            train_sample=RulesSampleSettings(
+            test_sample=RulesSampleSettings(
                 selection=rules.sample, sources=sources, required_categories=tuple(sorted(rules.categories)),
             ),
             runtime=rules.runtime,
@@ -297,8 +291,9 @@ def rules_mappings() -> list[AssetsDefinition]:
         approved = _approved(global_config)
         rules = approved.registration
         return _output(RulesFullFinalizeSettings(
-            policy=LearningPolicy.project(rules), train_sources=_split_sources(global_config.train, "train"),
+            policy=LearningPolicy.project(rules), test_sources=_split_sources(global_config.test, "test"),
             runtime=rules.runtime,
+            grader=_grader(global_config, approved),
             inference_digest=_agent(global_config, approved).inference_digest,
             non_deny_controls=rules.non_deny_controls,
             pattern_inference_digest=_pattern_agent(global_config, approved).inference_digest,
@@ -313,14 +308,16 @@ def rules_mappings() -> list[AssetsDefinition]:
         ins=inputs,
     )
     def eval_settings(global_config: RegisteredConfig) -> Output[RulesEvalSettings]:
-        rules = _approved(global_config).registration
+        approved = _approved(global_config)
+        rules = approved.registration
         return _output(RulesEvalSettings(
-            policy=LearningPolicy.project(rules), train_sources=_split_sources(global_config.train, "train"),
+            policy=LearningPolicy.project(rules),
             test_sources=_split_sources(global_config.test, "test"),
             runtime=rules.runtime,
+            grader_inference_digest=_grader(global_config, approved).inference_digest,
         ))
 
     return [
-        train_sample_settings, test_sample_settings, patterns_settings, construction_settings,
+        test_sample_settings, patterns_settings, construction_settings,
         finalize_settings, eval_settings,
     ]

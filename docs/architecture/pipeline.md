@@ -76,7 +76,7 @@ For the persisted result, select the producing **step** or the **run root**
 and open **Inputs / Outputs**. Rules runs report their materialized assets,
 partitions, available digests and counts. Evaluation reports exact matches,
 wrong matches, abstentions and evaluator errors separately: a successful
-Dagster run does not mean the rules matched every held-out row. When payload
+Dagster run does not mean the rules matched every test row. When payload
 capture is disabled, inspect the authorized pipeline evidence for row content.
 The `mlflow_run_trace_projection` sensor checks for terminal runs at a minimum
 interval of 15 seconds. Its first tick starts a new observation window; it
@@ -90,67 +90,66 @@ see [Loading pinned train and test splits](split-loading.md).
 
 The `dataset_load` group contains the `train`, `test`, and `dataset_merge`
 subgroups. `codebench/full_dataset` bundles the train and test members, which
-retain their separate asset keys and partitions. The rules
-branch learns from train and scores a frozen bundle on test. Running it does not
-require collection, relabeling, or approval of an existing review queue.
+retain their separate asset keys and partitions. Rules use only `test/merged_rows` for development and evaluation.
+This is same-snapshot performance, not independent holdout accuracy. The rules
+jobs do not select train, collection, labeling or review.
 The `rules` group contains sampling, patterns, construction, finalization,
 and evaluation subgroups.
 
 | Stage | Data available | Decision |
 | --- | --- | --- |
-| `rules_train_sample`, `rules_test_sample` | Their own persisted `train/merged_rows` or `test/merged_rows` | Materialize private, stratified discovery seeds and a fixed holdout. |
-| `patterns_capture` | Similarity-selected masked category seeds, plus read-only search of the complete pinned train corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all train and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. The proposed action enum is `ask` or `deny`. A verified pattern needs nonzero support, zero contradictions and zero unknowns. Only explicit counterexample search can return a reviewed `allow` row. |
-| `rules_construction` | Full pinned train for host replay; verified requirements, authorized sources, and positive masked witnesses for the model | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, then replay each effective draft on full train before it can earn a retention ID. All matches must agree on category, risk, severity and action. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
+| `rules_test_sample` | Complete test merge | Select private, stratified discovery seeds. The sample never limits verification or scoring. |
+| `patterns_capture` | Similarity-selected masked category seeds, plus read-only search of the complete pinned test corpus | The agent discovers the operation and proposes the query and reviewed decision. The host checks it across all test and reports support, contradictions and unknowns. Submission requires an earlier verified proposal in the same conversation and must add support. The proposed action enum is `ask` or `deny`. A verified pattern needs nonzero support, zero contradictions and zero unknowns. Only explicit counterexample search can return a reviewed `allow` row. |
+| `rules_construction` | Full pinned test for host replay; verified requirements, authorized sources, and positive masked witnesses for the model | Use a LangGraph session per verified requirement. Check synthetic positives against the structured requirement, preview guarded CEL, then replay each effective draft on full test before it can earn a retention ID. All matches must agree on category, risk, severity and action. Report which masked witnesses the retained drafts still miss to guide sibling rules for distinct forms. For a direct pipeline, require abstention after adding a preceding or following statement. Record unsupported forms instead of inferring a broader label. |
 | `rules_dedup` | Selected construction partitions | Group exact effective packages, including their fixtures and provenance, ignoring only the generated rule ID. Keep every candidate linked to its original requirement. |
-| `rules_finalize` | Selected constructions, their capture lineage, deduplication manifest, and the complete pinned `train/merged_rows` | Recompute requirement support, replay every effective package and its fixtures, and verify the surviving bundle together. Candidates must stay inside verified support, and the accepted candidates for a requirement must cover its support. Freeze one passing representative of each exact package. |
-| `rules_eval` | Frozen bundle, full train lineage metadata, and `rules_test_sample` | Score the fixed holdout only, using the entire train set to identify exact command overlap. Measure wrong predictions, abstentions, failures, coverage and exact-label accuracy. |
-| `rules_eval_report` | Held-out metrics and bounded evidence from that evaluation | Publish matched-only exactness and coverage, with examples of field disagreements and the rules responsible. Commands, predicates and agent prose stay private. |
+| `rules_finalize` | Captures, constructions, manifest and complete test merge | Recompute support. Independently grade each distinct effective package within its requirement, then replay its tests and every test row. Freeze a requirement only when its passing packages cover all its support. Recheck all survivors together. |
+| `rules_eval` | Frozen packages and complete test merge | Count each row once. Report exact four-field results, errors and abstentions. Bind the measurements to the full finalization, including regression cases. |
+| `rules_eval_report` | Metrics and bounded test evidence | Publish exactness and coverage. Keep commands, predicates and grader prose private. |
+| `rules_release` | Finalization, its evaluation and complete test merge | Require a fresh matching replay, zero wrong predictions and at least 5% correct coverage. Replay every rule and its regression cases independently. Publish the exact reviewed packages with their tests. |
 
-For a previously frozen benchmark use `rules-replay-checkpoint --digest SHA256`.
-The registered object store holds `rules-checkpoints/<digest>.json` (a
-`BenchmarkCheckpoint`) and the hash-addressed selection record. The job replays
-that bundle on the complete pinned train and test merges and publishes
-`codebench/rules_checkpoint_report`. It does not retrain the bundle or approve
-it for enforcement. The evaluator must match the manifest's executable digest.
-A replay worker can package that exact executable as `/opt/codebench/bin/bashguard-checkpoint`;
-otherwise it uses the registered Bashguard service with the requested digest.
-To package it, build `bashguard/Dockerfile.checkpoint` on top of the published
-`APP_IMAGE` with a context containing only `bashguard-http`. Supply its
-`RUNTIME_SHA256` and, for dynamically linked Linux builds, its `ELF_INTERPRETER`
-from `readelf -l`. The build verifies the executable digest and version. Benchmark and normal reports
-use the same scoring and HTML renderer. Older aggregate-only reports remain readable.
+Each grader starts a new conversation with the operation, observable boundary,
+decision, effective scope and CEL. It sees neither example commands nor the
+constructor's history or success counts. It must assess generality and supply
+an explanation, at least one synthetic positive and two different counterexamples.
+The host checks syntax, verifies positive scope and requires the native result
+for every case. A negative means that this particular rule must abstain; a
+sibling can legitimately cover it. A negative verdict rejects even a perfectly
+accurate candidate. Missing reviews and evaluator failures block freezing.
+The private finalization ledger records rejected candidates and replay evidence.
+If approved packages exceed the native 128-rule or 1 MiB limit, finalization
+adds whole requirements by the most new distinct test rows per additional rule,
+breaking ties by additional rows and then input order. The ledger lists deferred
+rules. Combined replay must reproduce every selected rule's individual hits.
+Release requires identical full-test receipt digests at freeze, evaluation
+and release, as well as an unchanged aggregate table.
 
-The trained cohort includes every selected training category, even if no
-learned rule survived for that category.
-
-The pattern guide, construction guide, finalization policy, and evaluator are pinned.
+The pattern guide, construction guide, grader policy, snippet library and evaluator are pinned.
 Native AST rules use one inspectable logical tree for both nested syntax and
 high-level call and pipeline facts. Construction applies `has(tree.DirectPipeline)`
 when a requirement covers only a direct pipeline as the whole script.
 After a finalization-policy change, rerun `rules-finalize` before scoring; the existing
-construction can be reused if its train and authoring pins still match.
+construction can be reused if its test and authoring pins still match.
 A successful batch response must match both the requested evaluator
 identity and the submitted bundle digest. The pipeline owns the data and scoring;
 [the internal Bashguard service](../../bashguard/HTTP.md) only parses and
 classifies the commands sent to it. Errors, including CEL syntax diagnostics,
 are learning feedback, not negative matches. A fixture expecting `other` means
-the rule must decline to label that example. Unresolved rows (including parse errors and insufficient evaluator evidence), wrong predictions,
-conflicts, and loss of evidenced hits block publication. If the analyzer cannot read a row,
-capture stops before calling the model. The row stays in the denominator. Any wrong prediction
-on frozen test triggers an audit of the agent evidence and train/test coherence; zero test
-predictions provide no transfer evidence. No authoring stage
-may consult the held-out report.
+the rule must decline to label that example. The only permitted input errors are
+native syntax rejections that happen before any rule runs. The analyzer and
+every replay must identify the same rejected inputs. Count them as errors
+in the full denominator. Other unresolved inputs, contradictions, lost hits
+and conflicts block certification.
 
 Run these manual jobs with `python -m codebench_pipeline.dataset_cli` in the
-worker: `rules-sample-train`, `patterns-capture --category CAT-N`,
-`rules-construct --category CAT-N`, `rules-finalize`, `rules-sample-test`, then
-`rules-eval`. Pattern capture and construction can be rerun independently per
+worker: `rules-sample-test`, `patterns-capture --category CAT-N`,
+`rules-construct --category CAT-N`, `rules-finalize`, `rules-eval`, then
+`rules-release`. Pattern capture and construction can be rerun independently per
 category. `rules-finalize` runs deduplication and finalization in the same job.
 The Data tab renders the producer's output contract. It shows structured
 objects and paginated record collections, with the storage schema as a fallback
 for older data. The pattern capture contains the specification, its reviewed
 decision, and separate row references for support, contradictions, and unknowns.
-Each reference opens the original row in the pinned train snapshot. A parse
+Each reference opens the original row in the pinned test snapshot. A parse
 unknown does not count as a negative result. Construction loads its category's
 capture as an asset input. Finalization also loads the capture partitions and
 rejects constructions made from a different capture.
@@ -189,7 +188,7 @@ review packets or `trace.json`. No model session is launched by the checker.
 
 Before reading the captured output, search the pinned category and propose
 conditions with witness IDs. The worker applies the deployed capturer's full
-train verifier. Then review the human and structured statements,
+test verifier. Then review the human and structured statements,
 their witnesses and actual MLflow calls. A batch passes only with at least one
 readable verified requirement, no readability defect and no confirmed missed
 condition with additional support, and no observed form coverage gap. Zero
@@ -216,7 +215,7 @@ evaluation, `3` waiting for judging replies. For paired trials, add
 The registered rules policy accepts `pattern_batching: {"rows_per_batch": 16,
 "parallel_batches": 32}` (the defaults). The byte limit can split a batch earlier.
 Each batch has its own conversation on a worker thread; all threads share the
-gateway's inference limit. The initial packet contains the category, train
+gateway's inference limit. The initial packet contains the category, test
 size and masked seed rows. Credential-like excerpts are withheld; their row
 IDs remain available. Neither the packet nor the tool schemas supply business
 forms or proposed conditions. Legacy form matchers are retained only to read
@@ -225,19 +224,26 @@ The agent can specify alternative complete sets of leading option tokens on
 one invocation. It must name the spellings itself. Ordering within a set may
 vary; extra option tokens or tokens on another invocation do not count.
 Repeating a rejected query and decision in a batch returns feedback without
-rescanning train. At submission the agent describes the operation in plain
-language. The version-2 requirement keeps that statement beside the verified
-predicate and receipt so the judge can compare scope. Version-1 statements
-retain their original mechanically rendered meaning.
+rescanning test. At submission the agent describes the operation in plain
+language. Version 3 keeps the statement beside the verified predicate and
+receipt, requires all matches to agree, and excludes `allow` proposals.
+Version-1 statements retain their original mechanically rendered meaning.
 The first tool call probes up to eight agent-authored conditions against seed
 witnesses the agent selects by number. An empty list is valid. For a witness
 mismatch the tool reports structural facts, including the actual lengths of
 calls with the proposed prefix, rather than suggesting a corrected query. A
-matching witness still requires a full-train receipt and separate submission.
+matching witness still requires a full-test receipt and separate submission.
 Seed probe feedback includes match counts, one matched counterexample per
 conflicting query and the IDs still available for submission in that batch.
-If an entire nonempty call repeats earlier probes, the agent can still verify
-a revised query individually or submit; repeated probes stop consuming turns.
+An entirely repeated seed call disables further seed probes in that batch.
+A repeated rejected probe or full-test query can change the next turn to
+offer only `grep_test` and `finish`. This happens at most once per batch,
+when no novel verified ID is awaiting submission and a verification turn
+remains after the search. The search can fall after the usual discovery cutoff.
+The agent chooses the search and any fresh proposal; ordinary tool availability
+then resumes even if the search input was invalid. Replaying a verified
+condition does not trigger the search. The turn budget and submission rules
+stay the same.
 Seed packets also group visible literal option tokens by their parsed call and
 show that call's enclosing syntax and attached redirects. The agent can author
 a `relation` over one invocation or a direct producer-to-consumer pipe. Tests
@@ -246,7 +252,11 @@ one invocation before `--`. A redirect on a different statement does not
 satisfy the test. Unresolved attachments and dynamic arguments remain unknown.
 When the agent combines a relation with a word prefix, both must match the
 same invocation (the producer for a pipe). Whole-command constraints such as
-`simple` and `pipeline` still apply to the entire script.
+`simple` and `pipeline` still apply to the entire script. `literal_only`
+requires static words in every call, including calls outside the selected
+invocation. A relation can constrain argument count, public tokens and lexical
+classes by zero-based position after the program. These are syntax facts;
+option ownership and utility semantics belong in the constructor's CEL.
 At submission the capturer distinguishes any unchecked assumption from its
 final claim. It supplies the verb phrase for “WHEN the command …”; the stored
 statement appends the verified decision. A malformed phrase can be corrected
@@ -265,11 +275,11 @@ Every claimed flag meaning cites a numbered passage, which the host records
 verbatim with the fetched page identity; otherwise
 the meaning is recorded as unknown. Search receipts, fetched pages and the
 seed-linked explanation are kept with the capture. A lookup failure supplies
-no documentation credit and does not prevent ungrounded train verification.
+no documentation credit and does not prevent ungrounded test verification.
 The manual is evidence about syntax and semantics; it supplies neither a
 policy decision nor a matcher. Older registrations without this field keep
 their original capture behavior.
-Full-train verification runs independently, and submission atomically checks
+Full-test verification runs independently, and submission atomically checks
 category-wide novelty. Persisted runs and numbered trace spans use input order,
 including when batches finish out of order.
 
@@ -280,9 +290,9 @@ Prompts, tool schemas and turn schedules are versioned with the application.
 The capture cycle reserves a submission opportunity after its last verification
 turn. An ordinary release is required before measuring a changed revision on
 the shared stack.
-`grep_train` accepts `uncovered_only: true` to omit the known positive rows
+`grep_test` accepts `uncovered_only: true` to omit the known positive rows
 of already retained requirements from discovery. Verification still scans the
-complete pinned train corpus, including those omitted rows.
+complete pinned test corpus, including those omitted rows.
 
 1. On an existing deployment, run
    `rules-register --migrate --runtime-version "$RUNTIME_VERSION" --guide-sha256 "$GUIDE_SHA256"`.
@@ -297,47 +307,27 @@ complete pinned train corpus, including those omitted rows.
    input; hash the exact file bytes you send. The policy supplies `categories`,
    `runtime` (`base_url`, `version`) and `prompt_guide` (`path: "guide.json"`,
    `sha256`) and optional `sample`: omit it or set `{"count": 200}` to take
-   up to 200 rows **per split, not per category**, or set `{"percent": 100}`
+   up to 200 test seeds across categories, or set `{"percent": 100}`
    for every row. Percentages must be greater than 0 and at most 100, and the
    resulting count rounds up. Supply only one mode. Split digest and row-count
-   fields are rejected. The CLI checks the guide and refreshes only
+   fields are rejected. Set `grader_model` to choose another model on the same
+   registered endpoint. By default the independent review uses the construction
+   model in a new conversation. Changing its inference settings requires a
+   new finalization. The CLI checks the guide and refreshes only
    `datasets/global_config`; it does not rewrite the dataset registration.
-2. Run `train-load --category <category>` for each configured train category
-   (for CAT-6-only train: `train-load --category CAT-6`), then `train-merge`,
-   then `rules-sample-train`. These commands use the same `--home`. The merge
-   and sample are unpartitioned. Run
-   `patterns-capture --category <category>` and
-   `rules-construct --category <category>` for each approved learning category,
-   then `rules-finalize`. Capture starts from its category's seeds but tests
-   each requirement on the full train merge. Construction sees only persisted
-   requirements and bounded evidence from capture. Finalization replays all
-   candidates on the full train merge. No learning job reads test.
-3. Run `test-load --category <category>` for **every** configured holdout
-   category, then `test-merge`, `rules-sample-test`, and `rules-eval`.
-   The merge, sample, evaluation and report are unpartitioned.
-   Test sampling does not filter by approved learning categories, so unseen
-   categories and `modify` gold labels are eligible. Each split has one
-   deterministic order: categories are interleaved by population, and within
-   each category the joint risk, severity and action strata are interleaved
-   the same way. Entries are spaced at the centers of equal-sized intervals
-   for each group, so a singleton normally appears near the middle rather
-   than at the front. Stable hashes of the original snapshot row IDs order
-   rows within each stratum, without changing their IDs. Count and percent
-   take prefixes of this same order, including at 100%. Train puts one row
-   from each approved capture category first and fails if any such category
-   is missing or the budget cannot cover them.
-4. Inspect `codebench/rules_eval` for the held-out metrics and
-   `codebench/rules_eval_report` for the standalone report. Neither is an
-   input to learning.
-
-Each sample is pinned to its source merge, selection policy, sampler version
-and selected row IDs; train also pins the approved capture categories.
-A changed merge, budget, sampler version or train capture category list requires rematerializing
-the affected sample; a changed train sample also requires recapturing approved
-categories, reconstructing rules and rerunning `rules-finalize` before evaluation. Changing only the
-test merge does not invalidate learning. Old captures and failed capture runs
-from before sampling cannot be reused. These are manual jobs: downstream jobs
-do not silently resample or fall back to full merges.
+2. For every configured test category, run `test-load --category <category>`,
+   then run `test-merge` and `rules-sample-test` once. Reuse an existing merge
+   with the same source pins. Set `snippet_library_sha256` to the digest from
+   `read_snippet_library()` to make the registered CEL library available.
+3. Run capture and construction for each approved category. The sample reserves
+   one row per selected category; a missing category or insufficient budget
+   fails. The remainder interleaves category and joint risk/severity/action
+   strata by population. Stable row hashes break ties. Changing the merge,
+   sampling policy, sampler or category list requires a fresh sample, capture
+   and construction. All categories, including `modify` rows, count at replay.
+4. Finalize, evaluate, inspect `codebench/rules_eval_report`, and release.
+   The release artifact contains the frozen bundle, per-rule packages and
+   independent reviews. It does not activate enforcement. These are manual jobs.
 
 The rules assets and their configuration mappers are grouped under `rules`.
 In their inspector, **Native evaluation scope** describes how Bashguard applies

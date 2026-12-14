@@ -12,7 +12,7 @@ import polars as pl
 from pydantic import Field, JsonValue, model_validator
 
 from codebench_pipeline.models import Digest
-from codebench_pipeline.rules_contracts import Labels
+from codebench_pipeline.rules_contracts import Gold
 from codebench_pipeline.typed_config import ConfigArtifact
 
 Short = Annotated[str, Field(min_length=1, max_length=600)]
@@ -24,15 +24,15 @@ Manuals = Callable[[str, tuple[str, ...]], tuple[str, ...]]
 
 class Witness(ConfigArtifact):
     id: str
-    gold: Labels
+    gold: Gold
     masked_command: str
     calls: tuple[dict[str, JsonValue], ...]
     direct_pipe: bool
 
 
 class Snapshot(ConfigArtifact):
-    split: Literal["train"]
-    train_digest: Digest
+    split: Literal["test"]
+    test_digest: Digest
     source_sha256: Digest
     rows: tuple[Witness, ...] = Field(min_length=1)
     batches: dict[str, tuple[str, ...]]
@@ -40,8 +40,8 @@ class Snapshot(ConfigArtifact):
     @model_validator(mode="after")
     def check_members(self):
         indexes = {r.id: i for i, r in enumerate(self.rows)}
-        if any(r.id != f"train:{self.train_digest}:{i}" for i, r in enumerate(self.rows)):
-            raise ValueError("Train rows must retain their pinned source order")
+        if any(r.id != f"test:{self.test_digest}:{i}" for i, r in enumerate(self.rows)):
+            raise ValueError("Test rows must retain their pinned source order")
         seen: set[str] = set()
         for batch, members in self.batches.items():
             if not members or len(set(members)) != len(members) or seen.intersection(members):

@@ -1,0 +1,6 @@
+!has(tree.DirectPipeline) ? [] :
+tree.DirectPipeline.Links.filter(l, has(l.From.Program) && l.From.Program == 'curl' &&
+  cel.bind(args, l.From.Args, args.size() > 0 && args.all(a, a.Static) &&
+    args[args.size()-1].LexicalClass == 'http_url' &&
+    args.filter(a, a.shortBundle('fsSL') || a.cliIs('--fail') || a.cliIs('--silent') ||
+      a.cliIs('--show-error') || a.cliIs('--location')).size() == args.size()-1))

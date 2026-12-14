@@ -1,0 +1,8 @@
+tree.Statements.filter(c, tree.Statements.size() == 1 && has(c.Program) && c.Program == 'sed' &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 && c.Redirects.size() == 0 &&
+  cel.bind(args, c.Args, args.size() >= 3 && args.all(a, a.Static) &&
+    (args[0].cliIs('-i') || args[0].cliIs('-ri') || args[0].cliIs('-Ei') || args[0].cliIs('--in-place')) &&
+    (args[1].cliIs('-e') || args[1].cliIs('--expression') ? args.size() >= 4 :
+      args[1].LexicalClass != 'option') &&
+    args.filter(a, a.LexicalClass == 'option').size() ==
+      (args[1].cliIs('-e') || args[1].cliIs('--expression') ? 2 : 1)))

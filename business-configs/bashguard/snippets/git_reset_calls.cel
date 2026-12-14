@@ -1,0 +1,5 @@
+snip_literal_sequence_calls.filter(c, has(c.Program) && c.Program == 'git' &&
+  (c.Args.size() == 2 || (c.Args.size() == 3 && !(c.Args[2].LexicalClass in ['option','empty','dash']))) &&
+  has(c.Args[0].PublicToken) && c.Args[0].PublicToken == 'reset' &&
+  (c.Args[1].cliIs('--hard') || c.Args[1].cliIs('--mixed') || c.Args[1].cliIs('--soft') ||
+   c.Args[1].cliIs('--merge') || c.Args[1].cliIs('--keep')))

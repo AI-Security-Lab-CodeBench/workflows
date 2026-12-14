@@ -33,6 +33,8 @@ class NativeWord(ConfigArtifact):
     raw: str
     value: str
     static: bool
+    public_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    lexical_class: str | None = Field(default=None, exclude_if=lambda value: value is None)
     separated_fields: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None)
     tagged: TaggedWord | None = Field(default=None, exclude_if=lambda value: value is None)
     path_layout: Literal["absolute_path", "authority_path"] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -68,6 +70,10 @@ class AnalysisRow(ConfigArtifact):
     id: str
     analysis: NativeAnalysis | None = None
     error: Diagnostic | None = None
+
+    @property
+    def parser_rejected(self) -> bool:
+        return self.error is not None and self.error.code == "invalid_command" and self.error.phase == "analyze"
 
     @model_validator(mode="after")
     def one_outcome(self) -> Self:
@@ -407,7 +413,7 @@ def require_bash_syntax(command: str, row_id: str, *, synthetic: bool = False) -
                 code="fixture_syntax", message="Synthetic fixture failed Bash syntax validation.",
             ))
         raise EvaluationError(Diagnostic(
-            code="masked_command_syntax", message=f"Masked train row {row_id} failed Bash syntax validation.",
+            code="masked_command_syntax", message=f"Masked test row {row_id} failed Bash syntax validation.",
         ))
 
 

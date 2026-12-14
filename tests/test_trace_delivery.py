@@ -20,7 +20,7 @@ _BATCH_LIMIT = 6 * 1024
 @op
 def capture_tools(context: OpExecutionContext) -> None:
     def tools(_: None) -> None:
-        for name in ("grep_train", "lookup_train_row", "verify_train", "submit_requirement", "finish", "abstain"):
+        for name in ("grep_test", "lookup_test_row", "verify_test", "submit_requirement", "finish", "abstain"):
             with tool_call(name, inputs={"masked_witness": "[MASKED]"}) as measured:
                 measured.output({"data": "résultat " * 140})
 
@@ -108,7 +108,7 @@ def test_large_trace_resumes_then_unblocks_next_run(
         children = stored[large_id]
         assert all(span.get("parentSpanId", root["spanId"]) in children for span in children.values())
         assert {span["name"] for span in children.values() if str(span["name"]).startswith("Tool: ")} == {
-            "Tool: grep_train", "Tool: lookup_train_row", "Tool: verify_train",
+            "Tool: grep_test", "Tool: lookup_test_row", "Tool: verify_test",
             "Tool: submit_requirement", "Tool: finish", "Tool: abstain",
         }
         with build_sensor_context(instance=instance, cursor=finished.cursor) as context:

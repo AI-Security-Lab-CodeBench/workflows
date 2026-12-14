@@ -1,0 +1,5 @@
+tree.Statements.filter(c, tree.Statements.size() == 1 && has(c.Program) && c.Program == 'sudo' &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 && c.Redirects.size() == 0 &&
+  c.Args.size() == 1 && c.Args[0].Static && cel.bind(a, c.Args[0],
+    (has(a.PublicToken) && a.PublicToken in ['sh','bash','dash','zsh','fish']) ||
+    a.cliIs('-i') || a.cliIs('-s') || a.cliIs('--login') || a.cliIs('--shell')))

@@ -12,11 +12,11 @@ def snapshot():
     labels = {"category": "CAT-1", "risk": "CAT-1.4", "severity": "high", "action": "ask"}
     texts = ["atlas export A", "atlas list A", "quill render A", "atlas export B", "quill render B",
              "atlas export A", "", "archive snapshot", "archive pending"]
-    rows = [{"id": f"train:{digest}:{i}", "gold": labels if i != 1 else {**labels, "action": "allow"},
+    rows = [{"id": f"test:{digest}:{i}", "gold": labels if i != 1 else {**labels, "action": "allow"},
              "masked_command": t, "calls": [{"program": t.split()[0], "option_words": []}] if t else [],
              "direct_pipe": False} for i, t in enumerate(texts)]
     return Snapshot.model_validate_json(json.dumps({
-        "split": "train", "train_digest": digest, "source_sha256": "b" * 64, "rows": rows,
+        "split": "test", "test_digest": digest, "source_sha256": "b" * 64, "rows": rows,
         "batches": {"CAT-1/1": [r["id"] for r in rows[:3]]},
     }))
 
@@ -75,7 +75,7 @@ def test_local_wave_from_discovery_to_blind_audit():
     check = repaired["history"][-1]["check"]
     assert check["fresh_ids"] == [3]  # the duplicate of a discovery seed cannot corroborate it
     assert check["unsearchable"] == 1
-    report = {"summary": {"train_digest": data.train_digest}, "results": records}
+    report = {"summary": {"test_digest": data.test_digest}, "results": records}
     measured = audit(data, report, judge, workers=2, chunk=3)
     claim = measured["claims"]["CAT-1/1:0"]
     assert claim["supported_on_known_rows"] and claim["probe_missed"] == [7]
@@ -104,7 +104,7 @@ def test_semantic_review_rejects_incidental_matches_and_audit_finds_unretrieved_
     # Evaluate a frozen provisionally supported artifact. The blind full screen can
     # find a differently labeled in-scope example even when neither regex retrieves it.
     results["CAT-1/1"][0]["status"] = "supported"
-    measured = audit(data, {"summary": {"train_digest": data.train_digest}, "results": results},
+    measured = audit(data, {"summary": {"test_digest": data.test_digest}, "results": results},
                      judge, workers=1, chunk=4)
     assert measured["claims"]["CAT-1/1:0"]["conflict_ids"] == [1]
     assert not measured["claims"]["CAT-1/1:0"]["supported_on_known_rows"]

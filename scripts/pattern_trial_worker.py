@@ -20,7 +20,7 @@ from codebench_pipeline.object_store import ObjectStore
 from codebench_pipeline.rules_contracts import EvaluationError
 from codebench_pipeline.rules_corpus import build_corpus
 from codebench_pipeline.rules_engine import BashguardClient
-from codebench_pipeline.rules_patterns import GrepTrainInput, PatternCapture, RequirementSpec, analyze_train
+from codebench_pipeline.rules_patterns import GrepTestInput, PatternCapture, RequirementSpec, analyze_test
 from codebench_pipeline.rules_patterns import _Search as PatternSearch  # pyright: ignore[reportPrivateUsage]
 from codebench_pipeline.rules_settings import RulesPatternSettings
 from codebench_pipeline.split_schema import SplitRowsTable
@@ -44,27 +44,27 @@ def inspect_capture(request: dict[str, Any]) -> dict[str, Any]:
             "capture": capture.model_dump(mode="json", exclude={"sources"}),
             "category": record.partition_key, "revision_tag": tagged_revision,
             "temperature": settings.agent.model.temperature,
-            "schema": RequirementSpec.model_json_schema(), "search_schema": GrepTrainInput.model_json_schema(),
+            "schema": RequirementSpec.model_json_schema(), "search_schema": GrepTestInput.model_json_schema(),
         }
 
     registry = DatasetRegistry(home)
     tables = DataFrameIOManager(storage=registry.storage("codebench"))
     tables.bind_object_store(ObjectStore.from_environment(tables.storage))
-    frame = tables.read_version(AssetReference(format="parquet", digest=capture.train_digest))
+    frame = tables.read_version(AssetReference(format="parquet", digest=capture.test_digest))
     if not isinstance(frame, pd.DataFrame):
-        raise ValueError("Pinned train is not a table")
-    train = build_corpus(SplitRowsTable.validate(frame), split="train", digest=capture.train_digest)
+        raise ValueError("Pinned test is not a table")
+    test = build_corpus(SplitRowsTable.validate(frame), split="test", digest=capture.test_digest)
     client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
-    search = PatternSearch(train, capture.category, analyze_train(client, train))
+    search = PatternSearch(test, capture.category, analyze_test(client, test))
     if "searches" in request:
         pages: dict[str, list[Any]] = {}
         for item in request["searches"]:
             pages[str(item["batch"])] = []
             for query in item["queries"]:
-                page = GrepTrainInput.model_validate_json(json.dumps({**query, "category": capture.category}))
+                page = GrepTestInput.model_validate_json(json.dumps({**query, "category": capture.category}))
                 evidence = search.grep(page.model_dump_json()).evidence
                 if evidence is None:
-                    raise ValueError("Missing train search evidence")
+                    raise ValueError("Missing test search evidence")
                 pages[str(item["batch"])].append(evidence)
         return pages
     covered = {row for requirement in capture.requirements for row in requirement.receipt.positive_ids}

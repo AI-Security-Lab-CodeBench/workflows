@@ -17,6 +17,9 @@ split graph. Risk labels are data, not partition keys.
 
 **Full datasets for downstream jobs:** use `train/merged_rows` for training
 and `test/merged_rows` for held-out evaluation. Each is one unpartitioned table.
+The [rules workflow](pipeline.md#teaching-bashguard-rules) is an exception:
+it uses the complete test snapshot for development and replay, so its score
+does not estimate performance on unseen data.
 The merge settings, full dataset bundle, and cross-category rules outputs are also unpartitioned. Consumers do not need
 to enumerate categories. Each merge requires every configured category in its
 own split, rejects missing or stale inputs, and never depends on the other split.

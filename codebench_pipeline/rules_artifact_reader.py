@@ -23,6 +23,7 @@ from codebench_pipeline.rules_contracts import (
     NativeRule,
 )
 from codebench_pipeline.rules_finalization import ConstructionDedup
+from codebench_pipeline.rules_grader import Grade
 from codebench_pipeline.rules_learning import CaptureResult
 from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_registration_config import (
@@ -135,7 +136,8 @@ _PUBLIC_FIELDS: Final[dict[type[BaseModel], frozenset[str]]] = {
     RulesPatternSettings: frozenset({"category", "runtime"}),
     RulesConstructionSettings: frozenset({"category", "runtime", "guide_sha256", "snippet_library"}),
     Snippet: frozenset({"id", "scope", "result"}),
-    RulesDedupSettings: frozenset({"policy", "train_sources", "runtime"}),
+    RulesDedupSettings: frozenset({"policy", "test_sources", "runtime"}),
+    Grade: frozenset({"verdict"}),
     AgentSettings: frozenset(),
     AgentRun: frozenset({"guide_sha256", "request_sha256", "status", "failures"}),
     Diagnostic: frozenset({"code", "phase", "rule_id", "field", "line", "column"}),

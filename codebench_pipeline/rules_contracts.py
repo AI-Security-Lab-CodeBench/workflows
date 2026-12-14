@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
@@ -14,6 +14,8 @@ Severity = Literal["critical", "high", "medium", "low"]
 Action = Literal["allow", "ask", "deny"]
 RuleAction = Literal["ask", "deny"]
 Split = Literal["train", "test"]
+MAX_BUNDLE_RULES: Final = 128
+MAX_BUNDLE_BYTES: Final = 1 << 20
 
 
 class _LabelAxes(ConfigArtifact):
@@ -91,7 +93,7 @@ class Package(ConfigArtifact):
 
 class Bundle(ConfigArtifact):
     version: Literal[1] = 1
-    rules: tuple[NativeRule, ...] = Field(min_length=1, max_length=128)
+    rules: tuple[NativeRule, ...] = Field(min_length=1, max_length=MAX_BUNDLE_RULES)
 
     @field_validator("rules")
     @classmethod
@@ -209,6 +211,14 @@ class EvaluatedRow(ConfigArtifact):
         return self.error is not None or "insufficient_tree_evidence" in self.reasons
 
     @property
+    def parser_rejected(self) -> bool:
+        """Native syntax rejection occurs before rule execution. It is still a scored error."""
+        return (
+            self.error is not None and self.error.code == "invalid_command" and self.error.phase == "evaluate"
+            and self.reasons == ("parse_error",) and not self.rule_ids and self.actual is None
+        )
+
+    @property
     def passed(self) -> bool:
         return (
             self.error is None and self.actual == self.expected
@@ -235,6 +245,21 @@ class EvaluationReceipt(ConfigArtifact):
     @property
     def fixtures_passed(self) -> bool:
         return all(row.passed for row in self.fixtures)
+
+    @property
+    def rejected_inputs(self) -> tuple[str, ...]:
+        return tuple(row.id for row in self.rows if row.parser_rejected)
+
+    def replay_errors(self, rejected_inputs: tuple[str, ...]) -> tuple[str, ...]:
+        """Every known parser rejection must remain a rejection; all other errors block."""
+        missing = set(rejected_inputs)
+        errors: list[str] = []
+        for row in self.rows:
+            if row.parser_rejected and row.id in missing:
+                missing.remove(row.id)
+            elif row.unresolved:
+                errors.append(row.id)
+        return tuple(dict.fromkeys([*errors, *sorted(missing)]))
 
     def gate_failure(self) -> Diagnostic | None:
         """Check the submitted fixtures and train safety without imposing a coverage threshold."""

@@ -15,7 +15,7 @@ def test_trial_measures_then_waits_for_in_session_judging(tmp_path: Path, monkey
             "request_model": "fixture", "response_model": "fixture", "temperature": 0}],
     }}}
     capture = {"runs": [{"status": "finished", "model": "fixture", "backend_revision": "fixture",
-                         "request_sha256": ["request"]}], "requirements": [], "train_digest": "train",
+                         "request_sha256": ["request"]}], "requirements": [], "test_digest": "test",
                "seeds": "seeds", "guide_sha256": "guide", "inference_digest": "inference"}
 
     def command(argv: list[str], payload: str = "") -> str:

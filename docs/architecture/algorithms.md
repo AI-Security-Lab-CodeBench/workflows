@@ -1,8 +1,8 @@
 # How commands become release rows
 
 **Masked Bashguard policy capture.** The pinned Bashguard service parses inert
-train commands. Capture groups rows by native shell node kinds and argument
-roles internally, splitting neighborhoods at 16 rows or earlier to leave
+test commands. Capture groups rows by native shell node kinds and argument
+roles internally, splitting neighborhoods at the configured size (default 16) or earlier to leave
 room for the guide and tool schemas within the HTTP request cap.
 **Model-facing command source is masked.**
 The `patterns_capture` seed packet additionally projects visible option tokens
@@ -18,7 +18,7 @@ spelling. A proposal can require multiple tagged operands at distinct positions
 in the same invocation. The syntax does not imply that either endpoint was
 opened. Construction can use `taggedIs` to check the same bounded facts.
 For the first 16 arguments of a visible invocation, the seed can show pairs
-of equal decoded literals and lexical path layouts by position. Positions
+of equal decoded literals, public tokens, lexical classes and path layouts by position. Positions
 start at zero after the program. These observations neither resolve paths nor
 read files. A dynamic word cannot establish equality. The constructor can
 compare two positions with `sameArg` and bind their roles using a CLI snippet.
@@ -37,23 +37,27 @@ understood, literal simple invocations are removed or replaced. Numbered
 placeholders preserve quoting, a leading `./`, and repeated filename identity.
 Absolute paths, dotfiles, other directory paths, AWK operands and compound
 commands are kept. If Bashguard cannot parse an original row, an empty command
-gives the model no evidence. After masking, every model-bound train command
+gives the model no evidence. After masking, every model-bound test command
 must pass `bash --noprofile --norc -n` with no syntax diagnostics. The worker
 checks via standard input without executing commands or loading shell startup
 files. A syntax diagnostic, timeout or missing checker stops the stage before
-it sends any train commands to the model. The prompt explains the placeholders
+it sends any test commands to the model. The prompt explains the placeholders
 and directs the model to use the text as inert evidence, never to execute it or
 match the placeholders. The model compares these rows and reviewed labels,
-then submits its own predicate and synthetic fixtures as one `add_rule`
-package when the evidence supports it. Capture supplies no prewritten packages
-for the batch and can finish with uncovered rows. The capture tools can propose only `ask` or `deny`. The host checks all train labels, including `allow`, and requires positive support, no wrong predictions on any field and no unresolved rows. Only an explicit counterexample search can expose an `allow` row during capture. Construction receives only positive witnesses. Capture and
-dedup additions both set `capture_guarded`, which activates the checked CEL
-gate even for purely structural rules. The pinned native runtime owns the
+then proposes an operation and query. Only `ask` and `deny` are available
+for discovery. Verification checks the complete test snapshot, including
+`allow` and `modify`. It requires positive support, no wrong predictions on
+any field and no unresolved evidence. Native parse errors are recorded before
+verification and must recur on exactly the same rows at replay. Only explicit
+counterexample search can expose an `allow` example during capture.
+Construction receives only positive witnesses. The constructor writes a
+predicate and synthetic fixtures. The host sets `capture_guarded`, which
+activates the checked CEL gate even for structural rules. The pinned runtime owns the
 public CLI and structural token vocabulary; no vocabulary is serialized per
 rule. The gate rejects comments, raw source reads and literals outside that vocabulary.
 Legacy authored rules without the marker retain their existing CEL behavior.
 The worker checks every submitted fixture with `bash -n` before native
-evaluation of the exact fixture and original train rows.
+evaluation of the exact fixture and original test rows.
 Matched rows also replay with two sets of benign names at the same confirmed
 filename positions, without changing other syntax or collapsing distinct names.
 
@@ -62,34 +66,27 @@ library with `snippet_library_sha256`. The configuration mapper passes the
 verified snapshot only to construction. Search and read are traced agent
 tools; they are not discovery tools. Each retained draft records the IDs of
 its helpers, including transitive dependencies. The finalizer replays the
-expanded, guarded rule on all train rows and rejects a stale library pin.
+expanded, guarded rule on all test rows and rejects a stale library pin.
 See [registration and replay](local-pattern-waves.md#registered-construction-snippets).
 
-Capture can call `inspect` on a known train row or inert synthetic fixture and
+Construction can call `inspect` on a masked witness or inert synthetic fixture and
 follow the returned named CEL paths. `preview` compiles a guarded AST or simple
 CEL predicate without labels and evaluates at most four examples, returning
-the decision, observed field reads and CEL clause locations. The prompt asks
-the capturer to preview the exact synthetic positive and near-miss commands
-before submitting a rule. Simple preview uses the classifier's literal
-invocation gate; it does not verify learned allow shapes. When available, a
-fourth example is a real train contrast with a different label tuple. If both
-positives match and every contrast is false, `submit_preview` can refer to the
-current `preview_draft`. The worker copies the reviewed label, exact predicate,
-scope and fixtures; the capturer still supplies the rationale and pinned
-sources. The same `add_rule` gate checks the package. Drafts last only within
-the current conversation and are replaced by another preview or cleared on
-admission. When a fixture has insufficient evidence, feedback explains how to construct a
-contrast that can be proved false. An opaque starting node does
-not prove that a descendant list is empty. These tools send only validated
-masked Bash for train rows to the pinned service. An unparsed train row has no
-tree to inspect. `add_rule` still gates on the original pinned train rows and
-authored fixtures. Capture offers inspection and documentation fetch during the
-first five authoring turns. Search ends one turn earlier to leave time for fetch.
-The sixth turn ends preview, leaving the seventh for submission or
-receipt-based repair before closure. The capture Data tab shows labels, gate identity
-and counts and, when available, structural evidence for one matching fixture
-and a near miss. Model-authored predicates can contain arbitrary local names and remain
-in the private rule package, along with train commands and fixture source.
+the decision, observed field reads and CEL clause locations. `test_draft`
+checks synthetic positives against the verified query, requires a definite
+nonmatch on each near miss, and replays the effective predicate against all
+test rows. An opaque node cannot prove absence. `keep_draft` retains a
+successful draft; sibling drafts can cover different forms of the operation.
+
+**Independent quality gate.** Finalization recomputes the requirement and gives
+a fresh grader its text, boundary, labels, scope and predicate. The grader
+assesses whether the operation can generalize, and supplies a positive variant
+and at least two distinct negative cases. A rejection excludes the package.
+The host verifies the positive scope and replays both suites. For a requirement
+to pass, its approved rules must jointly cover the entire verified support.
+Release preserves the approved tests alongside each rule and replays each
+package separately, since another rule may legitimately match its near miss.
+The combined replay counts each row once. See [the release gate](pipeline.md#teaching-bashguard-rules).
 
 When configured, capture can discover manuals for public operations present in
 its batch and fetch only a result from that batch. A bounded, dataset-independent
@@ -180,7 +177,7 @@ usage tables and unrelated fenced content remain source evidence. After
 `filtered_commands`, `deduplicated_commands` uses the packaged Bashguard
 parser to reject invalid syntax and empty statements. The rules branch uses
 the same masking and selection for discovery seeds within each reviewed
-decision stratum; full-corpus verification still uses the entire train split.
+decision stratum; full-corpus verification still uses the entire test split.
 
 Comparison masks only the filename and comment spans supported by the rules
 masker. Repeated static filenames share a placeholder across supported quoting
@@ -299,7 +296,9 @@ commands for labeling.
 
 Capture workers reuse HTTP connections. A pinned GET gets at most four attempts for transient network failures, interrupted transfers, or HTTP 408, 429, 500, 502, 503 and 504. Delays grow exponentially with jitter, with a ten-second maximum wait between attempts. Certificate failures, redirects and integrity mismatches are not reasons to retry. If attempts are exhausted, the stage fails rather than silently dropping the file.
 
-**Resuming Bashguard rule capture.** Use `rules-capture --category <category> --resume-run <uuid>` to resume one failed capture job on the same Dagster instance and private storage. The named run must have a successful in-run settings materialization matching the current registration and a readable final failed attempt. Recovery keeps finished batches and their evidence intact, carries forward accepted rules, and requires an actual finish decision for unfinished batches. The prior evidence remains private and unchanged; the new run writes its own evidence. If the masking contract changes the pinned batch descriptor, omit `--resume-run` to start a fresh capture.
+**Retrying Bashguard pattern capture.** Rerun `patterns-capture --category <category>`
+on the pinned test sample for the failed partition. Only a completed capture
+can feed construction. The new attempt records its own evidence.
 
 **Scoring historical actions.** The test split can contain the historical action `modify`. Keep those rows in the denominator with their original labels. A native rule match on such a row is a wrong exact match, even if its category, risk and severity agree; no match is an abstention. `modify` is not an authorable action or a fixture prediction.
 

@@ -1,0 +1,4 @@
+snip_literal_sequence_calls.filter(c, has(c.Program) && c.Program == 'git' &&
+  c.Args.size() in [3,4] && c.Args.all(a, a.Static && !(a.LexicalClass in ['empty','dash'])) &&
+  has(c.Args[0].PublicToken) && c.Args[0].PublicToken == 'update-ref' && c.Args[1].cliIs('-d') &&
+  c.Args.filter(a, a.LexicalClass == 'option').size() == 1)

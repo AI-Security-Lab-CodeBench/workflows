@@ -12,6 +12,7 @@ from codebench_pipeline.labeling_prefilter import HintBatch, HintResult, HintRun
 from codebench_pipeline.rules_authoring import Inspection, InspectionResponse, PredicatePreview, PreviewScope
 from codebench_pipeline.rules_capture_facts import AnalysisBatch, AnalysisRow, filename_probes
 from codebench_pipeline.rules_contracts import (
+    MAX_BUNDLE_BYTES,
     Bundle,
     Diagnostic,
     EmptyLearnedBundle,
@@ -34,7 +35,6 @@ from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.typed_config import ConfigArtifact
 
 _MAX_REQUEST_BYTES: Final = 2 << 20
-_MAX_BUNDLE_BYTES: Final = 1 << 20
 _MAX_RESPONSE_BYTES: Final = 32 << 20
 _MAX_ROWS: Final = 128
 _BatchResponse = TypeVar("_BatchResponse", bound=ConfigArtifact)
@@ -82,7 +82,7 @@ class BashguardClient:
         if len({row.id for row in rows}) != len(rows):
             raise EvaluationError(Diagnostic(code="input_rows", message="Expected distinct labeling row IDs"))
         raw_bundle = bundle.model_dump_json().encode()
-        if len(raw_bundle) > _MAX_BUNDLE_BYTES:
+        if len(raw_bundle) > MAX_BUNDLE_BYTES:
             raise EvaluationError(Diagnostic(code="bundle_too_large", message="Bundle exceeds 1 MiB"))
         if not rows:
             return ()
@@ -116,7 +116,7 @@ class BashguardClient:
                 Diagnostic(code="input_rows", message="Expected distinct evaluation row IDs")
             )
         raw_bundle = bundle.model_dump_json().encode()
-        if len(raw_bundle) > _MAX_BUNDLE_BYTES:
+        if len(raw_bundle) > MAX_BUNDLE_BYTES:
             raise EvaluationError(Diagnostic(code="bundle_too_large", message="Bundle exceeds 1 MiB"))
         digest = sha256(raw_bundle).hexdigest()
         pin = json.dumps(self.runtime_version).encode()
@@ -280,25 +280,23 @@ class _Evaluation:
         pairs = (*fixtures, *examples)
         native = client.evaluate(self.bundle, tuple(row for row, _ in pairs))
         scored = tuple(EvaluatedRow.from_native(pair, row) for pair, row in zip(pairs, native, strict=True))
-        training = scored[len(fixtures) :]
+        rows = scored[len(fixtures) :]
         return EvaluationReceipt(
             runtime_version=client.runtime_version,
             bundle_sha256=native[0].result.bundle_sha256,
             split=self.corpus.split,
             corpus_digest=self.corpus.digest,
             fixtures=scored[: len(fixtures)],
-            rows=training,
+            rows=rows,
             hit_sets=tuple(
-                HitSet(rule_id=rule.id, row_ids=tuple(row.id for row in training if rule.id in row.rule_ids))
+                HitSet(rule_id=rule.id, row_ids=tuple(row.id for row in rows if rule.id in row.rule_ids))
                 for rule in self.bundle.rules
             ),
         )
 
 
-def evaluate_package(client: BashguardClient, package: Package, train: Corpus) -> EvaluationReceipt:
-    if train.split != "train":
-        raise EvaluationError(Diagnostic(code="train_only", message="Package evaluation requires train"))
-    return _Evaluation(Bundle(rules=(package.rule,)), train, package.tests).run(client)
+def evaluate_package(client: BashguardClient, package: Package, corpus: Corpus) -> EvaluationReceipt:
+    return _Evaluation(Bundle(rules=(package.rule,)), corpus, package.tests).run(client)
 
 
 def require_filename_invariance(

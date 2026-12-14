@@ -10,7 +10,6 @@ from dagster import (
     AssetSelection,
     DataVersion,
     Failure,
-    MetadataValue,
     Output,
     PythonObjectDagsterType,
     asset,
@@ -32,36 +31,35 @@ from codebench_pipeline.rules_artifacts import (
     RULES_METRICS_TYPE,
     FinalizedRules,
     RulesMetricsTable,
-    aggregate_holdout,
-    holdout_chart,
+    aggregate_metrics,
     record_rules_evidence,
 )
 from codebench_pipeline.rules_capture_grounding import CaptureGrounding
-from codebench_pipeline.rules_checkpoint import (
-    rules_checkpoint_eval,
-    rules_checkpoint_report,
-    rules_checkpoint_train,
-)
 from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Construction, construct_rules
 from codebench_pipeline.rules_corpus import Corpus
-from codebench_pipeline.rules_engine import BashguardClient, evaluate_corpus, freeze_learned_bundle
+from codebench_pipeline.rules_engine import (
+    BashguardClient,
+    evaluate_corpus,
+    evaluate_package,
+    freeze_learned_bundle,
+)
 from codebench_pipeline.rules_finalization import (
     FINALIZATION_POLICY_VERSION,
     ConstructionDedup,
     deduplicate_constructions,
     verify_rules,
 )
-from codebench_pipeline.rules_metrics import TrainFingerprint, score_holdout
+from codebench_pipeline.rules_grader import GRADER_DIGEST, GRADER_POLICY
+from codebench_pipeline.rules_metrics import score_test
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE_DIGEST, PatternCapture, capture_patterns
 from codebench_pipeline.rules_registration_config import SplitPin
 from codebench_pipeline.rules_report_asset import rules_eval_report
 from codebench_pipeline.rules_report_examples import report_evidence
 from codebench_pipeline.rules_sample_assets import (
     current_merge_digest,
-    require_frozen_train_source,
+    require_frozen_test_source,
     require_sample,
     rules_test_sample,
-    rules_train_sample,
     sample_input,
     sample_scope,
     sources_digest,
@@ -88,7 +86,7 @@ _DEDUP_KEY: Final = AssetKey(["codebench", "rules_dedup"])
 _FINAL_KEY: Final = AssetKey(["codebench", "rules_finalize"])
 _PATTERNS_KEY: Final = AssetKey(["codebench", "patterns_capture"])
 _CONSTRUCTION_KEY: Final = AssetKey(["codebench", "rules_construction"])
-_TRAIN_KEY: Final = AssetKey(["train", "merged_rows"])
+_TEST_KEY: Final = AssetKey(["test", "merged_rows"])
 _PATTERNS_TYPE: Final = mapping_type(PatternCapture)
 _PATTERN_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesPatternInputs")
 _CONSTRUCTION_TYPE: Final = mapping_type(Construction)
@@ -113,9 +111,9 @@ def _agent(
     )
 
 
-def _full_train_input() -> AssetIn:
+def _full_test_input() -> AssetIn:
     return AssetIn(
-        key=_TRAIN_KEY, dagster_type=mapping_type(Corpus), input_manager_key="rules_corpus_input",
+        key=_TEST_KEY, dagster_type=mapping_type(Corpus), input_manager_key="rules_corpus_input",
     )
 
 
@@ -129,20 +127,20 @@ def _full_train_input() -> AssetIn:
     dagster_type=_PATTERNS_TYPE,
     ins={
         "settings": mapped_input("patterns_capture", RulesPatternSettings),
-        "sample": sample_input("train"),
-        "train": _full_train_input(),
+        "sample": sample_input("test"),
+        "test": _full_test_input(),
     },
 )
 def patterns_capture(
-    context: AssetExecutionContext, settings: RulesPatternSettings, sample: RulesSample, train: Corpus,
+    context: AssetExecutionContext, settings: RulesPatternSettings, sample: RulesSample, test: Corpus,
 ) -> Output[PatternCapture]:
-    """Discover requirements from seeds and independently search the complete merged train."""
+    """Discover requirements from seeds and independently search the complete merged test."""
     require_sample(
-        context.instance, sample, "train", settings.train_sample.sources, settings.train_sample.selection,
-        required_categories=settings.train_sample.required_categories,
+        context.instance, sample, "test", settings.test_sample.sources, settings.test_sample.selection,
+        required_categories=settings.test_sample.required_categories,
     )
-    if train.split != "train" or train.digest != sample.source_digest:
-        raise IntegrityError("Capture seeds and full train must identify the same snapshot")
+    if test.split != "test" or test.digest != sample.source_digest:
+        raise IntegrityError("Capture seeds and full test must identify the same snapshot")
     client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
     if settings.category != context.partition_key:
         raise IntegrityError("Pattern settings do not agree with their partition")
@@ -155,7 +153,7 @@ def patterns_capture(
         ))
     with graph_log(context.log.info, environment):
         result = capture_patterns(
-            train, sample, settings.category, client,
+            test, sample, settings.category, client,
             _agent(context, settings.agent, PATTERN_GUIDE_DIGEST, pattern_capture=True),
             settings.agent.inference_digest, settings.batching, grounding=grounding,
         )
@@ -165,8 +163,8 @@ def patterns_capture(
     return Output(result, data_version=DataVersion(fingerprint(result.model_dump_json())), metadata={
         "requirements": len(result.requirements),
         "verified requirements": sum(req.receipt.status == "verified" for req in result.requirements),
-        "Train rows": result.train_rows,
-        "Train digest": result.train_digest,
+        "Test rows": result.test_rows,
+        "Test digest": result.test_digest,
     })
 
 
@@ -181,28 +179,28 @@ def patterns_capture(
     ins={
         "settings": mapped_input("rules_construction", RulesConstructionSettings),
         "capture": AssetIn(key=_PATTERNS_KEY, dagster_type=_PATTERNS_TYPE),
-        "train": _full_train_input(),
+        "test": _full_test_input(),
     },
 )
 def rules_construction(
-    context: AssetExecutionContext, settings: RulesConstructionSettings, capture: PatternCapture, train: Corpus,
+    context: AssetExecutionContext, settings: RulesConstructionSettings, capture: PatternCapture, test: Corpus,
 ) -> Output[Construction]:
     """Author and preview rule packages for verified requirements using their masked witnesses."""
     if (
         settings.category != context.partition_key or settings.category != capture.category
         or capture.parser_version != settings.runtime.version
         or capture.guide_sha256 != PATTERN_GUIDE_DIGEST
-        or capture.train_digest != current_merge_digest(context.instance, "train")
+        or capture.test_digest != current_merge_digest(context.instance, "test")
         or not capture.uses_command_similarity(settings.command_similarity)
     ):
-        raise IntegrityError("Requirements disagree with the category, parser, current train or seed selection")
+        raise IntegrityError("Requirements disagree with the category, parser, current test or seed selection")
     environment: Callable[[str], str] = context.resources.rules_model_environment
     with graph_log(context.log.info, environment):
         result = construct_rules(
             capture, sha256(capture.model_dump_json().encode()).hexdigest(),
             BashguardClient(settings.runtime.base_url, settings.runtime.version),
             _agent(context, settings.agent, settings.guide_sha256), settings.agent.inference_digest,
-            train, settings.snippet_library,
+            test, settings.snippet_library,
         )
     if any(decision.run.status != "finished" or decision.finish is None for decision in result.decisions):
         digest = record_rules_evidence(context, result)
@@ -211,7 +209,7 @@ def rules_construction(
         "requirements": len(result.decisions),
         "implemented requirements": sum(bool(decision.candidates) for decision in result.decisions),
         "candidate rules": sum(len(decision.candidates) for decision in result.decisions),
-        "Train digest": capture.train_digest,
+        "Test digest": capture.test_digest,
     })
 
 
@@ -266,11 +264,11 @@ def rules_dedup(
     group_name=RULES_FINALIZATION_GROUP,
     tags={"stage": "rules_finalize"},
     io_manager_key=RULES_CONFIG_IO,
-    required_resource_keys={RULES_CONFIG_IO},
+    required_resource_keys={RULES_CONFIG_IO, "rules_model_environment"},
     dagster_type=_FINAL_TYPE,
     ins={
         "settings": mapped_input("rules_finalize", RulesFullFinalizeSettings),
-        "train": _full_train_input(),
+        "test": _full_test_input(),
         "patterns": AssetIn(
             key=_PATTERNS_KEY, dagster_type=_PATTERN_INPUTS_TYPE, partition_mapping=AllPartitionMapping(),
             input_manager_key="rules_pattern_inputs",
@@ -282,17 +280,17 @@ def rules_dedup(
 def rules_finalize(
     context: AssetExecutionContext,
     settings: RulesFullFinalizeSettings,
-    train: Corpus,
+    test: Corpus,
     patterns: dict[str, PatternCapture | None],
     constructions: dict[str, Construction | None],
     dedup: ConstructionDedup,
 ) -> Output[FinalizedRules]:
-    """Verify candidates and the surviving bundle on the complete pinned train, then freeze it."""
+    """Verify candidates and the surviving bundle on the complete pinned test, then freeze it."""
     if (
-        train.split != "train" or train.category_sources_digests != settings.train_sources.category_digests
-        or train.digest != current_merge_digest(context.instance, "train")
+        test.split != "test" or test.category_sources_digests != settings.test_sources.category_digests
+        or test.digest != current_merge_digest(context.instance, "test")
     ):
-        raise IntegrityError("Full train disagrees with the pinned training lineage")
+        raise IntegrityError("Full test disagrees with the pinned test lineage")
     builds = _selected_constructions(settings, constructions)
     for build in builds:
         category = build.capture.category
@@ -300,8 +298,8 @@ def rules_finalize(
         if capture is None or capture != build.capture:
             raise IntegrityError(f"Construction disagrees with the persisted pattern capture: {category}")
         if (
-            build.capture.train_digest != train.digest
-            or build.capture.train_rows != len(train.rows) or build.runtime_version != settings.runtime.version
+            build.capture.test_digest != test.digest
+            or build.capture.test_rows != len(test.rows) or build.runtime_version != settings.runtime.version
             or build.capture.parser_version != settings.runtime.version or build.guide_sha256 != settings.policy.guide_sha256
             or build.authoring_sha256 != CONSTRUCTION_PROMPT_DIGEST
             or build.snippet_library_sha256 != settings.policy.snippet_library_sha256
@@ -311,133 +309,145 @@ def rules_finalize(
             or build.inference_digest != settings.inference_digest
             or build.capture_digest != sha256(build.capture.model_dump_json().encode()).hexdigest()
         ):
-            raise IntegrityError(f"Construction disagrees with pinned train, guide, or runtime: {category}")
-        require_frozen_train_source(
-            context.instance, build.capture.seeds, settings.train_sources, settings.policy.categories,
+            raise IntegrityError(f"Construction disagrees with pinned test, guide, or runtime: {category}")
+        require_frozen_test_source(
+            context.instance, build.capture.seeds, settings.test_sources, settings.policy.categories,
         )
-    finalized = verify_rules(BashguardClient(settings.runtime.base_url, settings.runtime.version), train, builds, dedup,
-                             non_deny_controls=settings.non_deny_controls)
-    digest = record_rules_evidence(context, finalized.evidence)
-    if not finalized.can_freeze:
-        raise Failure(
-            "Final bundle does not pass full train replay",
-            metadata={
-                RULES_EVIDENCE_DIGEST: digest, "Train input errors": len(finalized.evidence.input_errors),
-                "Rules losing evidenced hits": len(finalized.evidence.missing_rule_ids),
-                "Train rows": len(train.rows),
-            },
+    client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
+    grader = _agent(context, settings.grader, GRADER_DIGEST)
+    with graph_log(context.log.info, context.resources.rules_model_environment):
+        final = verify_rules(
+            client, test, builds, dedup, grader=grader, non_deny_controls=settings.non_deny_controls,
         )
-    bundle = freeze_learned_bundle(finalized.packages)
-    receipt = finalized.evidence.combined
-    pins = LearningPins(
-        **settings.policy.model_dump(), train=SplitPin(digest=train.digest, row_count=len(train.rows)),
+    digest = record_rules_evidence(context, final.evidence)
+    if not final.can_freeze:
+        raise Failure("Final bundle does not pass full test replay or grading", metadata={RULES_EVIDENCE_DIGEST: digest})
+    bundle = freeze_learned_bundle(final.packages)
+    selected = {rule.id for rule in bundle.rules}
+    checks = [check for requirement in final.evidence.requirements for check in requirement.checks]
+    result = FinalizedRules(
+        pins=LearningPins(**settings.policy.model_dump(), test=SplitPin(digest=test.digest, row_count=len(test.rows))),
+        bundle=bundle, bundle_sha256=final.evidence.combined.bundle_sha256,
+        replay_digest=sha256(final.evidence.combined.model_dump_json().encode()).hexdigest(),
+        packages=final.packages, rejected_inputs=final.evidence.rejected_inputs,
+        reviews={c.rule_id: c.review for c in checks if c.rule_id in selected and c.review is not None},
+        test_sources_digest=sources_digest(settings.test_sources), pattern_guide_sha256=PATTERN_GUIDE_DIGEST,
+        construction_prompt_sha256=CONSTRUCTION_PROMPT_DIGEST, grader_policy_sha256=GRADER_POLICY,
+        grader_inference_digest=settings.grader.inference_digest,
+        finalization_policy_version=FINALIZATION_POLICY_VERSION,
     )
-    return Output(
-        FinalizedRules(
-            pins=pins, bundle=bundle, bundle_sha256=receipt.bundle_sha256, train_scope="full",
-            training=TrainFingerprint.from_corpus(train, categories=pins.categories),
-            train_evidence=report_evidence(receipt, bundle),
-            train_sources_digest=sources_digest(settings.train_sources),
-            pattern_guide_sha256=PATTERN_GUIDE_DIGEST, construction_prompt_sha256=CONSTRUCTION_PROMPT_DIGEST,
-            finalization_policy_version=FINALIZATION_POLICY_VERSION,
-        ),
-        metadata={
-            "rules": len(bundle.rules), "bundle digest": receipt.bundle_sha256, "Train digest": pins.train.digest,
-            "Train rows": pins.train.row_count, RULES_EVIDENCE_DIGEST: digest,
-            "Train input errors": len(finalized.evidence.input_errors),
-            "Accepted requirements": sum(item.status == "accepted" for item in finalized.evidence.requirements),
-            "Rejected requirements": sum(item.status == "rejected" for item in finalized.evidence.requirements),
-            "Train exact": sum(row.passed for row in receipt.rows),
-        },
-    )
+    return Output(result, data_version=DataVersion(fingerprint(result.model_dump_json())), metadata={
+        "rules": len(bundle.rules), "bundle digest": result.bundle_sha256, "Test digest": test.digest,
+        "Test rows": len(test.rows), "Test input errors": len(result.rejected_inputs),
+        "Rejected candidates": sum(c.diagnostic is not None for c in checks),
+        "Deferred by bundle limits": len(final.evidence.deferred_rule_ids),
+        "Regression cases": sum(len(p.tests) for p in result.packages),
+        "Test exact": sum(row.passed for row in final.evidence.combined.rows), RULES_EVIDENCE_DIGEST: digest,
+    })
+
+
+def _check_pins(
+    context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
+) -> None:
+    if finalized.finalization_policy_version != FINALIZATION_POLICY_VERSION:
+        raise IntegrityError("Frozen bundle uses an outdated finalization policy; rerun rules-finalize")
+    if (
+        not finalized.pins.matches(settings.policy) or test.split != "test"
+        or test.digest != current_merge_digest(context.instance, "test")
+        or finalized.pins.test != SplitPin(digest=test.digest, row_count=len(test.rows))
+        or test.category_sources_digests != settings.test_sources.category_digests
+        or finalized.test_sources_digest != sources_digest(settings.test_sources)
+        or finalized.pattern_guide_sha256 != PATTERN_GUIDE_DIGEST
+        or finalized.construction_prompt_sha256 != CONSTRUCTION_PROMPT_DIGEST
+        or finalized.grader_policy_sha256 != GRADER_POLICY
+        or finalized.grader_inference_digest != settings.grader_inference_digest
+    ):
+        raise IntegrityError("Final bundle disagrees with the pinned learning lineage")
+
+
+def _eval_inputs() -> dict[str, AssetIn]:
+    return {
+        "settings": mapped_input("rules_eval", RulesEvalSettings),
+        "test": _full_test_input(),
+        "finalized": AssetIn(key=_FINAL_KEY, dagster_type=_FINAL_TYPE),
+    }
 
 
 @asset(
-    key=RULES_EVAL_KEY,
-    group_name=RULES_EVALUATION_GROUP,
-    tags={"stage": "rules_eval"},
-    io_manager_key=TRAIN_TABLE_IO,
-    required_resource_keys={RULES_CONFIG_IO},
-    dagster_type=RULES_METRICS_TYPE,
-    deps=[_TRAIN_KEY],
-    ins={
-        "settings": mapped_input("rules_eval", RulesEvalSettings),
-        "sample": sample_input("test"),
-        "finalized": AssetIn(key=_FINAL_KEY, dagster_type=_FINAL_TYPE),
-    },
+    key=RULES_EVAL_KEY, group_name=RULES_EVALUATION_GROUP, tags={"stage": "rules_eval"},
+    io_manager_key=TRAIN_TABLE_IO, required_resource_keys={RULES_CONFIG_IO}, dagster_type=RULES_METRICS_TYPE,
+    ins=_eval_inputs(),
 )
 def rules_eval(
-    context: AssetExecutionContext,
-    settings: RulesEvalSettings,
-    sample: RulesSample,
-    finalized: FinalizedRules,
+    context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
 ) -> Output[DataFrame[RulesMetricsTable]]:
-    """Evaluate a frozen bundle on held-out data without model calls or reading train rows."""
-    if (
-        not finalized.pins.matches(settings.policy) or finalized.training.digest != finalized.pins.train.digest
-        or finalized.training.categories != finalized.pins.categories
-    ):
-        raise IntegrityError("Final bundle disagrees with the pinned learning lineage")
-    test_pin = require_sample(context.instance, sample, "test", settings.test_sources, settings.policy.sample)
-    if finalized.train_scope == "sample":
-        train_source = require_frozen_train_source(
-            context.instance, finalized.pins.train, settings.train_sources, settings.policy.categories,
-        )
-    else:
-        if finalized.finalization_policy_version != FINALIZATION_POLICY_VERSION:
-            raise IntegrityError("Frozen bundle uses an outdated finalization policy; rerun rules-finalize")
-        train_source = current_merge_digest(context.instance, "train")
-        if (
-            finalized.pins.train.digest != train_source
-            or finalized.train_sources_digest != sources_digest(settings.train_sources)
-            or finalized.pattern_guide_sha256 != PATTERN_GUIDE_DIGEST
-            or finalized.construction_prompt_sha256 != CONSTRUCTION_PROMPT_DIGEST
-        ):
-            raise IntegrityError("Frozen bundle does not match the current full train or authoring policy")
-    if train_source == sample.source_digest or finalized.pins.train.digest == test_pin.digest:
-        raise IntegrityError("Holdout evaluation requires distinct train and test snapshots")
-    receipt = evaluate_corpus(
-        BashguardClient(settings.runtime.base_url, settings.runtime.version), finalized.bundle, sample.corpus
-    )
+    """Measure exact four-field predictions on every test row, including errors in the denominator."""
+    _check_pins(context, settings, test, finalized)
+    receipt = evaluate_corpus(BashguardClient(settings.runtime.base_url, settings.runtime.version), finalized.bundle, test)
     if receipt.bundle_sha256 != finalized.bundle_sha256:
-        raise IntegrityError("Scored bundle differs from the frozen training bundle")
-    metrics = score_holdout(receipt, finalized.training)
-    record_rules_evidence(context, receipt)
-    table = aggregate_holdout(metrics)
+        raise IntegrityError("Scored bundle differs from the frozen bundle")
+    replay_digest = record_rules_evidence(context, receipt)
+    metrics = score_test(receipt)
+    table = aggregate_metrics(metrics)
     table.attrs["test_evidence"] = report_evidence(receipt, finalized.bundle).model_dump(mode="json")
-    if finalized.train_evidence is not None:
-        table.attrs["train_evidence"] = finalized.train_evidence.model_dump(mode="json")
-    return Output(
-        table,
-        metadata={
-            "Outcome distribution": MetadataValue.md(holdout_chart(metrics)),
-            "Held-out support": metrics.overall.support,
-            "Exact matches": metrics.overall.correct,
-            "Wrong matches": metrics.overall.wrong,
-            "Abstentions": metrics.overall.abstain,
-            "Evaluator errors": metrics.overall.error,
-            "Bundle digest": metrics.bundle_sha256,
-            "Test digest": metrics.test_digest,
-            "Test rows": test_pin.row_count,
-            "Train digest": finalized.pins.train.digest,
-            "Train rows": finalized.pins.train.row_count,
-        },
-    )
+    table.attrs["finalization_digest"] = fingerprint(finalized.model_dump_json())
+    table.attrs["replay_digest"] = replay_digest
+    return Output(table, metadata={
+        "Exact matches": metrics.overall.correct, "Wrong matches": metrics.overall.wrong,
+        "Abstentions": metrics.overall.abstain, "Evaluator errors": metrics.overall.error,
+        "Bundle digest": metrics.bundle_sha256, "Test digest": metrics.test_digest,
+        "Test rows": metrics.overall.support, "Coverage": metrics.overall.coverage,
+    })
+
+
+@asset(
+    key=AssetKey(["codebench", "rules_release"]), group_name=RULES_EVALUATION_GROUP,
+    tags={"stage": "rules_release"}, io_manager_key=RULES_CONFIG_IO, dagster_type=_FINAL_TYPE,
+    ins={**_eval_inputs(), "metrics": AssetIn(key=RULES_EVAL_KEY, dagster_type=RULES_METRICS_TYPE)},
+)
+def rules_release(
+    context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
+    metrics: DataFrame[RulesMetricsTable],
+) -> Output[FinalizedRules]:
+    """Release the exact reviewed packages and their regression suites after a fresh replay."""
+    _check_pins(context, settings, test, finalized)
+    if metrics.attrs.get("finalization_digest") != fingerprint(finalized.model_dump_json()):
+        raise IntegrityError("Evaluate this exact finalization before release")
+    client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
+    receipt = evaluate_corpus(client, finalized.bundle, test)
+    score = score_test(receipt)
+    if (
+        receipt.bundle_sha256 != finalized.bundle_sha256 or not metrics.equals(aggregate_metrics(score))
+        or metrics.attrs.get("replay_digest") != finalized.replay_digest
+        or sha256(receipt.model_dump_json().encode()).hexdigest() != finalized.replay_digest
+        or receipt.replay_errors(finalized.rejected_inputs) or score.overall.wrong
+        or score.overall.correct * 20 < len(test.rows)
+    ):
+        raise Failure("Release requires unchanged full-test metrics, zero wrong matches and at least 5% coverage")
+    for package, hits in zip(finalized.packages, receipt.hit_sets, strict=True):
+        single = evaluate_package(client, package, test)
+        if (
+            not single.fixtures_passed or single.replay_errors(finalized.rejected_inputs)
+            or not hits.row_ids or single.hit_sets != (hits,)
+            or any(row.rule_ids and not row.passed for row in single.rows)
+        ):
+            raise Failure(f"Release regression: {package.rule.id}")
+    return Output(finalized, data_version=DataVersion(fingerprint(finalized.model_dump_json())), metadata={
+        "rules": len(finalized.packages), "bundle digest": finalized.bundle_sha256, "Test digest": test.digest,
+        "Test rows": len(test.rows), "Exact matches": score.overall.correct, "Wrong matches": score.overall.wrong,
+        "Regression cases": sum(len(p.tests) for p in finalized.packages),
+    })
 
 
 RULES_ASSETS: Final = (
-    rules_train_sample, rules_test_sample, patterns_capture, rules_construction,
-    rules_dedup, rules_finalize, rules_eval, rules_eval_report,
-    rules_checkpoint_train, rules_checkpoint_eval, rules_checkpoint_report,
+    rules_test_sample, patterns_capture, rules_construction, rules_dedup, rules_finalize,
+    rules_eval, rules_eval_report, rules_release,
 )
 RULES_JOB_SELECTIONS: Final = {
-    "sample_rules_train": AssetSelection.assets(mapping_key(sample_scope("train")), rules_train_sample),
     "sample_rules_test": AssetSelection.assets(mapping_key(sample_scope("test")), rules_test_sample),
     "capture_patterns": AssetSelection.assets(mapping_key("patterns_capture"), patterns_capture),
     "construct_rules": AssetSelection.assets(mapping_key("rules_construction"), rules_construction),
     "learn_rules": AssetSelection.assets(mapping_key("rules_finalize"), rules_dedup, rules_finalize),
     "evaluate_rules": AssetSelection.assets(mapping_key("rules_eval"), rules_eval, rules_eval_report),
-    "replay_rules_checkpoint": AssetSelection.assets(
-        mapping_key("rules_eval"), rules_checkpoint_train, rules_checkpoint_eval, rules_checkpoint_report,
-    ),
+    "release_rules": AssetSelection.assets(mapping_key("rules_eval"), rules_release),
 }

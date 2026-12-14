@@ -102,7 +102,7 @@ class BatchDocumentation:
         if not self._available():
             raise EvaluationError(Diagnostic(
                 code="grounding_budget_exhausted", phase="documentation",
-                message="No more lookups are available. Use masked train evidence or abstain.",
+                message="No more lookups are available. Use the masked batch evidence or abstain.",
             ))
         self.attempts += 1
 

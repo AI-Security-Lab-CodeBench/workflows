@@ -1,0 +1,2 @@
+snip_git_reset_calls.filter(c, tree.Statements.size() == 1 && tree.Statements[0].Kind == 'Call' &&
+  !c.Background && !c.Negated && !c.Coprocess && !c.Disown && c.Assignments.size() == 0 && c.Redirects.size() == 0)

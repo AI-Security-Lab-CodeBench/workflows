@@ -1,5 +1,6 @@
 !has(tree.DirectPipeline) ? [] :
 tree.DirectPipeline.Links.filter(l, has(l.From.Program) && l.From.Program == 'curl' &&
+  !l.From.Args.exists(a, a.Static && (a.cliIs('-o') || a.cliIs('--output'))) &&
   cel.bind(opts, l.From.optionParts('curl', '-f -s -S -L --silent --show-error --location --fail -I --head --help --version',
     '-m --connect-timeout --max-time -o --output', '', '', 1),
     opts.exists(o, o.Flag == '' && o.Fields[0].Class == 'http_url') &&

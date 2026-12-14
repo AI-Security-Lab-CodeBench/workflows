@@ -1,4 +1,4 @@
-"""Blindly screen every visible train row against frozen prose, including regex nonmatches."""
+"""Blindly screen every visible test row against frozen prose, including regex nonmatches."""
 
 import argparse
 import hashlib
@@ -26,7 +26,7 @@ def audit(snapshot: Snapshot, report: Document, judge: Generate, *, workers: int
           rescue: bool = False, order_seed: str = "") -> Document:
     if workers < 1 or chunk < 1:
         raise ValueError("Positive audit budgets required")
-    if report["summary"]["train_digest"] != snapshot.train_digest:
+    if report["summary"]["test_digest"] != snapshot.test_digest:
         raise ValueError("Train digest mismatch")
     eligible = {"supported", "seed_only"} if rescue else {"supported"}
     candidates = {f"{batch}:{i}": record for batch, records in report["results"].items()
@@ -86,7 +86,7 @@ def audit(snapshot: Snapshot, report: Document, judge: Generate, *, workers: int
                        "new_semantic_support": sorted(fresh), "meaningful": meaningful,
                        "conflict_ids": sorted(conflicts), "probe_missed": sorted(positive - specific),
                        "probe_overmatched": sorted(specific - positive), "uncertain": sorted(unknown)}
-    return {"train_digest": snapshot.train_digest, "visible": len(visible), "unsearchable": len(snapshot.rows)-len(visible),
+    return {"test_digest": snapshot.test_digest, "visible": len(visible), "unsearchable": len(snapshot.rows)-len(visible),
             "claims": result, "screens": [r.model_dump() for r in reviews]}
 
 
@@ -104,16 +104,16 @@ def requirements(snapshot: Snapshot, report: Document, measured: Document) -> li
         def ids(numbers: list[int]) -> list[str]:
             return [snapshot.rows[i].id for i in numbers]
         retained.append({"claim": record["claim"], "decision": record["decision"], "batch": batch,
-                         "candidate": key, "train_digest": snapshot.train_digest, "seeds": ids(list(h.seeds)),
+                         "candidate": key, "test_digest": snapshot.test_digest, "seeds": ids(list(h.seeds)),
                          "capture_report_sha256": measured["report_sha256"], "judge": measured["judge"],
                          "contrast": contrast_id, "support": ids(verdict["semantic_support"]),
                          "uncertain": ids(verdict["uncertain"]), "unsearchable": measured["unsearchable"],
-                         "scope": "known_visible_train_only"})
+                         "scope": "known_visible_test_only"})
     return retained
 
 
 def attach_examples(snapshot: Snapshot, retained: list[Document]) -> list[Document]:
-    """Resolve train IDs after confirmation, so disputed positives cannot become examples."""
+    """Resolve test IDs after confirmation, so disputed positives cannot become examples."""
     indexed = {row.id: row for row in snapshot.rows}
     for requirement in retained:
         support = set(requirement["support"])
@@ -150,7 +150,7 @@ def refine(snapshot: Snapshot, report: Document, verdicts: Document, wave: Wave,
         evidence = {k: [wave.view(i) for i in verdict[k][:5]] for k in [
             "semantic_support", "conflict_ids", "probe_missed", "probe_overmatched", "uncertain"]}
         h = record["history"][-1]["hypothesis"]
-        revised = ask("revise_scope", "Independent examination of the entire visible train found these examples. "
+        revised = ask("revise_scope", "Independent examination of the entire visible test found these examples. "
                       "Decide whether an observable distinction explains the different decisions. Revise the "
                       "plain-language operation if justified, or abstain. Do not patch by naming a file, "
                       "source, or incidental spelling. Preserve the target decision and cite original seeds only.",
@@ -270,7 +270,7 @@ def main() -> None:
         retained = confirm(data, generations, a.out, LocalText(a.out, a.judge_model, "medium"), a.workers,
                            a.chunk, a.order_seed + ":confirmation", a.judge_model)
     atomic(a.out / "requirements.json", json.dumps(attach_examples(data, retained)).encode())
-    print(f"Retained {len(retained)} prose requirements on known visible train.")
+    print(f"Retained {len(retained)} prose requirements on known visible test.")
 
 
 if __name__ == "__main__":

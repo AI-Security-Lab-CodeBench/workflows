@@ -6,7 +6,7 @@ MARKUP = Template("""<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Held-out Bashguard rules evaluation and category metrics.">
+  <meta name="description" content="Bashguard rules evaluation and category metrics.">
   <meta http-equiv="Content-Security-Policy" content="$policy">
   <title>Rules evaluation</title>
   <style>$styles</style>

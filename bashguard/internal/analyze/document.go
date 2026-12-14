@@ -35,6 +35,8 @@ type Word struct {
 	Raw             string              `json:"raw"`
 	Value           string              `json:"value"`
 	Static          bool                `json:"static"`
+	PublicToken     string              `json:"public_token,omitempty"`
+	LexicalClass    string              `json:"lexical_class,omitempty"`
 	SeparatedFields map[string][]string `json:"separated_fields,omitempty"`
 	Tagged          *TaggedWord         `json:"tagged,omitempty"`
 	PathLayout      string              `json:"path_layout,omitempty"`

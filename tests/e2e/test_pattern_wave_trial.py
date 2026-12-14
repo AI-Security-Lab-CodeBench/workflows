@@ -14,11 +14,11 @@ def test_offline_capture_to_prose_handoff(tmp_path: Path, monkeypatch: pytest.Mo
     digest = "d" * 64
     expected = {"category": "CAT-1", "risk": "CAT-1.4", "severity": "high", "action": "ask"}
     texts = ["atlas export A", "atlas list A", "atlas export B", "backup export C", "", "remote export D"]
-    rows = [{"id": f"train:{digest}:{i}", "masked_command": t, "gold": expected if i not in (1, 5) else {
+    rows = [{"id": f"test:{digest}:{i}", "masked_command": t, "gold": expected if i not in (1, 5) else {
         **expected, "action": "allow"}, "calls": [{"program": t.split()[0]}] if t else [],
         "direct_pipe": False} for i, t in enumerate(texts)]
     source = tmp_path / "snapshot.json"
-    source.write_text(json.dumps({"split": "train", "source_sha256": "a" * 64, "train_digest": digest,
+    source.write_text(json.dumps({"split": "test", "source_sha256": "a" * 64, "test_digest": digest,
                                  "rows": rows, "batches": {"CAT-1/1": [r["id"] for r in rows[:2]]}}))
     audited = tmp_path / "audit"
     out = audited / "capture"
