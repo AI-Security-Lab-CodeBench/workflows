@@ -299,8 +299,9 @@ that distinguishes the operation.
 
 1. On an existing deployment, run
    `rules-register --migrate --runtime-version "$RUNTIME_VERSION" --guide-sha256 "$GUIDE_SHA256"`.
-   This copies the exact active categories and evaluator origin from the last
-   successful rules registration, drops `train` and `test`, and approves the
+   This preserves the active categories, evaluator origin, grader settings and
+   non-deny controls from the last successful rules registration, drops the
+   legacy `train` and `test` pins, and approves the
    new evaluator and packaged guide identities. Use the evaluator executable's
    SHA-256 with its `sha256:` prefix and the plain SHA-256 of
    `business-configs/bashguard/guide.json`. Omit an override only when its

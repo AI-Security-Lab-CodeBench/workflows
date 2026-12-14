@@ -28,7 +28,9 @@ from codebench_pipeline.rules_learning import CaptureResult
 from codebench_pipeline.rules_patterns import PatternCapture
 from codebench_pipeline.rules_registration_config import (
     HistoricalRegisteredRules,
+    HistoricalRulesPolicy,
     RegisteredRules,
+    RulesPolicy,
     RulesRuntime,
     SplitPin,
 )
@@ -121,9 +123,14 @@ HIDDEN_RULES_OUTPUT_TYPES: Final[frozenset[type[BaseModel]]] = frozenset({
 # Allowlist sensitive model fields everywhere they occur, including when a
 # private model is nested in a public config. Internal settings, raw command
 # inputs and agent/provider text have no public serialization.
+_POLICY_FIELDS: Final = frozenset({
+    "categories", "runtime", "prompt_guide", "snippet_library_sha256", "sample", "pattern_batching", "pattern_temperature",
+})
 _PUBLIC_FIELDS: Final[dict[type[BaseModel], frozenset[str]]] = {
     RegisteredRules: frozenset({"registration", "digest", "snippet_library"}),
     HistoricalRegisteredRules: frozenset({"registration", "digest", "snippet_library"}),
+    RulesPolicy: _POLICY_FIELDS,
+    HistoricalRulesPolicy: _POLICY_FIELDS | {"train", "test"},
     HistoricalRulesCapture: frozenset({
         "result", "category", "pins", "sources_digest", "guide_sha256", "inference_digest",
     }),
@@ -137,6 +144,9 @@ _PUBLIC_FIELDS: Final[dict[type[BaseModel], frozenset[str]]] = {
     RulesConstructionSettings: frozenset({"category", "runtime", "guide_sha256", "snippet_library"}),
     Snippet: frozenset({"id", "scope", "result"}),
     RulesDedupSettings: frozenset({"policy", "test_sources", "runtime"}),
+    RulesFullFinalizeSettings: frozenset({
+        "policy", "test_sources", "runtime", "inference_digest", "pattern_inference_digest",
+    }),
     Grade: frozenset({"verdict"}),
     AgentSettings: frozenset(),
     AgentRun: frozenset({"guide_sha256", "request_sha256", "status", "failures"}),
