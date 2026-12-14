@@ -1,0 +1,5 @@
+snip_literal_sequence_calls.filter(c, c.cliIs('pkill') &&
+  (c.Args.size() == 1 || (c.Args.size() == 2 &&
+    (c.Args[0].cliIs('-x') || c.Args[0].cliIs('-f') || c.Args[0].cliIs('-i') ||
+     c.Args[0].cliIs('-TERM') || c.Args[0].cliIs('-HUP') || c.Args[0].cliIs('-KILL')))) &&
+  !(c.Args[c.Args.size()-1].LexicalClass in ['empty','option','dash']))
