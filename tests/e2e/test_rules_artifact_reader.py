@@ -7,6 +7,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
 from pydantic import BaseModel, JsonValue
 from starlette.testclient import TestClient
+from test_declared_dataset_graph import fixture_spec
+from test_rules_pipeline import _split
 
 from codebench_pipeline.artifact_views import (
     ArtifactDataService,
@@ -14,10 +16,11 @@ from codebench_pipeline.artifact_views import (
     ArtifactPartitions,
     ArtifactTable,
 )
-from codebench_pipeline.config_assets import ConfigRunIOManager, mapping_key, mapping_type
+from codebench_pipeline.config_assets import ConfigRunIOManager, mapping_key, mapping_type, rules_policy_path
 from codebench_pipeline.data_api import make_dataset_api
 from codebench_pipeline.dataset_artifacts import DatasetArtifactCatalog
-from codebench_pipeline.dataset_registry import StoredObjectLocation
+from codebench_pipeline.dataset_cli import configure_rules
+from codebench_pipeline.dataset_registry import DatasetRegistry, StoredObjectLocation
 from codebench_pipeline.dataset_storage_io import dataset_storage_io
 from codebench_pipeline.definitions import build_definitions
 from codebench_pipeline.grounding_tools import LiveGroundingConfig
@@ -32,6 +35,7 @@ from codebench_pipeline.rules_registration_config import (
     GuidePin,
     HistoricalRegisteredRules,
     HistoricalRulesPolicy,
+    RegisteredRules,
     RulesRuntime,
     SplitPin,
 )
@@ -47,10 +51,13 @@ from codebench_pipeline.rules_settings import (
     RulesDedupSettings,
     RulesEvalSettings,
     RulesFinalizeSettings,
+    RulesFullFinalizeSettings,
     RulesPatternSettings,
     RulesSampleSettings,
 )
 from codebench_pipeline.rules_similarity import AgentRun, CaptureDecision, CapturedRule, DedupResult
+from codebench_pipeline.runtime_instance import dataset_instance
+from codebench_pipeline.train_assets import register_dataset_partitions
 from codebench_pipeline.train_config import MergeSettings
 from codebench_pipeline.typed_config import ConfigArtifact
 
@@ -205,8 +212,9 @@ def _examples(settings: HistoricalRulesPolicy) -> tuple[_Example, ...]:
         _Example(("datasets", "map_rules_dedup_config"), "codebench", RulesDedupSettings(
             policy=policy, runtime=runtime, agent=agent, test_sources=manifests,
         )),
-        _Example(("datasets", "map_rules_finalize_config"), None, RulesFinalizeSettings(
-            policy=policy, runtime=runtime, test_sources=manifests,
+        _Example(("datasets", "map_rules_finalize_config"), None, RulesFullFinalizeSettings(
+            policy=policy, runtime=runtime, test_sources=manifests, grader=agent,
+            non_deny_controls=settings.non_deny_controls, inference_digest=agent.inference_digest,
         )),
         _Example(("datasets", "map_rules_eval_config"), None, RulesEvalSettings(
             policy=policy, runtime=runtime, test_sources=manifests, grader_inference_digest=agent.inference_digest,
@@ -299,12 +307,44 @@ def _object(client: TestClient, key: tuple[str, str], partition: str | None) -> 
     return data.value
 
 
+def test_migrate_rule_review_controls(tmp_path: Path) -> None:
+    spec = fixture_spec(tmp_path).model_copy(update={
+        "train": None, "test": _split({}, 1, {"pwd": ("CAT-3", "allow")}),
+    })
+    DatasetRegistry(tmp_path).register(spec)
+    guide = b'{"instructions":"Synthetic review","examples":[{}]}'
+    previous = HistoricalRulesPolicy(
+        runtime=RulesRuntime(base_url="http://synthetic-private.invalid", version="sha256:" + "a" * 64),
+        prompt_guide=GuidePin(path="guide.json", sha256=sha256(guide)), categories=("CAT-3",),
+        train=SplitPin(digest="b" * 64, row_count=17), test=SplitPin(digest="c" * 64, row_count=5),
+        grader_model="synthetic-review", non_deny_controls=("pwd -P",),
+    )
+    old = HistoricalRegisteredRules(
+        registration=previous, digest=sha256(previous.model_dump_json().encode()), guide=guide.decode(),
+    )
+    with dataset_instance(tmp_path) as instance:
+        register_dataset_partitions(instance, spec)
+        assert materialize(
+            [_private_asset(_Example(("codebench", "rules_registration"), "codebench", old))],
+            instance=instance, resources={"config_run_io_manager": ConfigRunIOManager(home=str(tmp_path))},
+            partition_key="codebench",
+        ).success
+    version = "sha256:" + "d" * 64
+    configure_rules(tmp_path, payload=None, expected_sha256=None, runtime_version=version, guide_sha256=None)
+    migrated = RegisteredRules.model_validate_json(rules_policy_path(tmp_path).read_bytes())
+    assert migrated.registration.runtime.version == version
+    assert migrated.registration.grader_model == previous.grader_model
+    assert migrated.registration.non_deny_controls == previous.non_deny_controls
+    assert {"train", "test"}.isdisjoint(migrated.registration.model_dump())
+
+
 def test_rules_artifact_reader(tmp_path: Path) -> None:
     guide = b'{"instructions":"SYNTHETIC_PRIVATE_GUIDE","examples":[{}]}'
     settings = HistoricalRulesPolicy(
         runtime=RulesRuntime(base_url="http://synthetic-private.invalid", version="sha256:" + "a" * 64),
         prompt_guide=GuidePin(path="guide.json", sha256=sha256(guide)), categories=("CAT-3", "CAT-4"),
         train=SplitPin(digest="b" * 64, row_count=17), test=SplitPin(digest="c" * 64, row_count=5),
+        grader_model=_PRIVATE + "_GRADER", non_deny_controls=("printf " + _PRIVATE + "_CONTROL",),
     )
     legacy = settings.model_copy(update={"test": None})
     registration = _Example(("codebench", "rules_registration"), "codebench", HistoricalRegisteredRules(
@@ -335,6 +375,9 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
         with TestClient(make_dataset_api(None, None, 3000, artifacts=service), base_url=_ORIGIN) as client:
             registered = _object(client, ("codebench", "rules_registration"), "codebench")
             assert registered["registration"]["categories"] == ["CAT-3", "CAT-4"]
+            finalized_settings = _object(client, ("datasets", "map_rules_finalize_config"), None)
+            assert "non_deny_controls" not in finalized_settings and "grader" not in finalized_settings
+            assert finalized_settings["policy"]["non_deny_controls_sha256"]
             cells = (
                 (("codebench", "rules_eval"), None, "value", 5.0),
                 (("codebench", "rules_eval_report"), None, "report_digest", _BUNDLE_SHA),
@@ -408,3 +451,12 @@ def test_rules_artifact_reader(tmp_path: Path) -> None:
             ).success
             historical = _object(client, holdout_config, None)
             assert historical["test"]["row_count"] == 5
+            finalize_key = ("datasets", "map_rules_finalize_config")
+            prior_settings = RulesFinalizeSettings(
+                policy=LearningPolicy.project(settings), runtime=settings.runtime,
+                test_sources=MergeSettings(category_digests={"CAT-3": "a" * 64}),
+            )
+            assert materialize(
+                [_private_asset(_Example(finalize_key, None, prior_settings))], instance=instance, resources=resources,
+            ).success
+            assert _object(client, finalize_key, None)["runtime"] == {"version": settings.runtime.version}

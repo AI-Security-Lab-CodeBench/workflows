@@ -108,18 +108,14 @@ def configure_rules(
             record = current_configuration_record(instance, RULES_REGISTRATION, CODEBENCH_DATASET_ID)
             historical = manager.materialized_scope(record, HistoricalRegisteredRules)
             previous = historical.registration
-            policy = RulesPolicy(
-                categories=previous.categories,
-                runtime=previous.runtime.model_copy(update={"version": runtime_version or previous.runtime.version}),
-                prompt_guide=previous.prompt_guide.model_copy(
+            # Migrate all approved controls and model settings; only the old split pins are obsolete.
+            policy = RulesPolicy.model_validate(previous.model_dump(exclude={"train", "test"}))
+            policy = policy.model_copy(update={
+                "runtime": previous.runtime.model_copy(update={"version": runtime_version or previous.runtime.version}),
+                "prompt_guide": previous.prompt_guide.model_copy(
                     update={"sha256": guide_sha256 or previous.prompt_guide.sha256}
                 ),
-                sample=previous.sample,
-                snippet_library_sha256=previous.snippet_library_sha256,
-                pattern_temperature=previous.pattern_temperature,
-                pattern_batching=previous.pattern_batching,
-                pattern_documentation=previous.pattern_documentation,
-            )
+            })
             payload = policy.model_dump_json().encode()
             approved = RegisteredRules.approve(
                 payload, sha256(payload), historical.guide if guide_sha256 is None else read_rules_guide(),
@@ -165,7 +161,7 @@ def main() -> None:
     registration.add_argument("--home", type=Path, default=DEFAULT_HOME)
     policy = registration.add_mutually_exclusive_group(required=True)
     policy.add_argument(
-        "--config", help="Read a hash-pinned policy from a path or stdin (-), including the per-split sample budget.",
+        "--config", help="Read a hash-pinned policy from a path or stdin (-), including the test seed budget.",
     )
     policy.add_argument("--migrate", action="store_true", help="Migrate the last successful legacy rules registration.")
     registration.add_argument("--sha256", help="Expected SHA-256 of the private policy bytes supplied with --config.")
