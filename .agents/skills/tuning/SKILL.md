@@ -67,6 +67,16 @@ next pass can establish that the last one could not. Stop when the evidence
 supports a verdict, or document the concrete blocker or missing evidence.
 Do not repeat an unchanged experiment solely to get a better score.
 
+### Rules
+
+Use the pinned test merge as development data for discovery, construction,
+grading and replay. Keep the denominator fixed, count each matched row once
+and report all wrong four-field decisions, abstentions and parser errors.
+After each pass, review the rejected and incomplete requirements for recurring
+syntax or ownership gaps. Search the registered CEL library before adding a
+helper. Test a new decision-free helper on synthetic variants and near misses,
+then pin its library digest and remeasure construction, grading and replay.
+
 ### Rules: pattern capture only
 
 Keep the capturer responsible for authoring the query. Prioritize verified
