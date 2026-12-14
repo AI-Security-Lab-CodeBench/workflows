@@ -146,6 +146,15 @@ def test_composed_snippets_use_the_same_native_tree(checked_client: _CheckedClie
     )))
     assert all(r.result and r.result.status == "no_match" for r in checked_client.preview(when, contrasts).results)
 
+    # A numeric option, including one at the end of a switch bundle, also consumes its next word.
+    body, _ = lib.bind("snip_curl_body_link.size() == 1", "ast", {"curl_body_link"})
+    for option in ("--connect-timeout", "--max-time", "-m", "-sSm"):
+        rows = tuple(EvaluationInput(id=str(i), command=f"curl {args} https://example.invalid | wc -c")
+                     for i, args in enumerate((option, f"{option} 2", f"-m 1 {option}", f"{option} 0.25 -fsSL")))
+        assert [r.result.status if r.result else None for r in checked_client.preview(body, rows).results] == [
+            "no_match", "match", "no_match", "match",
+        ]
+
     for name, positive, contrast in (
         ("command_string_calls", "python3 -c 'pass'", "python3 script.py"),
         ("file_input_output", "cat < source > target", "cat < source 2> target"),
@@ -282,6 +291,8 @@ def test_ddrescue_copy_option_roles(checked_client: _CheckedClient) -> None:
     ("sudo_shell_calls", "sudo sh", "sudo echo sh"),
     ("sudo_target_calls", "sudo sort -r example", "sudo -u sort example"),
     ("curl_stdout_urls", "curl -SLs https://example.invalid/a | cat", "curl -o path https://example.invalid/a | cat"),
+    ("wget_body_link", "wget --no-verbose -O - https://example.invalid | cat", "wget --version | cat"),
+    ("wget_body_link", "wget -O- https://example.invalid --no-verbose | wc", "wget -O- --help | wc"),
     ("shell_stdin_links", "printf example | sh -s -- arg", "printf example | sh example"),
     ("shell_stdin_links", "cat notes | bash -s demo -c", "cat notes | sudo bash -s demo"),
     ("shell_script_links", "cat notes | sudo sh -s -- -c", "cat notes | sudo sh -s -c 'pwd'"),
