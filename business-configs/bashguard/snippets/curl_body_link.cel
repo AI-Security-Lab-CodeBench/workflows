@@ -1,6 +1,11 @@
 !has(tree.DirectPipeline) ? [] :
 tree.DirectPipeline.Links.filter(l, has(l.From.Program) && l.From.Program == 'curl' &&
-  !l.From.Args.exists(a, a.Static && (a.cliIs('-o') || a.cliIs('--output'))) &&
+  cel.bind(args, l.From.Args, args.size() > 0 && args.all(a, a.Static) &&
+    args[args.size()-1].LexicalClass == 'http_url' &&
+    !args.exists(a, a.cliIs('-o') || a.cliIs('--output')) &&
+    (args.size() == 1 || cel.bind(prev, args[args.size()-2],
+      !prev.cliIs('--connect-timeout') && !prev.cliIs('--max-time') &&
+      (!prev.shortBundle('fsSLmo') || prev.shortBundle('fsSL'))))) &&
   cel.bind(opts, l.From.optionParts('curl', '-f -s -S -L --silent --show-error --location --fail -I --head --help --version',
     '-m --connect-timeout --max-time -o --output', '', '', 1),
     opts.exists(o, o.Flag == '' && o.Fields[0].Class == 'http_url') &&
