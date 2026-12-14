@@ -1,0 +1,19 @@
+tree.Statements.size() != 1 ? [] :
+cel.bind(c, tree.Statements[0],
+  c.Kind != 'Call' || c.Head.size() != 1 || !c.Head[0].Static || !c.cliIs('ddrescue') ||
+  c.Args.size() < 3 || !c.Args.all(a, a.Static && a.LexicalClass != 'empty' &&
+    (a.LexicalClass != 'option' || a.shortBundle('dfnqRv') ||
+     a.cliIs('--idirect') || a.cliIs('--force') || a.cliIs('--no-scrape') ||
+     a.cliIs('--quiet') || a.cliIs('--reverse') || a.cliIs('--verbose') ||
+     a.cliIs('-m') || a.cliIs('--domain-mapfile') || a.cliIs('--log-events') ||
+     a.cliIs('-i') || a.cliIs('--input-position') || a.cliIs('-o') || a.cliIs('--output-position') ||
+     a.cliIs('-r') || a.cliIs('--retry-passes') || a.cliIs('-s') || a.cliIs('--size'))) ||
+  c.Args[c.Args.size()-1].LexicalClass == 'option' ||
+  c.Args[c.Args.size()-2].LexicalClass == 'option' ||
+  c.Args[c.Args.size()-3].LexicalClass == 'option' ? [] :
+  cel.bind(opts, c.optionParts('ddrescue',
+    '-d --idirect -f --force -n --no-scrape -q --quiet -R --reverse -v --verbose',
+    '-m --domain-mapfile --log-events -i --input-position -o --output-position -r --retry-passes -s --size', '', '', 3),
+    opts.all(o, o.Flag == '' || o.Flag == '-m' || o.Flag == '--domain-mapfile' || o.Flag == '--log-events' ||
+      o.Fields.size() == 0 || o.Fields[0].Class == 'decimal') ?
+      opts.filter(o, o.Flag != '') : []))

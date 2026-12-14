@@ -250,6 +250,27 @@ def test_public_word_shapes_and_short_switches(checked_client: _CheckedClient) -
             "match", "match", "no_match", "no_match"]
 
 
+def test_ddrescue_copy_option_roles(checked_client: _CheckedClient) -> None:
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    when, _ = read_snippet_library().bind(
+        "snip_ddrescue_copy_options.exists(o, o.Flag == '-n' || o.Flag == '--no-scrape')",
+        "simple", {"ddrescue_copy_options"},
+    )
+    rows = tuple(EvaluationInput(id=str(i), command=f"ddrescue {options} input output log") for i, options in enumerate((
+        "-vn -s 512", "--no-scrape --input-position 0", "--log-events --no-scrape", "-n -r wrong",
+    )))
+    assert [row.result.status for row in checked_client.preview(when, rows, scope="simple").results] == [
+        "match", "match", "no_match", "no_match",
+    ]
+    other = tuple(EvaluationInput(id=str(i), command=f"ddrescue {options} input output log") for i, options in enumerate((
+        "-n -m region", "-m -n", "--generate-mode -n", "-- -n",
+    )))
+    assert [row.result.status for row in checked_client.preview(when, other, scope="simple").results] == [
+        "match", "no_match", "no_match", "no_match",
+    ]
+
+
 @pytest.mark.parametrize(("name", "positive", "negative"), (
     ("git_reset_modes", "git reset --soft branch", "git show --soft branch"),
     ("git_reset_modes", "git reset --mixed 'topic~2'", "git reset --mixed --"),
@@ -277,6 +298,8 @@ def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, p
 
 
 @pytest.mark.parametrize(("name", "positive", "negative"), (
+    ("pkill_pattern_calls", "pkill -x example", "pkill -u example"),
+    ("pkill_pattern_calls", "pkill sample", "printf pkill sample"),
     ("git_reset_calls", "git reset --keep topic", "git reset --keep -- file"),
     ("git_ref_deletions", "git update-ref -d refs/heads/example", "git update-ref -d --stdin"),
     ("git_clean_switches", "git clean -dn -q", "git clean -- -dn"),
