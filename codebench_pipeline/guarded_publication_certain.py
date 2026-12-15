@@ -27,6 +27,7 @@ from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataframe_io import AssetReference, AssetSnapshot, DataFrameIOManager
 from codebench_pipeline.dataframe_schemas import CommandsTable
 from codebench_pipeline.dataset_asset_types import DATASET_PARTITIONS, TABLE_TYPES
+from codebench_pipeline.dataset_dependencies import review_evidence_stages
 from codebench_pipeline.finalization_publication import TABLE_REGISTRATION_METADATA
 from codebench_pipeline.guarded_publication import ReleaseProposal, prepare_guarded_release
 from codebench_pipeline.guarded_publication_evidence import ReleaseInputs
@@ -213,6 +214,10 @@ def certain_release_io(context: InitResourceContext) -> CertainReleaseIO:
     partitions_def=DATASET_PARTITIONS,
     io_manager_key=CERTAIN_RELEASE_IO,
     dagster_type=TABLE_TYPES[CommandsTable],
+    deps=[
+        AssetKey(["datasets", *stage.split("/")])
+        for stage in sorted(review_evidence_stages() - {"category_eligible_annotations", "category_rules"})
+    ],
     ins={
         "proposal": AssetIn(
             key=AssetKey(["datasets", "category_eligible_annotations"]),
