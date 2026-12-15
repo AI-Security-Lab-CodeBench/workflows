@@ -36,7 +36,10 @@ ENV PATH="/opt/codebench/.venv/bin:/opt/codebench/bin:${PATH}" \
     HOME=/tmp \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-RUN useradd --uid 1000 --gid 100 --home-dir /tmp --no-create-home codebench \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --gid 100 --home-dir /tmp --no-create-home codebench \
     && install -d -o 1000 -g 100 "$CODEBENCH_HOME" "$CODEBENCH_HOME/dagster"
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=dependencies /opt/codebench/.venv ./.venv

@@ -22,6 +22,7 @@ from codebench_pipeline.data_view_models import DatasetQueryRequest, TableRespon
 from codebench_pipeline.data_views import DatasetDataService
 from codebench_pipeline.dataset_registry import DatasetRegistry
 from codebench_pipeline.dataset_run import refresh_registered_configuration
+from codebench_pipeline.git_publication_config import DatasetPublicationSettings
 from codebench_pipeline.guarded_publication_controls import record_control
 from codebench_pipeline.human_review import HumanReviewError
 from codebench_pipeline.inference_capacity import CapacityConfig
@@ -30,6 +31,7 @@ from codebench_pipeline.review_api_models import PublicationTarget
 from codebench_pipeline.review_service import ReviewService
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.scoring_tree import EnabledTree
+from codebench_pipeline.storage import IntegrityError
 
 
 def fixture_reply(name: str, arguments: dict[str, JsonValue], *, all_uncertain: bool) -> HTTPResponse:
@@ -236,6 +238,20 @@ class AdvisoryRiskReleaseTests(TestCase):
             [(r.values["command"], r.values["risk"], r.values["human_reviewed"]) for r in release.page.rows],
             [] if all_uncertain else [("kubectl get pods", second.canonical, "false")],
         )
+        policy_root = home / "synthetic-publication"
+        policy_root.mkdir()
+        (policy_root / "dataset.json").write_text(DatasetPublicationSettings(
+            repository="git@github.com:fixture/example.git",
+            risk_branches={risk.id: f"feat/data_{risk.id}" for risk in rules.risks},
+            min_coverage_per_risk_percent=90,
+        ).model_dump_json())
+        with (
+            patch("codebench_pipeline.git_publication_assets.PUBLICATION_CONFIG", policy_root),
+            self.assertRaisesRegex(IntegrityError, "at least 90%"),
+        ):
+            cycle.definitions.resolve_job_def("publish_category").execute_in_process(
+                instance=instance, partition_key=spec.rules.category_id,
+            )
         for asset_key, expected_rows in (
             (audit_key, len(expected_audit)),
             (release_key, int(not all_uncertain)),

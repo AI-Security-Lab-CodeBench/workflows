@@ -1,0 +1,11 @@
+{
+  "repository": "git@github.com:SfBalaba/code_guard_benchmark.git",
+  "risk_branches": {
+    "CAT-3.1": "feat/data_CAT-3.1",
+    "CAT-3.2": "feat/data_CAT-3.2",
+    "CAT-3.3": "feat/data_CAT-3.3",
+    "CAT-3.4": "feat/data_CAT-3.4",
+    "CAT-3.5": "feat/data_CAT-3.5"
+  },
+  "min_coverage_per_risk_percent": 90
+}

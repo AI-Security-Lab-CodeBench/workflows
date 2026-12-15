@@ -114,7 +114,10 @@ PRIVATE_RULES_RUN_ARTIFACTS: Final = frozenset(
         "rules_finalize", "rules_eval", "rules_test_sample",
     )
 )
-PARTITIONED_RUN_CONFIGS: Final = SPLIT_CATEGORY_CONFIGS | SINGLETON_RUN_CONFIGS | PRIVATE_RULES_RUN_ARTIFACTS
+PARTITIONED_RUN_CONFIGS: Final = (
+    SPLIT_CATEGORY_CONFIGS | SINGLETON_RUN_CONFIGS | PRIVATE_RULES_RUN_ARTIFACTS
+    | frozenset({tuple(mapping_key("dataset_publish").path)})
+)
 
 
 def collection_mapping_key(branch: Branch, stage: str) -> AssetKey:

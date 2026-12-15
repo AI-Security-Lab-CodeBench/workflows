@@ -53,6 +53,16 @@ from codebench_pipeline.declared_source_assets import KeenableDiscovery, declare
 from codebench_pipeline.finalization_table_asset import FINALIZATION_TABLE_IO
 from codebench_pipeline.finalization_table_io import finalization_table_io
 from codebench_pipeline.full_dataset import build_full_dataset_job, full_dataset, full_dataset_member_input
+from codebench_pipeline.git_publication import publish_files
+from codebench_pipeline.git_publication_assets import (
+    category_publication_input,
+    dataset_publication_config,
+    dataset_publication_policy,
+    dataset_publish,
+    rules_publication_config,
+    rules_publication_policy,
+    rules_publish,
+)
 from codebench_pipeline.guarded_publication_certain import (
     CERTAIN_RELEASE_IO,
     certain_release_io,
@@ -177,9 +187,13 @@ def build_definitions(home: Path) -> Definitions:
         ]
     ]
     assets.append(uncertain_candidates)
+    publication_mappings = [
+        rules_publication_policy, dataset_publication_policy, rules_publication_config, dataset_publication_config,
+    ]
+    publication_assets = [rules_publish, dataset_publish]
     _require_scoped_configuration_edges(
-        [*config_definitions, *TRAIN_MAPPINGS, *rules_mapping_assets],
-        [*assets, *TRAIN_TABLES, bashguard_syntax_audit, *RULES_ASSETS],
+        [*config_definitions, *TRAIN_MAPPINGS, *rules_mapping_assets, *publication_mappings],
+        [*assets, *TRAIN_TABLES, bashguard_syntax_audit, *RULES_ASSETS, *publication_assets],
     )
 
     def partition_config(key: str) -> dict[str, JsonValue]:
@@ -273,6 +287,8 @@ def build_definitions(home: Path) -> Definitions:
             full_dataset,
             *rules_mapping_assets,
             *RULES_ASSETS,
+            *publication_mappings,
+            *publication_assets,
         ],
         jobs=[
             job,
@@ -290,6 +306,16 @@ def build_definitions(home: Path) -> Definitions:
             ),
             *TRAIN_JOBS,
             build_full_dataset_job,
+            UnresolvedAssetJobDefinition(
+                name="publish_rules", selection=AssetSelection.assets(
+                    rules_publication_policy, rules_publication_config, rules_publish,
+                ),
+            ),
+            UnresolvedAssetJobDefinition(
+                name="publish_category",
+                selection=AssetSelection.assets(dataset_publication_policy, dataset_publication_config, dataset_publish),
+                partitions_def=DATASET_PARTITIONS,
+            ),
             *(
                 UnresolvedAssetJobDefinition(name=name, selection=selection)
                 for name, selection in RULES_JOB_SELECTIONS.items()
@@ -297,6 +323,10 @@ def build_definitions(home: Path) -> Definitions:
         ],
         sensors=[
             mlflow_trace_sensor(),
+            AutomationConditionSensorDefinition(
+                name="release_publication_requests", target=AssetSelection.assets(*publication_assets),
+                default_status=DefaultSensorStatus.STOPPED,
+            ),
             AutomationConditionSensorDefinition(
                 name="dataset_build_requests",
                 target=automation_selection,
@@ -331,6 +361,8 @@ def build_definitions(home: Path) -> Definitions:
             "dataset_io_manager": dataset_storage_io(home),
             CERTAIN_RELEASE_IO: certain_release_io,
             "release_summary": release_summary,
+            "category_publication_input": category_publication_input,
+            "git_publisher": ResourceDefinition.hardcoded_resource(publish_files),
             "chart_stylesheet": chart_stylesheet,
         },
     )

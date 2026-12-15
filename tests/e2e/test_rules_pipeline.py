@@ -675,6 +675,17 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             tmp_path, payload=payload, expected_sha256=sha256(payload).hexdigest(),
             runtime_version=None, guide_sha256=None,
         )
+        from test_git_publication import ENV, benchmark_remote, git
+
+        from codebench_pipeline.git_publication import push_files
+
+        remote = benchmark_remote(tmp_path, {})
+
+        def publish_fixture(repository, branches, message, require_current, *, base_branch=None):
+            assert repository == "git@github.com:SfBalaba/code_guard_benchmark.git"
+            return push_files(str(remote), branches, message, require_current, env=ENV, base_branch=base_branch)
+
+        monkeypatch.setattr("codebench_pipeline.definitions.publish_files", publish_fixture)
         definitions = build_definitions(tmp_path)
 
         def run(job: str, partition: str | None = None) -> None:
@@ -824,13 +835,24 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
         assert metadata["Exact matches"].value == (0 if empty else 6)
         assert metadata["Wrong matches"].value == 0 and metadata["Evaluator errors"].value == 1
         if empty:
-            with pytest.raises(Failure, match="at least 5% coverage"):
+            with pytest.raises(Failure, match="minimum 5%"):
                 run("release_rules")
         else:
             run("release_rules")
             release_record = record(_RELEASE)
             released = config_io.materialized_scope(release_record, FinalizedRules)
             assert released == finalized
+            run("publish_rules")
+            published = AssetKey(["codebench", "rules_publish"])
+            push = instance.get_latest_materialization_event(published)
+            assert push is not None and push.asset_materialization is not None
+            commit = git(remote, "rev-parse", "feat/rules")
+            assert push.asset_materialization.metadata["commits"].value == {"feat/rules": commit}
+            assert json.loads(git(remote, "show", "feat/rules:rules/bundle.json")) == released.bundle.model_dump(
+                mode="json"
+            )
+            run("publish_rules")
+            assert git(remote, "rev-parse", "feat/rules") == commit
             export = tmp_path / "export.json"
             export.write_text(released.model_dump_json())
             services.calls.clear()

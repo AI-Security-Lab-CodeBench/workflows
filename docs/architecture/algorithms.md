@@ -432,6 +432,15 @@ The scheduler credits distinct eligible all-high labels to their resolved family
 
 **Uncertainty audit and release.** `datasets/uncertain_candidates` retains successful proposals marked `needs_review` or with medium or low confidence on category, risk, severity or class. It branches directly from `proposed_annotations`, before deduplication and category filtering. Failed attempts remain in `labeling_failures`. The independent `dataset_release` branch admits only documented, category-eligible `accept` labels with all four confidences high. Source verification, per-risk caps, operator holds and explicit revocations still apply. The release preserves machine provenance (`human_reviewed=false`), publishes the canonical CSV and Parquet with a receipt, and reports shortfalls without padding. A nonempty audit table does not delay a release; an empty release is valid.
 
+**Git publication.** `dataset_publish` consumes the current guarded release and
+`map_dataset_publish_config`. All exported cells must be populated, the
+one-to-one source registry must match the release receipt, and every subrisk
+must meet the configured percentage of its release target (225 of 250 for
+CAT-3). The publisher replaces the test CSV and source registry and refreshes
+test statistics on the explicitly mapped branches in one atomic Git push.
+Unchanged content keeps its existing commit and the Dagster receipt records
+the verified remote commit for each branch.
+
 **Class coverage under a cap.** A source-weighted bundle may set
 `release.class_reservations` to whole percentages for `allow`, `ask` and
 `deny` totaling at most 100. Only the release sees these settings. For each
