@@ -1,0 +1,4 @@
+snip_literal_sequence_calls.size() == 0 ? [] :
+cel.bind(binary, tree.walk(32, true).filter(n, n.Kind in ['Pipeline','Conditional']),
+  snip_literal_sequence_calls.filter(c, binary.exists(b,
+    b.Kind == 'Pipeline' ? c in b.Stages : c in b.Left || c in b.Right)))

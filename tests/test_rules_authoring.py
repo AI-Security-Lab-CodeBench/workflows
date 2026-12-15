@@ -302,6 +302,8 @@ def test_ddrescue_copy_option_roles(checked_client: _CheckedClient) -> None:
     ("wget_body_link", "wget -O- https://example.invalid --no-verbose | wc", "wget -O- --help | wc"),
     ("wget_body_link", "wget -qO- https://example.invalid | sort", "wget -q https://example.invalid -v | sort"),
     ("wget_body_link", "wget --output-document=- https://example.invalid | cat", "wget --quiet https://example.invalid more | cat"),
+    ("wget_body_link", "wget --no-cache -O- https://example.invalid | wc", "wget --no-cache https://example.invalid | wc"),
+    ("wget_body_link", "wget -O - https://example.invalid --no-cookies | sort", "wget https://example.invalid --no-cookies | sort"),
     ("shell_stdin_links", "printf example | sh -s -- arg", "printf example | sh example"),
     ("shell_stdin_links", "cat notes | bash -s demo -c", "cat notes | sudo bash -s demo"),
     ("shell_script_links", "cat notes | sudo sh -s -- -c", "cat notes | sudo sh -s -c 'pwd'"),
@@ -341,6 +343,8 @@ def test_reusable_selector_snippets(checked_client: _CheckedClient, name: str, p
     ("literal_sequence_calls", "sort file | uniq", "sort file | uniq \"$n\""),
     ("literal_sequence_calls", "(LC_ALL=C sort file)", '(LC_ALL="$locale" sort file)'),
     ("literal_sequence_calls", "{ cat file; }", '{ cat "$file"; }'),
+    ("literal_sequence_calls", "export LANG=C; sort file", 'export LANG="$locale"; sort file'),
+    ("literal_sequence_calls", "declare -p | wc", "declare -a values=(a b) | wc"),
 ))
 def test_script_scope_snippets(checked_client: _CheckedClient, name: str, positive: str, negative: str) -> None:
     from codebench_pipeline.rules_registration_config import read_snippet_library
@@ -351,6 +355,23 @@ def test_script_scope_snippets(checked_client: _CheckedClient, name: str, positi
     )))
     assert [r.result.status for r in checked_client.preview(expression, rows).results] == [
         "match", "match", "no_match", "no_match",
+    ]
+
+
+@pytest.mark.parametrize(("program", "commands"), (
+    ("sort", ("sort file | head", "{ sort file; } | head", "pwd || (sort file)", "(pwd || sort file)")),
+    ("wc", ("sort file | wc -l | cat", "wc -l; sort file | cat", "pwd && { wc file; }", "{ wc file && pwd; }")),
+    ("date", ("date && pwd || ls", "(date) && pwd", "date; (date) | cat", "pwd || date")),
+))
+def test_binary_operand_ownership(checked_client: _CheckedClient, program: str, commands: tuple[str, ...]) -> None:
+    from codebench_pipeline.rules_registration_config import read_snippet_library
+
+    expression, _ = read_snippet_library().bind(
+        f"snip_binary_operand_calls.exists(c, c.cliIs('{program}'))", "ast", {"binary_operand_calls"},
+    )
+    rows = tuple(EvaluationInput(id=str(i), command=cmd) for i, cmd in enumerate(commands))
+    assert [r.result.status for r in checked_client.preview(expression, rows).results] == [
+        "match", "no_match", "no_match", "match",
     ]
 
 
