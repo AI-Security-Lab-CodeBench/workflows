@@ -390,6 +390,12 @@ the asset graph without changing asset keys or partitions.
 
 Each operation has a dedicated typed mapping containing the fields its consumer uses. Repository capture receives pinned locations and download limits; extraction receives parser pins and preserves each candidate's origin. Only the merge mapping supplies source weights. Filtering gets routing patterns. Labeling gets its prompt taxonomy, selected examples, inference settings and live grounding policy. Release gets the publication taxonomy, per-risk cap and candidate-provenance settings. It does not depend on the uncertainty audit or any review decision.
 
+The release declares every preparation table it validates as a Dagster
+dependency and receives the taxonomy through its scoped mapping. If a
+configuration refresh requests both crawl work and release in the same run,
+Dagster finishes the requested preparation steps before the release verifies
+the evidence.
+
 `datasets/filtered_commands` is the row-by-row filter audit. The Data tab for
 `datasets/deduplicated_commands` shows the originals selected for labeling.
 Build through `datasets/deduplicated_commands` to verify selection without

@@ -37,6 +37,37 @@ from codebench_pipeline.runtime_instance import dataset_instance
 
 
 class CommandSelectionTests(TestCase):
+    def test_release_waits_for_refreshed_crawl_evidence(self) -> None:
+        home = Path(self.enterContext(TemporaryDirectory()))
+        fixture = LabelingFixture(self, home, native=True)
+        spec = fixture.spec
+        registry = DatasetRegistry(home)
+        registry.register(spec)
+        refresh_registered_configuration(spec.dataset_id, home)
+        instance = self.enterContext(dataset_instance(home))
+        cycle = NativeDatasetCycle(home)
+        partition = spec.rules.category_id
+        assert "dataset_release" in cycle.drain(instance, partition=partition)
+
+        collection = spec.declared_collection
+        assert collection is not None
+        revised_source = collection.existing_datasets.declaration.model_copy(
+            update={"refresh_revision": "synthetic-release-refresh"},
+        )
+        registry.register(spec.model_copy(update={
+            "declared_collection": collection.model_copy(update={
+                "existing_datasets": SourceDeclaration.from_declaration(revised_source),
+            }),
+            "publication": spec.publication.model_copy(update={"limit_per_risk": 2}),
+        }))
+        refresh_registered_configuration(spec.dataset_id, home)
+
+        refreshed = cycle.drain(instance, partition=partition)
+        assert refreshed["capture_corpus_files"] is False
+        assert refreshed["dataset_release"] is False
+        data = DatasetDataService(home, instance)
+        assert data.read_current(spec.dataset_id, "dataset_release").publication_state == "published"
+
     def test_operation_catalog_reaches_labeling_and_preserves_unresolved(self) -> None:
         home = Path(self.enterContext(TemporaryDirectory()))
         fixture = LabelingFixture(self, home, native=True, documentation_corpus=(
