@@ -22,6 +22,7 @@ from codebench_pipeline.config_assets import (
     mapping_key,
     mapping_type,
 )
+from codebench_pipeline.git_publication_config import RulesPublicationSettings
 from codebench_pipeline.grounding_tools import GroundingCredentials
 from codebench_pipeline.labeling_runtime import LabelingRuntime
 from codebench_pipeline.rules_agents import RuleAgent
@@ -93,7 +94,7 @@ _PATTERN_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesPatternIn
 _CONSTRUCTION_TYPE: Final = mapping_type(Construction)
 _CONSTRUCTION_INPUTS_TYPE: Final = PythonObjectDagsterType(dict, name="RulesConstructionInputs")
 _DEDUP_TYPE: Final = mapping_type(ConstructionDedup)
-_FINAL_TYPE: Final = PythonObjectDagsterType(FinalizedRules, name="FinalizedRules")
+_FINAL_TYPE: Final = mapping_type(FinalizedRules)
 
 
 def _agent(
@@ -404,11 +405,14 @@ def rules_eval(
 @asset(
     key=AssetKey(["codebench", "rules_release"]), group_name=RULES_EVALUATION_GROUP,
     tags={"stage": "rules_release"}, io_manager_key=RULES_CONFIG_IO, dagster_type=_FINAL_TYPE,
-    ins={**_eval_inputs(), "metrics": AssetIn(key=RULES_EVAL_KEY, dagster_type=RULES_METRICS_TYPE)},
+    ins={
+        **_eval_inputs(), "metrics": AssetIn(key=RULES_EVAL_KEY, dagster_type=RULES_METRICS_TYPE),
+        "publication": mapped_input("rules_publish", RulesPublicationSettings),
+    },
 )
 def rules_release(
     context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
-    metrics: DataFrame[RulesMetricsTable],
+    metrics: DataFrame[RulesMetricsTable], publication: RulesPublicationSettings,
 ) -> Output[FinalizedRules]:
     """Release the exact reviewed packages and their regression suites after a fresh replay."""
     _check_pins(context, settings, test, finalized)
@@ -421,10 +425,15 @@ def rules_release(
         receipt.bundle_sha256 != finalized.bundle_sha256 or not metrics.equals(aggregate_metrics(score))
         or metrics.attrs.get("replay_digest") != finalized.replay_digest
         or sha256(receipt.model_dump_json().encode()).hexdigest() != finalized.replay_digest
-        or receipt.replay_errors(finalized.rejected_inputs) or score.overall.wrong
-        or score.overall.correct * 20 < len(test.rows)
+        or receipt.replay_errors(finalized.rejected_inputs)
     ):
-        raise Failure("Release requires unchanged full-test metrics, zero wrong matches and at least 5% coverage")
+        raise Failure("Release requires unchanged full-test metrics and replay receipts")
+    try:
+        publication.gate.require(
+            correct=score.overall.correct, wrong=score.overall.wrong, errors=score.overall.error, total=len(test.rows),
+        )
+    except IntegrityError as error:
+        raise Failure(str(error)) from error
     for package, hits in zip(finalized.packages, receipt.hit_sets, strict=True):
         single = evaluate_package(client, package, test)
         if (
@@ -438,6 +447,7 @@ def rules_release(
     return Output(finalized, data_version=DataVersion(fingerprint(finalized.model_dump_json())), metadata={
         "rules": len(finalized.packages), "bundle digest": finalized.bundle_sha256, "Test digest": test.digest,
         "Test rows": len(test.rows), "Exact matches": score.overall.correct, "Wrong matches": score.overall.wrong,
+        "Evaluator errors": score.overall.error,
         "Regression cases": sum(len(p.tests) for p in finalized.packages),
     })
 
@@ -452,5 +462,7 @@ RULES_JOB_SELECTIONS: Final = {
     "construct_rules": AssetSelection.assets(mapping_key("rules_construction"), rules_construction),
     "learn_rules": AssetSelection.assets(mapping_key("rules_finalize"), rules_dedup, rules_finalize),
     "evaluate_rules": AssetSelection.assets(mapping_key("rules_eval"), rules_eval, rules_eval_report),
-    "release_rules": AssetSelection.assets(mapping_key("rules_eval"), rules_release),
+    "release_rules": AssetSelection.assets(
+        mapping_key("rules_eval"), ["datasets", "rules_publication_policy"], mapping_key("rules_publish"), rules_release,
+    ),
 }

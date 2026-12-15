@@ -1,0 +1,18 @@
+x-git-publication: &git-publication
+  - type: bind
+    source: ${CODEBENCH_GIT_MOUNT:?Set the private directory for Git publication}
+    target: /run/codebench-git
+    read_only: true
+    bind:
+      create_host_path: false
+x-git-author: &git-author
+  CODEBENCH_GIT_AUTHOR_NAME: ${CODEBENCH_GIT_AUTHOR_NAME:?Set the Git publication author}
+  CODEBENCH_GIT_AUTHOR_EMAIL: ${CODEBENCH_GIT_AUTHOR_EMAIL:?Set the Git publication author email}
+
+services:
+  webserver:
+    volumes: *git-publication
+    environment: *git-author
+  daemon:
+    volumes: *git-publication
+    environment: *git-author

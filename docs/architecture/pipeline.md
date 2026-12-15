@@ -105,7 +105,8 @@ and evaluation subgroups.
 | `rules_finalize` | Captures, constructions, manifest and complete test merge | Recompute support. Independently grade each distinct effective package within its requirement, then replay its tests and every test row. Freeze a requirement only when its passing packages cover all its support. Recheck all survivors together. |
 | `rules_eval` | Frozen packages and complete test merge | Count each row once. Report exact four-field results, errors and abstentions. Bind the measurements to the full finalization, including regression cases. |
 | `rules_eval_report` | Metrics and bounded test evidence | Publish exactness and coverage. Keep commands, predicates and grader prose private. |
-| `rules_release` | Finalization, its evaluation and complete test merge | Require a fresh matching replay, zero wrong predictions and at least 5% correct coverage. Replay every rule and its regression cases independently. Publish the exact reviewed packages with their tests. |
+| `rules_release` | Finalization, its evaluation, complete test merge and `map_rules_publish_config` | Require a fresh matching replay and the configured rules publication gate (zero wrong predictions and at least 5% correct coverage). Replay every rule and its regression cases independently. Freeze the exact reviewed packages and tests for publication. |
+| `rules_publish` | Successful `rules_release` and `map_rules_publish_config` | Verify the release and its full test split are current, apply the rules gate and push the frozen bundle and packages to `feat/rules`. |
 
 Each grader starts a new conversation with the operation, observable boundary,
 decision, effective scope and CEL. It sees neither example commands nor the

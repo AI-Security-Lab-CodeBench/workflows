@@ -1,0 +1,9 @@
+{
+  "repository": "git@github.com:SfBalaba/code_guard_benchmark.git",
+  "branch": "feat/rules",
+  "base_branch": "main",
+  "gate": {
+    "max_exact_match_failures": 0,
+    "min_test_coverage_percent": 5
+  }
+}

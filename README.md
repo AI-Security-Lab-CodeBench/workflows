@@ -57,6 +57,23 @@ MLflow. If MLflow fails to build or become healthy, the command reports the
 failure without stopping Dagster or the UI.
 Run `python3 scripts/stack.py --help` for stage selection and targeted E2E.
 
+**Git publication:** use `deploy/git-publication.compose.yaml` as the second
+Compose file when deploying the publisher-enabled webserver and daemon. In
+the private deployment settings, set `CODEBENCH_GIT_MOUNT` to a directory
+containing the project SSH `identity` and pinned GitHub `known_hosts`, and
+set `CODEBENCH_GIT_AUTHOR_NAME` and `CODEBENCH_GIT_AUTHOR_EMAIL`. The directory
+is mounted read-only and the worker (container UID 1000) must be able to read
+both files. Keep the key and its host path outside the repository and image.
+
+The independent settings are in `business-configs/publication/rules.json`
+and `business-configs/publication/dataset.json`. Materialize the corresponding
+config mapping after rollout or a policy update. Start
+`release_publication_requests` in Dagster to publish future successful
+releases automatically. The `publish_rules` and partitioned `publish_category`
+jobs refresh their mapping and attempt publication from the persisted release;
+they can also be used to retry a refused or interrupted push. Inspect their
+materialization metadata for the exact remote commits.
+
 **Parallel experiments:** build each published experiment revision as
 `codebench/app:<full Git SHA>` on the designated engine. From a checkout with
 the experiment CLI, run these independently once their upstream assets exist:
