@@ -848,9 +848,8 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert push is not None and push.asset_materialization is not None
             commit = git(remote, "rev-parse", "feat/rules")
             assert push.asset_materialization.metadata["commits"].value == {"feat/rules": commit}
-            assert json.loads(git(remote, "show", "feat/rules:rules/bundle.json")) == released.bundle.model_dump(
-                mode="json"
-            )
+            bundle = git(remote, "show", "feat/rules:rules/bundle.json").encode()
+            assert sha256(bundle).hexdigest() == released.bundle_sha256
             run("publish_rules")
             assert git(remote, "rev-parse", "feat/rules") == commit
             export = tmp_path / "export.json"
