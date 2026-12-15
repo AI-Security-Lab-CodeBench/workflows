@@ -1,7 +1,7 @@
-!tree.Statements.all(s, s.Kind in ['Call','Pipeline','Conditional','Group','Subshell']) ? [] :
+!tree.Statements.all(s, s.Kind in ['Call','Pipeline','Conditional','Group','Subshell','Declaration']) ? [] :
 cel.bind(parts, tree.walk(32, true),
   parts.all(n, n.Kind == 'Word' ? n.Static :
-    n.Kind in ['Literal','SingleQuoted','DoubleQuoted','Pipeline','Conditional','Group','Subshell','PipeLink'] ||
+    n.Kind in ['Literal','SingleQuoted','DoubleQuoted','Pipeline','Conditional','Group','Subshell','PipeLink','Declaration'] ||
     (n.Kind == 'Call' && n.Head.size() == 1) ||
     (n.Kind == 'Redirect' && n.HereDocument.size() == 0) ||
     (n.Kind == 'Assignment' && n.Index.size() == 0 && n.Elements.size() == 0)) &&

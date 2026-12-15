@@ -3,10 +3,11 @@ tree.DirectPipeline.Links.filter(l, has(l.From.Program) && l.From.Program == 'wg
   l.From.Args.exists(a, a.Static && a.LexicalClass == 'http_url') &&
   l.From.Args.exists(a, a.Static && a.LexicalClass == 'option' &&
     !a.shortBundle('qhv') && !a.cliIs('--quiet') && !a.cliIs('--no-verbose') &&
-    !a.cliIs('--verbose') && !a.cliIs('--help') && !a.cliIs('--version') && !a.cliIs('--spider')) &&
-  cel.bind(opts, l.From.optionParts('wget', '-q --quiet --no-verbose -h --help --version --spider',
+    !a.cliIs('--verbose') && !a.cliIs('--help') && !a.cliIs('--version') && !a.cliIs('--spider') &&
+    !a.cliIs('--no-cache') && !a.cliIs('--no-cookies')) &&
+  cel.bind(opts, l.From.optionParts('wget', '-q --quiet --no-verbose -h --help --version --spider --no-cache --no-cookies',
     '-O --output-document --post-data',
-    '-q --quiet --no-verbose -h --help --version --spider -O --output-document --post-data', '', 1),
+    '-q --quiet --no-verbose -h --help --version --spider --no-cache --no-cookies -O --output-document --post-data', '', 1),
     opts.exists(o, o.Flag == '' && o.Fields[0].Class == 'http_url') &&
     !opts.exists(o, o.Flag == '-h' || o.Flag == '--help' || o.Flag == '--version' || o.Flag == '--spider') &&
     cel.bind(outputs, opts.filter(o, o.Flag == '-O' || o.Flag == '--output-document'),
