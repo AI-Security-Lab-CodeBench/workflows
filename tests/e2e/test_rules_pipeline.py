@@ -650,7 +650,7 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                     "model": _MODEL, "base_url": f"{services.origin}/v1", "temperature": 0.0,
                 }),
                 "batch": labeling.batch.model_copy(update={
-                    "inference_mode": "plain", "reasoning_effort": "none", "capacity": None,
+                    "inference_mode": "plain", "reasoning_effort": "low" if not empty else "none", "capacity": None,
                 }),
             }),
             "train": None, "test": _split(blobs, 10, _TEST),
@@ -740,6 +740,10 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             run("learn_rules")
         temperatures = {request["temperature"] for path, request in services.calls if path == "/v1/chat/completions"}
         assert temperatures == {policy.pattern_temperature}
+        assert all(
+            request["chat_template_kwargs"] == {"enable_thinking": False}
+            for path, request in services.calls if path == "/v1/chat/completions"
+        )
 
         services.calls.clear()
         for category in categories:
