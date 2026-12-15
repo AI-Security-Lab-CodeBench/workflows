@@ -89,6 +89,7 @@ def dataset_publication_policy() -> Output[DatasetPublicationSettings]:
 @asset(
     key=mapping_key(RULES_PUBLISH_SCOPE), group_name=RULES_EVALUATION_GROUP,
     io_manager_key="config_run_io_manager", dagster_type=mapping_type(RulesPublicationSettings),
+    automation_condition=AutomationCondition.eager(),
     ins={"policy": AssetIn(key=RULES_PUBLICATION_POLICY, dagster_type=mapping_type(RulesPublicationSettings))},
 )
 def rules_publication_config(policy: RulesPublicationSettings) -> Output[RulesPublicationSettings]:
@@ -99,6 +100,7 @@ def rules_publication_config(policy: RulesPublicationSettings) -> Output[RulesPu
     key=mapping_key(DATASET_PUBLISH_SCOPE), group_name=DATASET_PUBLICATION_GROUP,
     partitions_def=DATASET_PARTITIONS, io_manager_key="config_run_io_manager",
     dagster_type=mapping_type(DatasetPublicationMapping),
+    automation_condition=AutomationCondition.eager(),
     ins={
         "category_rules": AssetIn(key=AssetKey(["datasets", "category_rules"]), dagster_type=RULES_TYPE),
         "policy": AssetIn(key=DATASET_PUBLICATION_POLICY, dagster_type=mapping_type(DatasetPublicationSettings)),
@@ -161,7 +163,7 @@ def rules_publish(
 
     require_current()
     files = {
-        "rules/bundle.json": (release.bundle.model_dump_json(indent=2) + "\n").encode(),
+        "rules/bundle.json": release.bundle.model_dump_json().encode(),
         "rules/packages.json": (
             "[\n" + ",\n".join(package.model_dump_json(indent=2) for package in release.packages) + "\n]\n"
         ).encode(),

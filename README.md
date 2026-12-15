@@ -67,7 +67,8 @@ both files. Keep the key and its host path outside the repository and image.
 
 The independent settings are in `business-configs/publication/rules.json`
 and `business-configs/publication/dataset.json`. Materialize the corresponding
-config mapping after rollout or a policy update. Start
+policy assets (`datasets/rules_publication_policy` and
+`datasets/dataset_publication_policy`) after rollout or a policy update. Start
 `release_publication_requests` in Dagster to publish future successful
 releases automatically. The `publish_rules` and partitioned `publish_category`
 jobs refresh their mapping and attempt publication from the persisted release;

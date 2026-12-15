@@ -324,7 +324,9 @@ def build_definitions(home: Path) -> Definitions:
         sensors=[
             mlflow_trace_sensor(),
             AutomationConditionSensorDefinition(
-                name="release_publication_requests", target=AssetSelection.assets(*publication_assets),
+                name="release_publication_requests", target=AssetSelection.assets(
+                    rules_publication_config, dataset_publication_config, *publication_assets,
+                ),
                 default_status=DefaultSensorStatus.STOPPED,
             ),
             AutomationConditionSensorDefinition(
