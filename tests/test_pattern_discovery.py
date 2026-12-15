@@ -82,6 +82,27 @@ def test_agent_queries_earn_verified_submission_references() -> None:
     }))
     assert len(receipt.positive_ids) == 2 and not receipt.counterexample_ids
     assert receipt.rows_scanned == len(rows) and receipt.status == "unresolved_evidence"
+    for row in (rows[0], rows[2]):
+        document = analyses[row.id].analysis
+        assert document is not None
+        (call,) = document.calls
+        dynamic = call.model_copy(update={
+            "words": (call.words[0], call.words[1].model_copy(update={"static": False}), call.words[2]),
+        })
+        unresolved[row.id] = analyses[row.id].model_copy(update={
+            "analysis": document.model_copy(update={"calls": (dynamic,)}),
+        })
+    search_with_unknowns = _Search(test, "CAT-3", unresolved)
+    seed = _SeedWitness(**search_with_unknowns.witness(rows[3]).model_dump(), number=1)
+    probe = _PatternBatch(search_with_unknowns, (seed,)).probe_seeds(json.dumps({"hypotheses": [
+        {"seed": 1, "action": "ask", "query": {"prefix": ["reader", "-qv"]}},
+    ]})).evidence
+    assert probe
+    (unknown,) = probe["hypotheses"]
+    assert unknown["status"] == "unresolved_evidence" and unknown["unknown_count"] == 3
+    assert unknown["unknown_witness"] == search_with_unknowns.witness(rows[0]).model_dump(mode="json")
+    assert rows[2].id not in json.dumps(probe)
+    assert "available_to_submit" not in probe
     assert anchored.can_probe()
     repeat = anchored.probe_seeds(json.dumps({"hypotheses": [
         {"seed": 1, "action": "ask", "query": {"prefix": ["reader", "-n"], "exact": True}},
