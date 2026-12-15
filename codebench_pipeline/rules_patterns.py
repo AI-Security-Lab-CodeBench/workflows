@@ -713,8 +713,14 @@ class _Search:
             visible = (self.rows_by_id[rid] for rid in receipt.counterexample_ids
                        if self.rows_by_id[rid].gold.action in ("ask", "deny"))
             first = next(visible, None)
+            unresolved = (
+                self.witness(self.rows_by_id[rid]) for rid in receipt.unknown_ids
+                if self.rows_by_id[rid].gold.action in ("ask", "deny")
+            )
+            example = next((witness for witness in unresolved if witness.masked_command), None)
             return _JSON.validate_python({
                 **counts, "counterexamples": [self.witness(first).model_dump(mode="json")] if first else [],
+                **({"unknown_witness": example.model_dump(mode="json")} if example else {}),
                 **({"verified_query": proposal.query.model_dump(mode="json", exclude_defaults=True)}
                    if receipt.status == "verified" else {}),
             })
@@ -1050,7 +1056,9 @@ def capture_patterns(
                    "consumer as pipes_to, with each one's own conditions. "
                    "Argument indices in public_tokens and lexical_classes start at zero after the program. "
                    "Use argument_count to distinguish modes and arguments to constrain their roles. If dynamic calls "
-                   "make a check unknown, consider narrowing to simple or literal_only, not ignoring unknowns. "
+                   "make a check unknown, compare unknown_witness with your positive seed when one is shown. "
+                   "If the operation requires a distinction visible in the evidence, refine the query with that "
+                   "distinction and verify again. An unknown is not a match or a counterexample. "
                    "The adjacent field tests an option followed "
                    "by a literal punctuation operand on that call. Option-looking words do not prove runtime effects. "
                    "Choose the operation, witness, structural query and action yourself. Start with questionable "

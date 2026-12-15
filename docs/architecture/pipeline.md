@@ -128,6 +128,9 @@ its own rule with the expected decision. Another rule may match a negative,
 but a conflict or unresolved result on any fixture blocks release.
 
 The pattern guide, construction guide, grader policy, snippet library and evaluator are pinned.
+An unresolved seed probe can show one bounded, masked ask/deny witness
+to help the capturer refine its query. It still cannot earn a submission
+reference until all unknowns are resolved and the full test check passes.
 For a `field_shape` observation on either side of an invocation relation,
 snippet search returns a short `optionParts` reference. The constructor's
 authoring digest covers this text. A word following a selector does not prove
