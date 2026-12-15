@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import anyio
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 
 from codebench_pipeline.agent_trace import CallOutcome, payloads_enabled, tool_call
@@ -20,7 +20,7 @@ from codebench_pipeline.grounding_tools import (
     GroundingOrigins,
     LiveGroundingConfig,
 )
-from codebench_pipeline.keenable_mcp import search_session, search_snippets
+from codebench_pipeline.keenable_mcp import json_payload, search_session, search_snippets
 from codebench_pipeline.keenable_policy import KeenableError, canonical_url, public_documentation_host
 from codebench_pipeline.keenable_provider import (
     KeenableCredentials,
@@ -178,15 +178,11 @@ async def _retrieve(
                     observe(reply)
                 if reply.isError:
                     raise KeenableError("provider_fetch_failed")
-                match reply.content:
-                    case [TextContent(text=text)]:
-                        body = text.encode()
-                        if len(body) > maximum:
-                            raise KeenableError("provider_response_budget")
-                        page = _Page.model_validate_json(body)
-                        return _Page(url=page.url, content=page.content), sha256(body).hexdigest(), len(body)
-                    case _:
-                        raise KeenableError("provider_response_invalid")
+                body = json_payload(reply)
+                if len(body) > maximum:
+                    raise KeenableError("provider_response_budget")
+                page = _Page.model_validate_json(body)
+                return _Page(url=page.url, content=page.content), sha256(body).hexdigest(), len(body)
 
 
 @dataclass(slots=True)

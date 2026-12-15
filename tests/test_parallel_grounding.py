@@ -6,6 +6,7 @@ import unittest
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock
 from time import monotonic_ns
@@ -15,6 +16,7 @@ from unittest.mock import patch
 import anyio
 import httpx
 from httpx import AsyncClient
+from keenable_mcp_fixture import SESSION_TRAILER
 from mcp.types import CallToolResult, TextContent
 from pydantic import JsonValue, TypeAdapter
 
@@ -56,7 +58,7 @@ def _interval(receipt: LiveReceipt) -> tuple[int, int]:
 
 
 def _mcp_client(
-    body: str, *, tool_error: bool, statuses: tuple[int, ...]
+    body: str, *, tool_error: bool, statuses: tuple[int, ...], trailer: str | None = None
 ) -> Callable[..., httpx.AsyncClient]:
     responses = iter(statuses)
 
@@ -84,7 +86,10 @@ def _mcp_client(
                     return httpx.Response(
                         status, headers={"Retry-After": "0"}, text=f"raw provider error for {_KEY}"
                     )
-                result = {"content": [{"type": "text", "text": body}], "isError": tool_error}
+                content = [{"type": "text", "text": body}]
+                if trailer is not None:
+                    content.append({"type": "text", "text": trailer})
+                result = {"content": content, "isError": tool_error}
             case _:
                 raise AssertionError("Unexpected synthetic MCP request")
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -169,7 +174,8 @@ class ParallelGroundingTests(unittest.TestCase):
     def test_recovered_http_500_keeps_redacted_audit_separate_from_success(self) -> None:
         broker = self.broker("recovered")
         marker = "private-page-marker"
-        client = _mcp_client(_page(_URL), tool_error=False, statuses=(500, 200))
+        page = _page(_URL)
+        client = _mcp_client(page, tool_error=False, statuses=(500, 200), trailer=SESSION_TRAILER)
         tool, arguments = _fetch(f"{_URL}/{marker}")
         with (
             self.assertLogs("codebench_pipeline.keenable_provider", level="WARNING") as logs,
@@ -179,6 +185,7 @@ class ParallelGroundingTests(unittest.TestCase):
 
         self.assertEqual((receipt.error, receipt.provider_error), (None, None))
         self.assertIsNotNone(receipt.page_id)
+        self.assertEqual(receipt.response_sha256, sha256(page.encode()).hexdigest())
         operation = self.root / "recovered/operation-000"
         persisted = (operation / "provider-incidents.json").read_text()
         self.assertNotIn(marker, persisted)

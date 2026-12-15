@@ -10,11 +10,12 @@ from test_keenable import PLAN
 
 SNIPPET = "Preview the changes:\n\n```bash\nterraform plan\n```"
 ASYNC_CLIENT = "codebench_pipeline.keenable_mcp.httpx.AsyncClient"
+SESSION_TRAILER = "session_id: fixture_123 (send this as session_id on your next Keenable search or fetch call)"
 
 
 @contextmanager
 def keenable_mcp_fixture(
-    *, empty: bool = False, failed: bool = False, archive_urls: tuple[str, ...] = ()
+    *, empty: bool = False, failed: bool = False, archive_urls: tuple[str, ...] = (), session_metadata: bool = False
 ) -> Generator[list[str]]:
     queries: list[str] = []
 
@@ -42,10 +43,10 @@ def keenable_mcp_fixture(
                     assert message["params"]["arguments"]["site"] == "riptutorial.com"
                     assert message["params"]["arguments"]["objective"]
                     hits = [{"url": url, "description": "", "snippet": "Discovery only."} for url in archive_urls]
-                result = {
-                    "isError": failed,
-                    "content": [{"type": "text", "text": json.dumps({"results": hits})}],
-                }
+                content: list[JsonValue] = [{"type": "text", "text": json.dumps({"results": hits})}]
+                if session_metadata:
+                    content.append({"type": "text", "text": SESSION_TRAILER})
+                result = {"isError": failed, "content": content}
             case _:
                 raise AssertionError(f"Unexpected MCP method: {message['method']}")
         return Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})

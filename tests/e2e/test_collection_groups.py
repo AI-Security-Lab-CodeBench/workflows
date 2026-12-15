@@ -111,7 +111,7 @@ def test_merge_consumes_and_authorizes_all_three_collection_group_outputs(tmp_pa
     with (
         collection_fixture(fixture_spec(tmp_path)) as spec,
         dataset_instance(tmp_path) as instance,
-        keenable_mcp_fixture() as queries,
+        keenable_mcp_fixture(session_metadata=True) as queries,
         patch(
             "codebench_pipeline.keenable_decisions.guarded_complete",
             side_effect=[
