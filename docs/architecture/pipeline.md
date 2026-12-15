@@ -295,6 +295,8 @@ including when batches finish out of order.
 The optional `pattern_temperature` in the registered rules policy defaults to
 zero and affects capture only. The registered model and actual serving build
 identify the backend; changing the revision string does not change the service.
+Rules agents use plain tool calls with thinking disabled, regardless of the
+labeling reasoning effort.
 Prompts, tool schemas and turn schedules are versioned with the application.
 The capture cycle reserves a submission opportunity after its last verification
 turn. An ordinary release is required before measuring a changed revision on

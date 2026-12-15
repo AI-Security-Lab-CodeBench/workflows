@@ -176,7 +176,6 @@ def _agent(global_config: RegisteredConfig, registered: RegisteredRules) -> Agen
     labeling = global_config.scopes.labeling_attempts.labeling_attempts
     if (
         labeling.batch.inference_mode != "plain"
-        or labeling.batch.reasoning_effort != "none"
         or labeling.model.provider != "openai_compatible"
         or labeling.model.temperature != 0
     ):
