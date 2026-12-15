@@ -106,13 +106,14 @@ def test_category_publication_is_atomic_and_idempotent(tmp_path: Path) -> None:
     with pytest.raises(IntegrityError, match="Release changed"):
         push_files(str(remote), files, "Publish synthetic data", stale, env=ENV)
     assert git(remote, "show-ref") == original
-    hook = remote / "hooks/update"
-    hook.write_text('#!/bin/sh\n[ "$1" != "refs/heads/feat/data_CAT-3.2" ]\n')
-    hook.chmod(0o700)
+    protected = tmp_path / "protected"
+    git(tmp_path, "clone", "-q", "--branch", branches["CAT-3.2"], str(remote), str(protected))
+    git(protected, "branch", branches["CAT-3.1"], f"origin/{branches['CAT-3.1']}")
+    git(protected, "config", "receive.denyCurrentBranch", "refuse")
+    protected_refs = git(protected, "show-ref", "--heads")
     with pytest.raises(subprocess.CalledProcessError):
-        push_files(str(remote), files, "Publish synthetic data", lambda: None, env=ENV)
-    assert git(remote, "show-ref") == original
-    hook.unlink()
+        push_files(str(protected), files, "Publish synthetic data", lambda: None, env=ENV)
+    assert git(protected, "show-ref", "--heads") == protected_refs
     commits = push_files(str(remote), files, "Publish synthetic data", lambda: None, env=ENV)
     assert push_files(str(remote), files, "Publish synthetic data", lambda: None, env=ENV) == commits
     for risk, branch in branches.items():
