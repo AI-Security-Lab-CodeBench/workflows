@@ -6,7 +6,7 @@ from pathlib import Path
 
 from codebench_pipeline.rules_artifacts import FinalizedRules
 from codebench_pipeline.rules_contracts import EvaluationError
-from codebench_pipeline.rules_engine import BashguardClient, evaluate_fixtures
+from codebench_pipeline.rules_engine import BashguardClient, bundle_fixture_failures, evaluate_fixtures
 from codebench_pipeline.rules_registration_config import RulesRuntime
 from codebench_pipeline.storage import IntegrityError
 
@@ -26,15 +26,17 @@ def main(argv: list[str] | None = None) -> None:
     client = BashguardClient(runtime.base_url, runtime.version)
     failures: dict[str, list[str]] = {}
     cases = 0
-    for package in artifact.packages:
-        try:
+    try:
+        for package in artifact.packages:
             results = evaluate_fixtures(client, package)
-        except EvaluationError as exc:
-            parser.exit(1, f"Evaluator rejected the suite: {exc.diagnostic.code}\n")
-        cases += len(results)
-        failed = [row.id for row in results if not row.passed]
-        if failed:
-            failures[package.rule.id] = failed
+            cases += len(results)
+            failed = [row.id for row in results if not row.passed]
+            if failed:
+                failures[package.rule.id] = failed
+        for owner, failed in bundle_fixture_failures(client, artifact.packages).items():
+            failures.setdefault(owner, []).extend(failed)
+    except EvaluationError as exc:
+        parser.exit(1, f"Evaluator rejected the suite: {exc.diagnostic.code}\n")
     print(json.dumps({
         "bundle_sha256": artifact.bundle_sha256, "rules": len(artifact.packages), "cases": cases, "failures": failures,
     }))

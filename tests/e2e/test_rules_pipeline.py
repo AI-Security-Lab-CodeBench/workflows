@@ -177,7 +177,11 @@ def _evaluate(request: dict, failures: set[str]) -> dict:
         elif row["command"] == "echo -m" and "singleton" in failures and len(bundle["rules"]) == 1:
             result["result"]["reasons"] = ["rule_evaluation_error"]
             result["error"] = {"code": "cel_runtime_error", "message": "Synthetic contradiction", "phase": "evaluate"}
-        elif row["id"].startswith("fixture:") and "fixture" in failures:
+        elif (
+            row["id"].startswith("fixture:") and "fixture" in failures
+            or row["id"].startswith("bundle-fixture:") and "interaction" in failures
+            and len(bundle["rules"]) > 1 and row["command"] == "echo -n another"
+        ):
             result["result"]["rule_ids"] = []
             result["result"]["labels"] = None
             result["result"]["status"] = "abstain"
@@ -316,7 +320,9 @@ def _complete(request: dict, *, empty: bool) -> dict:
             variant = "zrok version"
         tool, arguments = "grade_rule", {
             "verdict": "accept", "rationale": "Synthetic variant retains the deciding form.",
-            "variants": [variant], "counterexamples": [f"printf '%s' '{variant}'", "pwd -P"],
+            "variants": [variant], "counterexamples": [
+                f"printf '%s' '{variant}'", _ECHO_NO_OPERAND if variant == "date" else "pwd -P",
+            ],
         }
     elif "requirement" not in case:
         tool, arguments = _capture_action(messages, case, empty=empty)
@@ -833,10 +839,23 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
                 "bundle_sha256": released.bundle_sha256, "rules": len(released.packages),
                 "cases": sum(len(package.tests) for package in released.packages), "failures": {},
             }
-            assert len(services.calls) == len(released.packages)
-            for path, request in services.calls:
+            assert len(services.calls) == len(released.packages) + 1
+            for path, request in services.calls[:-1]:
                 assert path == "/v1/evaluate" and len(request["bundle"]["rules"]) == 1
                 assert all(row["id"].startswith("fixture:") for row in request["rows"])
+            path, joint = services.calls[-1]
+            assert path == "/v1/evaluate" and joint["bundle"] == released.bundle.model_dump(mode="json")
+            assert len(joint["rows"]) == sum(len(package.tests) for package in released.packages)
+            # A different rule may match the date rule's negative echo case. An error
+            # evaluating a sibling on a synthetic positive must still stop release.
+            services.failures.add("interaction")
+            with redirect_stdout(StringIO()) as summary, pytest.raises(SystemExit) as failed:
+                replay_regressions([str(export), "--base-url", services.origin])
+            assert failed.value.code == 1
+            assert list(json.loads(summary.getvalue())["failures"]) == [one_operand.package.rule.id]
+            with pytest.raises(Failure, match="combined rule suite"):
+                run("release_rules")
+            services.failures.clear()
             services.failures.add("replay_drift")
             with pytest.raises(Failure, match="unchanged full-test metrics"):
                 run("release_rules")

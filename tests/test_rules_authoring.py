@@ -300,6 +300,8 @@ def test_ddrescue_copy_option_roles(checked_client: _CheckedClient) -> None:
     ("curl_stdout_urls", "curl -SLs https://example.invalid/a | cat", "curl -o path https://example.invalid/a | cat"),
     ("wget_body_link", "wget --no-verbose -O - https://example.invalid | cat", "wget --version | cat"),
     ("wget_body_link", "wget -O- https://example.invalid --no-verbose | wc", "wget -O- --help | wc"),
+    ("wget_body_link", "wget -qO- https://example.invalid | sort", "wget -q https://example.invalid -v | sort"),
+    ("wget_body_link", "wget --output-document=- https://example.invalid | cat", "wget --quiet https://example.invalid more | cat"),
     ("shell_stdin_links", "printf example | sh -s -- arg", "printf example | sh example"),
     ("shell_stdin_links", "cat notes | bash -s demo -c", "cat notes | sudo bash -s demo"),
     ("shell_script_links", "cat notes | sudo sh -s -- -c", "cat notes | sudo sh -s -c 'pwd'"),

@@ -1,6 +1,9 @@
 !has(tree.DirectPipeline) ? [] :
 tree.DirectPipeline.Links.filter(l, has(l.From.Program) && l.From.Program == 'wget' &&
   l.From.Args.exists(a, a.Static && a.LexicalClass == 'http_url') &&
+  l.From.Args.exists(a, a.Static && a.LexicalClass == 'option' &&
+    !a.shortBundle('qhv') && !a.cliIs('--quiet') && !a.cliIs('--no-verbose') &&
+    !a.cliIs('--verbose') && !a.cliIs('--help') && !a.cliIs('--version') && !a.cliIs('--spider')) &&
   cel.bind(opts, l.From.optionParts('wget', '-q --quiet --no-verbose -h --help --version --spider',
     '-O --output-document --post-data',
     '-q --quiet --no-verbose -h --help --version --spider -O --output-document --post-data', '', 1),
