@@ -17,6 +17,10 @@ from .keenable_provider import admit_tool_dispatch
 from .keenable_transport import TIMEOUT
 
 _ENDPOINT: Final = "https://api.keenable.ai/mcp"
+_SESSION_TRAILER: Final = (
+    r"session_id: [A-Za-z0-9._~-]{1,128}"
+    r"(?: \(send this as session_id on your next Keenable search or fetch call\))?"
+)
 
 
 class SearchHit(BaseModel):
@@ -63,6 +67,17 @@ async def search_session(api_key: str) -> AsyncGenerator[ClientSession]:
             yield session
 
 
+def json_payload(result: CallToolResult) -> bytes:
+    """Return the JSON block, ignoring only the provider's optional session metadata."""
+    match result.content:
+        case [TextContent(text=text)]:
+            return text.encode()
+        case [TextContent(text=text), TextContent(text=trailer)] if fullmatch(_SESSION_TRAILER, trailer):
+            return text.encode()
+        case _:
+            raise KeenableError("provider_response_invalid")
+
+
 async def search_snippets(
     session: ClientSession,
     query: str,
@@ -72,7 +87,7 @@ async def search_snippets(
     site: str | None = None,
     objective: str | None = None,
 ) -> SearchResult:
-    """Search the index; Keenable returns the indexed excerpt inside one MCP text block."""
+    """Search the index and validate the provider's JSON results."""
     max_results, snippet_max_length = limits
     with fail_after(TIMEOUT):
         result = await session.call_tool(
@@ -91,14 +106,13 @@ async def search_snippets(
         observe(result)
     if result.isError:
         raise KeenableError("provider_search_failed")
-    match result.content:
-        case [TextContent(text=text)] if len(text.encode()) <= RESPONSE_BYTES:
-            try:
-                envelope = SearchResult.model_validate_json(text)
-            except ValidationError:
-                raise KeenableError("provider_response_invalid") from None
-        case _:
-            raise KeenableError("provider_response_invalid")
+    body = json_payload(result)
+    if len(body) > RESPONSE_BYTES:
+        raise KeenableError("provider_response_invalid")
+    try:
+        envelope = SearchResult.model_validate_json(body)
+    except ValidationError:
+        raise KeenableError("provider_response_invalid") from None
     if len(envelope.results) > max_results or any(
         len(hit.snippet) > snippet_max_length for hit in envelope.results
     ):

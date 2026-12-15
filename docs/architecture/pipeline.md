@@ -416,6 +416,10 @@ without the setting remain enabled.
 
 With `archive_pages_per_search` absent or zero, the snippet parser reads complete fenced shell examples and only emits lines matching the selected inspection syntax. It keeps the result URL, exact snippet and byte range. Here `keenable` identifies the provider without establishing origin rights. Both modes record hit outcomes after each successful search. A later failure preserves those receipts and blocks partial publication. A successful empty search can merge. Neither mode executes commands or assigns labels.
 
+Keenable MCP search and page fetch use the JSON response block as evidence.
+An optional trailing session ID block is transport metadata and does not
+become a search hit or part of the fetched page.
+
 When a model proposes a context outside the selected seed's vocabulary, discovery gives the model one corrective attempt for that search using the same binding and validation. Each rejected context leaves a numbered receipt with its rejection code and model request and response digests. Rejected text never reaches the search provider, does not enter the corrective prompt, and does not spend a search call. If the correction also fails validation, the branch fails and preserves earlier search evidence.
 
 The dataset bundle sets a separate output token limit and timeout for discovery. Discovery uses the labeling endpoint, served model, credential binding and reasoning policy by default. A distinct plain discovery binding does not inherit the labeling reasoning policy. When guard admission is configured, discovery shares the capacity ledger and never falls back to plain inference. With the updated configuration registered and `KEENABLE_API_KEY` available to the service, run `python3 scripts/stack.py through datasets/keenable/command_candidates` to build the candidate table without running labeling.
