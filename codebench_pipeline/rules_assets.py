@@ -39,6 +39,7 @@ from codebench_pipeline.rules_construction import CONSTRUCTION_PROMPT_DIGEST, Co
 from codebench_pipeline.rules_corpus import Corpus
 from codebench_pipeline.rules_engine import (
     BashguardClient,
+    bundle_fixture_failures,
     evaluate_corpus,
     evaluate_package,
     freeze_learned_bundle,
@@ -432,6 +433,8 @@ def rules_release(
             or any(row.rule_ids and not row.passed for row in single.rows)
         ):
             raise Failure(f"Release regression: {package.rule.id}")
+    if failures := bundle_fixture_failures(client, finalized.packages):
+        raise Failure("Release regression in combined rule suite", metadata={"failing suites": len(failures)})
     return Output(finalized, data_version=DataVersion(fingerprint(finalized.model_dump_json())), metadata={
         "rules": len(finalized.packages), "bundle digest": finalized.bundle_sha256, "Test digest": test.digest,
         "Test rows": len(test.rows), "Exact matches": score.overall.correct, "Wrong matches": score.overall.wrong,

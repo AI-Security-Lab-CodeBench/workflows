@@ -30,6 +30,7 @@ from codebench_pipeline.rules_contracts import (
     NativeEvaluation,
     NativeFailure,
     NativeRow,
+    Other,
     Package,
 )
 from codebench_pipeline.rules_corpus import Corpus
@@ -273,6 +274,26 @@ def evaluate_fixtures(client: BashguardClient, package: Package) -> tuple[Evalua
     pairs = _fixture_inputs(package.tests)
     results = client.evaluate(Bundle(rules=(package.rule,)), tuple(row for row, _ in pairs))
     return tuple(EvaluatedRow.from_native(pair, result) for pair, result in zip(pairs, results, strict=True))
+
+
+def bundle_fixture_failures(client: BashguardClient, packages: tuple[Package, ...]) -> dict[str, list[str]]:
+    """A sibling may cover a local negative, but must never break evaluation of another rule's cases."""
+    cases = [(p.rule.id, index, test) for p in packages for index, test in enumerate(p.tests)]
+    if not cases:
+        return {}
+    inputs = tuple(
+        EvaluationInput(id=f"bundle-fixture:{i}", command=test.command, context=test.context)
+        for i, (_, _, test) in enumerate(cases)
+    )
+    results = client.evaluate(freeze_learned_bundle(packages), inputs)
+    failures: dict[str, list[str]] = {}
+    for (owner, index, test), example, result in zip(cases, inputs, results, strict=True):
+        row = EvaluatedRow.from_native((example, test.expected), result)
+        hit = owner in row.rule_ids
+        valid = not hit if isinstance(test.expected, Other) else hit and row.passed
+        if row.unresolved or not valid:
+            failures.setdefault(owner, []).append(f"bundle-fixture:{index}")
+    return failures
 
 
 @dataclass(frozen=True, slots=True)

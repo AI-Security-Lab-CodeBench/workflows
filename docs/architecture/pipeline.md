@@ -121,7 +121,10 @@ adds whole requirements by the most new distinct test rows per additional rule,
 breaking ties by additional rows and then input order. The ledger lists deferred
 rules. Combined replay must reproduce every selected rule's individual hits.
 Release requires identical full-test receipt digests at freeze, evaluation
-and release, as well as an unchanged aggregate table.
+and release, as well as an unchanged aggregate table. It also checks the
+complete bundle on every package's fixtures. Each positive must still trigger
+its own rule with the expected decision. Another rule may match a negative,
+but a conflict or unresolved result on any fixture blocks release.
 
 The pattern guide, construction guide, grader policy, snippet library and evaluator are pinned.
 Native AST rules use one inspectable logical tree for both nested syntax and
@@ -340,10 +343,11 @@ To replay just the regression suites, use the private JSON output of
 python -m codebench_pipeline.rules_regressions "$artifact" --base-url "$BASHGUARD_ORIGIN"
 ```
 
-This sends each rule and its synthetic fixtures separately, needs no dataset
-or model access, and exits nonzero on any failure. The summary identifies failed
-cases by rule ID and zero-based fixture index. Full-test replay is still
-required for release.
+This tests each rule separately and then the whole bundle, needs no dataset
+or model access, and exits nonzero on any failure. The summary counts each
+case once and identifies failures by owning rule and zero-based fixture index
+(`fixture:` for the individual rule, `bundle-fixture:` for the full bundle).
+Full-test replay is still required for release.
 
 The rules assets and their configuration mappers are grouped under `rules`.
 In their inspector, **Native evaluation scope** describes how Bashguard applies
