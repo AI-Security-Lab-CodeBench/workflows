@@ -379,7 +379,8 @@ def _complete(request: dict, *, empty: bool) -> dict:
                 case 1:
                     tool, arguments = "search_snippets", {"query": "zrok"}
                 case 2:
-                    assert json.loads(messages[-1]["content"])["evidence"]["matches"][0]["id"] == "zrok_version"
+                    evidence = json.loads(messages[-1]["content"])["evidence"]
+                    assert evidence["matches"][0]["id"] == "zrok_version" and "option_grammar" not in evidence
                     tool, arguments = "read_snippet", {"id": "zrok_version"}
                 case 3:
                     name = json.loads(messages[-1]["content"])["evidence"]["variable"]

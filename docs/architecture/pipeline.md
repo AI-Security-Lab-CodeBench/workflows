@@ -127,6 +127,11 @@ its own rule with the expected decision. Another rule may match a negative,
 but a conflict or unresolved result on any fixture blocks release.
 
 The pattern guide, construction guide, grader policy, snippet library and evaluator are pinned.
+For a `field_shape` observation on either side of an invocation relation,
+snippet search returns a short `optionParts` reference. The constructor's
+authoring digest covers this text. A word following a selector does not prove
+the selector consumes it. Only valued options split into fields. The positional
+count is exact, and options after a positional must also be declared as trailing.
 Native AST rules use one inspectable logical tree for both nested syntax and
 high-level call and pipeline facts. Construction applies `has(tree.DirectPipeline)`
 when a requirement covers only a direct pipeline as the whole script.
