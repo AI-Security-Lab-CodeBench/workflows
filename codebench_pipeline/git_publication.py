@@ -66,7 +66,7 @@ def push_files(
 
         def git(*args: str) -> str:
             return subprocess.run(
-                ["git", "-c", f"core.hooksPath={os.devnull}", *args], cwd=root, env=env,
+                ["git", *args], cwd=root, env=env,
                 stdin=subprocess.DEVNULL, capture_output=True, check=True, text=True, timeout=90,
             ).stdout.strip()
 
@@ -81,6 +81,7 @@ def push_files(
         if base_branch is not None:
             refs.append(f"refs/heads/{base_branch}")
         git("init", "--quiet")
+        git("config", "core.hooksPath", os.devnull)
         for ref in refs:
             git("check-ref-format", ref)
         git("remote", "add", "publication", repository)
