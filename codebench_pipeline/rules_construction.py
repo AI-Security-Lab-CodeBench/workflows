@@ -80,7 +80,23 @@ CONSTRUCTION_PROMPT: Final = (
     "Example signed contrast: a preview that returns insufficient for a near miss does not prove a clean negative. "
     "Use an observable near miss, and narrow the predicate if both forms match."
 )
-CONSTRUCTION_PROMPT_DIGEST: Final = sha256(CONSTRUCTION_PROMPT.encode()).hexdigest()
+_OPTION_GRAMMAR: Final = (
+    "For structured option values, the guarded API is call.optionParts(program, switches, valued, trailing, "
+    "separator, positionalCount). The three flag lists are space-separated literal strings. A switch or "
+    "valued option after the first positional must ALSO be in trailing. Count all positionals including "
+    "subcommands, not values consumed by options. Supports single-letter short and double-dash long flags; "
+    "single-dash multi-letter options are not long flags. Only valued options split into Fields; "
+    "each field exposes Class. An unsupported grammar or layout is unknown, not a clean negative. "
+    "This does not prove which flags a program supports. Do not treat a switch as taking a value to split a positional. "
+    "positionalCount is exact. A different count, an unlisted option, a missing value or a misplaced "
+    "end-of-options marker can produce insufficient evidence. Before requesting optionParts, bound "
+    "the invocation using observable structure and check option boundaries on the owning call. "
+    "Consider a synthetic near miss with a changed number of positionals and another with option-like "
+    "words after --. A parser limit alone is not a meaningful restriction on the requested operation."
+)
+CONSTRUCTION_PROMPT_DIGEST: Final = sha256(
+    f"{CONSTRUCTION_PROMPT}\nfield_shape search feedback: {_OPTION_GRAMMAR}".encode()
+).hexdigest()
 
 
 class DraftInput(ConfigArtifact):
@@ -156,7 +172,12 @@ class _Workbench:
 
     def search_snippets(self, arguments: str) -> Feedback:
         assert self.library is not None
-        return Feedback(evidence={"matches": self.library.search(SnippetSearch.model_validate_json(arguments).query)})
+        query = SnippetSearch.model_validate_json(arguments).query
+        evidence: dict[str, JsonValue] = {"matches": self.library.search(query)}
+        relation = self.requirement.query.relation
+        if relation and (relation.invocation.field_shape or (relation.pipes_to and relation.pipes_to.field_shape)):
+            evidence["option_grammar"] = _OPTION_GRAMMAR
+        return Feedback(evidence=evidence)
 
     def read_snippet(self, arguments: str) -> Feedback:
         assert self.library is not None
