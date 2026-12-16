@@ -33,6 +33,7 @@ from codebench_pipeline.rules_registration_config import (
     RulesPolicy,
     read_rules_guide,
 )
+from codebench_pipeline.rules_release_import import MAX_IMPORT_BYTES, RulesReleaseImports
 from codebench_pipeline.rules_settings import RULES_REGISTRATION
 from codebench_pipeline.runtime_instance import dataset_instance
 from codebench_pipeline.stage_configuration import stage_configs
@@ -181,6 +182,10 @@ def main() -> None:
         command.add_argument("--home", type=Path, default=DEFAULT_HOME)
         if name in {"patterns-capture", "rules-construct"}:
             command.add_argument("--category", required=True, help="Selected test category partition.")
+        if name == "rules-release":
+            command.add_argument("--artifact", help="Reviewed private release JSON from a path or stdin (-).")
+            command.add_argument("--sha256", help="Expected SHA-256 of the private release.")
+            command.add_argument("--evaluator-sha256", help="Expected SHA-256 of the app's packaged BashGuard evaluator.")
     split_commands = {
         "configure-splits": splits,
         **{name: subcommands.add_parser(name) for name in split_jobs},
@@ -260,9 +265,22 @@ def main() -> None:
     if args.action in rules_jobs:
         job_name = rules_jobs[args.action]
         partition = getattr(args, "category", None)
+        run_config = None
+        if args.action == "rules-release" and any((args.artifact, args.sha256, args.evaluator_sha256)):
+            if not all((args.artifact, args.sha256, args.evaluator_sha256)):
+                parser.error("rules-release import requires --artifact, --sha256 and --evaluator-sha256")
+            if args.artifact == "-":
+                payload = sys.stdin.buffer.read(MAX_IMPORT_BYTES + 1)
+            else:
+                with Path(args.artifact).open("rb") as stream:
+                    payload = stream.read(MAX_IMPORT_BYTES + 1)
+            RulesReleaseImports.for_home(args.home).stage(args.sha256, payload)
+            run_config = {"ops": {"codebench__rules_release": {"config": {
+                "artifact_sha256": args.sha256, "evaluator_sha256": args.evaluator_sha256,
+            }}}}
         job = build_definitions(args.home).resolve_job_def(job_name)
         with dataset_instance(args.home) as instance:
-            result = job.execute_in_process(instance=instance, partition_key=partition)
+            result = job.execute_in_process(instance=instance, partition_key=partition, run_config=run_config)
         print(json.dumps({"job": job_name, "partition": partition, "run_id": result.run_id}))
         return
     if args.action == "configure-splits":

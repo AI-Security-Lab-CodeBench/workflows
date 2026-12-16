@@ -74,11 +74,13 @@ from codebench_pipeline.release_stats import release_stats, release_summary
 from codebench_pipeline.release_stats_report import chart_stylesheet
 from codebench_pipeline.repository_legacy import PreparedCaptureCache
 from codebench_pipeline.rules_artifacts import (
+    release_metrics_input,
     rules_construction_inputs,
     rules_corpus_input,
     rules_pattern_inputs,
 )
 from codebench_pipeline.rules_assets import RULES_ASSETS, RULES_JOB_SELECTIONS
+from codebench_pipeline.rules_release_import import RulesReleaseImports
 from codebench_pipeline.rules_settings import rules_mappings
 from codebench_pipeline.stage_descriptions import describe_stage
 from codebench_pipeline.stage_implementation import ImplementationSource
@@ -359,6 +361,8 @@ def build_definitions(home: Path) -> Definitions:
             "rules_construction_inputs": rules_construction_inputs,
             "rules_corpus_input": rules_corpus_input,
             "rules_pattern_inputs": rules_pattern_inputs,
+            "rules_release_imports": ResourceDefinition(resource_fn=lambda: RulesReleaseImports.for_home(home)),
+            "release_metrics_input": release_metrics_input,
             "rules_model_environment": ResourceDefinition(resource_fn=lambda: os.environ.__getitem__, config_schema={}),
             "dataset_io_manager": dataset_storage_io(home),
             CERTAIN_RELEASE_IO: certain_release_io,

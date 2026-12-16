@@ -1,6 +1,6 @@
 import json
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
@@ -55,6 +55,7 @@ from codebench_pipeline.rules_registration_config import (
     read_snippet_library,
 )
 from codebench_pipeline.rules_regressions import main as replay_regressions
+from codebench_pipeline.rules_release_import import RulesReleaseImports
 from codebench_pipeline.rules_sample_assets import sample_key
 from codebench_pipeline.rules_sampling import RulesSample, sample_corpus
 from codebench_pipeline.runtime_instance import dataset_instance
@@ -854,6 +855,32 @@ def _exercise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, empty: bool) -
             assert push.asset_materialization.metadata["commits"].value == {"feat/rules": commit}
             bundle = git(remote, "show", "feat/rules:rules/bundle.json").encode()
             assert sha256(bundle).hexdigest() == released.bundle_sha256
+            run("publish_rules")
+            assert git(remote, "rev-parse", "feat/rules") == commit
+            imported = finalized.model_copy(update={"grader_inference_digest": "b" * 64})
+            imported_bytes = imported.model_dump_json().encode()
+            imported_digest = sha256(imported_bytes).hexdigest()
+            imports = RulesReleaseImports.for_home(tmp_path)
+            with pytest.raises(IntegrityError, match="supplied SHA-256"):
+                imports.stage("0" * 64, imported_bytes)
+            imports.stage(imported_digest, imported_bytes)
+            import_config = {"ops": {"codebench__rules_release": {"config": {
+                "artifact_sha256": imported_digest, "evaluator_sha256": _RUNTIME.removeprefix("sha256:"),
+            }}}}
+            with monkeypatch.context() as packaged:
+                packaged.setattr(RulesReleaseImports, "evaluator", lambda _, digest: nullcontext(
+                    BashguardClient(services.origin, f"sha256:{digest}")
+                ))
+                release_job = definitions.resolve_job_def("release_rules")
+                services.failures.add("replay_drift")
+                with pytest.raises(Failure, match="unchanged full-test metrics"):
+                    release_job.execute_in_process(instance=instance, run_config=import_config)
+                services.failures.clear()
+                assert record(_RELEASE).run_id == release_record.run_id
+                assert release_job.execute_in_process(instance=instance, run_config=import_config).success
+            release_record = record(_RELEASE)
+            assert config_io.materialized_scope(release_record, FinalizedRules) == imported
+            assert release_record.asset_materialization.metadata["Imported artifact SHA-256"].value == imported_digest
             run("publish_rules")
             assert git(remote, "rev-parse", "feat/rules") == commit
             export = tmp_path / "export.json"

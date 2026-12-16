@@ -158,6 +158,19 @@ class RulesMetricsTable(pa.DataFrameModel):
 RULES_METRICS_TYPE: Final = pandera_schema_to_dagster_type(RulesMetricsTable)
 
 
+@input_manager(required_resource_keys={TRAIN_TABLE_IO})
+def release_metrics_input(context: InputContext) -> DataFrame[RulesMetricsTable] | None:
+    if input_materialization(context) is None:
+        return None
+    tables = context.resources.train_table_io
+    if not isinstance(tables, DataFrameIOManager):
+        raise IntegrityError("Rules release requires registered evaluation storage")
+    frame = tables.load_input(context)
+    if not isinstance(frame, pd.DataFrame):
+        raise IntegrityError("Rules release requires a persisted evaluation table")
+    return RulesMetricsTable.validate(frame)
+
+
 def aggregate_metrics(metrics: DevelopmentMetrics | HeldOutMetrics) -> DataFrame[RulesMetricsTable]:
     measurements: list[tuple[str, str, str, str, int | float | None]] = []
     summaries = {"overall": metrics.overall}

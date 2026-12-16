@@ -154,6 +154,20 @@ worker: `rules-sample-test`, `patterns-capture --category CAT-N`,
 `rules-construct --category CAT-N`, `rules-finalize`, `rules-eval`, then
 `rules-release`. Pattern capture and construction can be rerun independently per
 category. `rules-finalize` runs deduplication and finalization in the same job.
+To release an already reviewed private artifact, pass it to the same job:
+
+```sh
+python -m codebench_pipeline.dataset_cli rules-release --artifact - \
+  --sha256 "$artifact_sha256" --evaluator-sha256 "$evaluator_sha256" < private-release.json
+```
+
+The import checks the artifact bytes, review and authoring lineage, and the
+current pinned full test. It uses the digest-pinned BashGuard executable packaged
+with the app. A fresh replay must reproduce the archived receipt apart from the
+evaluator identity, and pass the same coverage, regression and publication
+checks. The release preserves the imported packages and their original pins;
+Dagster records the import digest and the evaluator actually used for verification.
+
 The Data tab renders the producer's output contract. It shows structured
 objects and paginated record collections, with the storage schema as a fallback
 for older data. The pattern capture contains the specification, its reviewed

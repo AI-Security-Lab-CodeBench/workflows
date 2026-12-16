@@ -12,12 +12,16 @@ from dagster import (
     Failure,
     Output,
     PythonObjectDagsterType,
+    ResourceParam,
     asset,
 )
+from dagster import Optional as DagsterOptional
 from pandera.typing import DataFrame
 
 from codebench_pipeline.agent_trace import graph_log
 from codebench_pipeline.config_assets import (
+    ConfigRunIOManager,
+    current_configuration_record,
     mapped_input,
     mapping_key,
     mapping_type,
@@ -55,6 +59,7 @@ from codebench_pipeline.rules_grader import GRADER_DIGEST, GRADER_POLICY
 from codebench_pipeline.rules_metrics import score_test
 from codebench_pipeline.rules_patterns import PATTERN_GUIDE_DIGEST, PatternCapture, capture_patterns
 from codebench_pipeline.rules_registration_config import SplitPin
+from codebench_pipeline.rules_release_import import RulesReleaseConfig, RulesReleaseImports
 from codebench_pipeline.rules_report_asset import rules_eval_report
 from codebench_pipeline.rules_report_examples import report_evidence
 from codebench_pipeline.rules_sample_assets import (
@@ -351,10 +356,18 @@ def rules_finalize(
 def _check_pins(
     context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
 ) -> None:
+    _check_release_lineage(context, settings, test, finalized)
+    if not finalized.pins.matches(settings.policy) or finalized.grader_inference_digest != settings.grader_inference_digest:
+        raise IntegrityError("Final bundle disagrees with the pinned learning lineage")
+
+
+def _check_release_lineage(
+    context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
+) -> None:
     if finalized.finalization_policy_version != FINALIZATION_POLICY_VERSION:
         raise IntegrityError("Frozen bundle uses an outdated finalization policy; rerun rules-finalize")
     if (
-        not finalized.pins.matches(settings.policy) or test.split != "test"
+        test.split != "test"
         or test.digest != current_merge_digest(context.instance, "test")
         or finalized.pins.test != SplitPin(digest=test.digest, row_count=len(test.rows))
         or test.category_sources_digests != settings.test_sources.category_digests
@@ -362,7 +375,9 @@ def _check_pins(
         or finalized.pattern_guide_sha256 != PATTERN_GUIDE_DIGEST
         or finalized.construction_prompt_sha256 != CONSTRUCTION_PROMPT_DIGEST
         or finalized.grader_policy_sha256 != GRADER_POLICY
-        or finalized.grader_inference_digest != settings.grader_inference_digest
+        or finalized.pins.guide_sha256 != settings.policy.guide_sha256
+        or finalized.pins.snippet_library_sha256 != settings.policy.snippet_library_sha256
+        or finalized.pins.non_deny_controls_sha256 != settings.policy.non_deny_controls_sha256
     ):
         raise IntegrityError("Final bundle disagrees with the pinned learning lineage")
 
@@ -405,26 +420,55 @@ def rules_eval(
 @asset(
     key=AssetKey(["codebench", "rules_release"]), group_name=RULES_EVALUATION_GROUP,
     tags={"stage": "rules_release"}, io_manager_key=RULES_CONFIG_IO, dagster_type=_FINAL_TYPE,
+    deps=[_FINAL_KEY],
     ins={
-        **_eval_inputs(), "metrics": AssetIn(key=RULES_EVAL_KEY, dagster_type=RULES_METRICS_TYPE),
+        "settings": mapped_input("rules_eval", RulesEvalSettings),
+        "test": _full_test_input(),
+        "metrics": AssetIn(
+            key=RULES_EVAL_KEY, dagster_type=DagsterOptional[RULES_METRICS_TYPE],
+            input_manager_key="release_metrics_input",
+        ),
         "publication": mapped_input("rules_publish", RulesPublicationSettings),
     },
 )
 def rules_release(
-    context: AssetExecutionContext, settings: RulesEvalSettings, test: Corpus, finalized: FinalizedRules,
-    metrics: DataFrame[RulesMetricsTable], publication: RulesPublicationSettings,
+    context: AssetExecutionContext, config: RulesReleaseConfig,
+    settings: RulesEvalSettings, test: Corpus, publication: RulesPublicationSettings,
+    metrics: DataFrame[RulesMetricsTable] | None,
+    rules_release_imports: ResourceParam[RulesReleaseImports],
+    config_run_io_manager: ResourceParam[ConfigRunIOManager],
 ) -> Output[FinalizedRules]:
-    """Release the exact reviewed packages and their regression suites after a fresh replay."""
+    """Release locally finalized or explicitly imported reviewed packages after a fresh replay."""
+    if config.artifact_sha256 is not None and config.evaluator_sha256 is not None:
+        imported = rules_release_imports.load(config.artifact_sha256)
+        _check_release_lineage(context, settings, test, imported)
+        with rules_release_imports.evaluator(config.evaluator_sha256) as client:
+            return _verify_release(context, test, imported, publication, client, artifact_sha256=config.artifact_sha256)
+    if config.artifact_sha256 is not None or config.evaluator_sha256 is not None:
+        raise IntegrityError("Rules release import requires both the artifact and evaluator SHA-256")
+    finalized_record = current_configuration_record(context.instance, _FINAL_KEY, None)
+    finalized = config_run_io_manager.materialized_scope(finalized_record, FinalizedRules)
     _check_pins(context, settings, test, finalized)
-    if metrics.attrs.get("finalization_digest") != fingerprint(finalized.model_dump_json()):
+    if metrics is None or metrics.attrs.get("finalization_digest") != fingerprint(finalized.model_dump_json()):
         raise IntegrityError("Evaluate this exact finalization before release")
     client = BashguardClient(settings.runtime.base_url, settings.runtime.version)
+    return _verify_release(context, test, finalized, publication, client, metrics=metrics)
+
+
+def _verify_release(
+    context: AssetExecutionContext, test: Corpus, finalized: FinalizedRules, publication: RulesPublicationSettings,
+    client: BashguardClient, *, metrics: DataFrame[RulesMetricsTable] | None = None, artifact_sha256: str | None = None,
+) -> Output[FinalizedRules]:
     receipt = evaluate_corpus(client, finalized.bundle, test)
     score = score_test(receipt)
+    # A portable release preserves its original receipt and records its actual new evaluator separately.
+    comparable = receipt.model_copy(update={"runtime_version": finalized.pins.runtime_version})
     if (
-        receipt.bundle_sha256 != finalized.bundle_sha256 or not metrics.equals(aggregate_metrics(score))
-        or metrics.attrs.get("replay_digest") != finalized.replay_digest
-        or sha256(receipt.model_dump_json().encode()).hexdigest() != finalized.replay_digest
+        receipt.bundle_sha256 != finalized.bundle_sha256
+        or (metrics is not None and (
+            not metrics.equals(aggregate_metrics(score)) or metrics.attrs.get("replay_digest") != finalized.replay_digest
+        ))
+        or sha256(comparable.model_dump_json().encode()).hexdigest() != finalized.replay_digest
         or receipt.replay_errors(finalized.rejected_inputs)
     ):
         raise Failure("Release requires unchanged full-test metrics and replay receipts")
@@ -444,6 +488,14 @@ def rules_release(
             raise Failure(f"Release regression: {package.rule.id}")
     if failures := bundle_fixture_failures(client, finalized.packages):
         raise Failure("Release regression in combined rule suite", metadata={"failing suites": len(failures)})
+    if current_merge_digest(context.instance, "test") != test.digest:
+        raise IntegrityError("The test merge changed during rules release verification")
+    if artifact_sha256 is not None:
+        context.add_output_metadata({
+            "Imported artifact SHA-256": artifact_sha256,
+            "Replay evaluator": client.runtime_version,
+            RULES_EVIDENCE_DIGEST: record_rules_evidence(context, receipt),
+        })
     return Output(finalized, data_version=DataVersion(fingerprint(finalized.model_dump_json())), metadata={
         "rules": len(finalized.packages), "bundle digest": finalized.bundle_sha256, "Test digest": test.digest,
         "Test rows": len(test.rows), "Exact matches": score.overall.correct, "Wrong matches": score.overall.wrong,
